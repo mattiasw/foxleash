@@ -126,6 +126,8 @@ export interface SiteAccess {
   /** A new, unique URL for a prompt page, for a tab created on it before `ask` shows it there. */
   newPromptUrl(): string;
   openPrompt(session: string): OpenPrompt | undefined;
+  /** Whether a site prompt of any session is open or opening. */
+  anyPromptOpen(): boolean;
   /** The URL the session's answered prompt asked about, while `tab` still shows that prompt. */
   askedUrl(session: string, tab: Tab): string | undefined;
   /**
@@ -316,6 +318,7 @@ export function createSiteAccess<Handle>({
     generation: generationOf,
     newPromptUrl,
     openPrompt,
+    anyPromptOpen,
     askedUrl,
     endSession,
     admit,
@@ -418,6 +421,10 @@ export function createSiteAccess<Handle>({
     if (prompt === undefined) return undefined;
     const { tabId, site, url } = prompt;
     return { tabId, site, url, waiting: prompt.waiter !== undefined, place: placeOf(prompt) };
+  }
+
+  function anyPromptOpen(): boolean {
+    return prompts.size > 0;
   }
 
   function askedUrl(session: string, tab: Tab): string | undefined {

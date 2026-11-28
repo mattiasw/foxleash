@@ -46,6 +46,11 @@ page's fields. Why: the warning and its status line move the answers when they c
 aimed at one button could land on another; and Firefox 153 opens its prompt for the access without
 taking focus (156 takes it), so keys meant for the prompt could reach the answers.
 
+Amended 2026-11-28: the page that names the downloads the file guard removed opens in a tab of its
+own, and Foxleash selects it only while no site prompt or recipe page of any session is open, at
+most once a minute. Why: the user is to see a removed download, and the notice belongs to no
+session, so it must hide no session's question.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
@@ -157,7 +162,13 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   showing no question; `tabs.group` moves only tabs just created unselected (whether Firefox selects
   such a tab it moves to another window is not measured); `drawAttention` selects nothing. The
   settings page opens on the user's click, and the welcome page (`first-run.ts`) only at install,
-  before any session.
+  before any session. The page naming removed downloads (`removed-files.ts`) is selected, by
+  `tabs.create` or `tabs.update`, only while no site prompt or recipe page of any session is open
+  or opening (`anyPromptOpen`, `anyPageOpen`), and at most once per 60 s of its own selects, both
+  read in the same turn as the call. It is created at the window's end (`index` past the last tab),
+  where it joins no group also when Firefox opens new tabs next to the current one
+  ([measured](../measurements/file-guard.md#where-firefox-puts-a-tab-an-extension-page-creates-beside-a-tab-group-2026-11-28));
+  one Firefox puts in a group anyway is closed.
 - **The checkpoint is `browser-api.ts`**: `tabs.create`'s `active` and `windows.create`'s `focused`
   are required, there is no `tabs.move`, `tabs.highlight` or `tabs.duplicate`, and five calls can
   select or focus without them (`runtime.openOptionsPage`, `tabs.remove`, `windows.remove`,

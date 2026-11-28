@@ -62,6 +62,10 @@ apps/extension/src/propose.ts
 apps/extension/src/read-page.ts
 apps/extension/src/recipe-prompts.ts
 apps/extension/src/recipes.ts
+apps/extension/src/removed-files.ts
+apps/extension/src/removed-rows.ts
+apps/extension/src/removed.html
+apps/extension/src/removed.ts
 apps/extension/src/request-body.ts
 apps/extension/src/response-body.ts
 apps/extension/src/run.html

@@ -2880,6 +2880,37 @@ describe("where a recipe page is", { timeout: 10000 }, () => {
   });
 });
 
+describe("anyPageOpen", { timeout: 10000 }, () => {
+  it("is true while a propose, run or request_sites page of any session is open, and false once it is closed", async () => {
+    for (const kind of ["propose", "run", "request"] as const) {
+      const { fake, recipes } = setup();
+      await seed(fake, TRIP);
+      assert.equal(recipes.anyPageOpen(), false, kind);
+      const { tabId } =
+        kind === "propose"
+          ? await recipes.propose("s2", RECIPE)
+          : kind === "run"
+            ? await openRun(fake, recipes, "s2")
+            : await openRequest(fake, recipes, "s2");
+      assert.equal(recipes.anyPageOpen(), true, kind);
+      fake.removeTab(tabId);
+      await flush();
+      assert.equal(recipes.anyPageOpen(), false, kind);
+    }
+  });
+
+  it("is true while a detached propose page is open, and false once it is answered", async () => {
+    const { fake, recipes } = setup();
+    const { page } = await shown(fake, recipes);
+    recipes.endSession("s1");
+    assert.equal(recipes.openPrompt("s1"), undefined);
+    assert.equal(recipes.anyPageOpen(), true);
+    page.deliver({ type: "answer", answer: "discard" });
+    await flush();
+    assert.equal(recipes.anyPageOpen(), false);
+  });
+});
+
 describe("isBlankPage", { timeout: 10000 }, () => {
   it("holds only for a propose page that no open or detached prompt shows", async () => {
     const { fake, recipes } = setup();

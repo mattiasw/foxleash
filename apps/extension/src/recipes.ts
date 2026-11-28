@@ -32,12 +32,12 @@ type SaveResult =
 // paragraph separators, bidi controls, default-ignorables, and three that fonts draw blank: the
 // braille blank, the Khitan filler and the musical null notehead. Joiners and variation selectors
 // are left to MISPLACED, which keeps them where emoji and scripts need them.
-const HIDDEN_IN_LINE =
+export const HIDDEN_IN_LINE =
   /(?!\u200c|\u200d|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u2800\u{16fe4}\u{1d159}]/u;
 const HIDDEN_IN_TEXT =
   /(?![\t\n]|\u200c|\u200d|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u2800\u{16fe4}\u{1d159}]/u;
 // A run of these after one emoji or between letters would carry hidden bytes.
-const MISPLACED =
+export const MISPLACED =
   /(?<!\p{Emoji})[\ufe0e\ufe0f]|(?<!\p{Ideographic})[\ufe00-\ufe0d\u{e0100}-\u{e01ef}]|(?<![\p{L}\p{M}\p{Emoji}]|\ufe0f)(?:\u200c|\u200d)|(?:\u200c|\u200d)(?![\p{L}\p{M}\p{Emoji}])/u;
 // What two names that look the same can differ by.
 const INVISIBLE_IN_NAME = /\u200c|\u200d|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;

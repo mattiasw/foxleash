@@ -30,7 +30,8 @@ li {
   border-bottom: 1px solid GrayText;
 }
 
-li span {
+li span,
+#removals bdi {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -169,4 +170,26 @@ h3,
 
 .diff .added {
   background: color-mix(in srgb, green 20%, Canvas);
+}
+
+#removals li {
+  display: block;
+}
+
+#removals ul {
+  list-style: disc;
+  padding-inline-start: 1.5rem;
+}
+
+#removals li li {
+  display: list-item;
+  padding-block: 0;
+  border-bottom: none;
+}
+
+/* Each untrusted name keeps its ink, such as stacked combining marks, inside its own box. */
+#removals bdi {
+  display: inline-block;
+  max-width: 100%;
+  overflow: clip;
 }

@@ -465,3 +465,30 @@ its end.
 
 A refusal now also reads the frames of each tab of the user's own; with many such tabs open, a
 refused file can stay longer than these figures, which were not measured then.
+
+## Where Firefox puts a tab an extension page creates beside a tab group (2026-11-28)
+
+For the page that names removed downloads (ADR 0081, amended 2026-11-28; ADR 0057, "The bound").
+Measured in Firefox 160.0.1, headless, by `browser.tabs.create` from an extension page, with a
+two-tab group in the window and one of its tabs selected: the group's first tab, its last, and the
+window's last tab. First with Firefox's default, then with a second add-on that set
+`browser.browserSettings.newTabPosition` to `"afterCurrent"` (Firefox's
+`browser.tabs.insertAfterCurrent`, "open new tabs next to the current one"). `groupId` is read on
+the tab `tabs.create` returns.
+
+| Setting | `tabs.create` properties | Cases | Placed | `groupId` |
+|---|---|---|---|---|
+| default | `{ url, active }`, `active` false and true, no `index` | 6 | end of window | -1 in 6 |
+| default | `discarded: true`, no `index` | 2 | end of window | -1 in 2 |
+| afterCurrent | `{ url, active }`, `active` false and true, no `index` | 6 | right after the selected tab | the group's in 6 |
+| afterCurrent | `discarded: true`, no `index` | 2 | right after the selected tab | the group's in 2 |
+| default and afterCurrent | `index: 1e6` or `index: Number.MAX_SAFE_INTEGER`, loaded (selected or not) or `discarded: true` | 16 | end of window (the index is clamped) | -1 in 16 |
+
+Also measured: `tabs.ungroup` of a grouped tab changed no selection (2 of 2). A tab `tabs.create`
+makes loaded reports `url: "about:blank"` on the tab it returns, and a tab that starts loading an
+extension page reports `about:blank` from `tabs.get` right after the call that started it (7 of 8)
+and its page's URL 30 ms later (8 of 8).
+
+So without an index, "open new tabs next to the current one" puts a new tab into the group of the
+selected tab, where the agent would list it; with an index past the end it never does.
+`e2e/removed-files.test.ts` checks the notice tab under both settings.

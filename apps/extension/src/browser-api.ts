@@ -37,6 +37,8 @@ export interface BrowserApi {
       active: boolean;
       windowId?: number;
       discarded?: boolean;
+      /** Where in the window; past the end, Firefox puts the tab last. */
+      index?: number;
     }): Promise<Tab>;
     update(
       tabId: number,

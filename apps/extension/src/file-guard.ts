@@ -65,6 +65,11 @@ export interface FileGuard {
   /** Calls `listener` at each refusal; returns the function that removes it. */
   onRefused(listener: RefusalListener): () => void;
   /**
+   * Calls `listener` once per download Foxleash did not start whose file the guard removed;
+   * returns the function that removes it.
+   */
+  onRemoved(listener: RemovalListener): () => void;
+  /**
    * Resolves once the download judgements under way when it is called have ended; never rejects.
    * A download still waiting for its load is not waited for.
    */
@@ -72,6 +77,28 @@ export interface FileGuard {
 }
 
 export type RefusalListener = (tabId: number, site: string, frameId: number) => void;
+
+/** What matched a removed download with a tab. */
+export type RemovalCause = "kept_load" | "load_flood" | "built_file" | "document_flood";
+
+/** A download the guard removed, for telling the user. */
+export interface Removal {
+  /** The download's id. */
+  id: number;
+  /** Its file's path as Firefox gave it; can be empty. */
+  file: string;
+  /** Its site, redacted. */
+  site: string;
+  cause: RemovalCause;
+  /** The tab it was matched with. */
+  tabId: number;
+  /** Whether that tab is judged by a tie to the tab it was opened from. */
+  tied: boolean;
+  /** now() when the file was gone. */
+  at: number;
+}
+
+export type RemovalListener = (removal: Removal) => void;
 
 interface Refusal {
   site: string;
@@ -220,11 +247,20 @@ interface BuiltMatch {
   judged?: Judgement;
   /** Recorded for `refusedSince` only: no `onRefused` listener hears of it. */
   recordOnly?: true;
+  /** For the removal listeners only: it records nothing. */
+  matched: Matched;
+}
+
+/** What the removal listeners hear of a refusal's match. */
+interface Matched {
+  cause: RemovalCause;
+  tabId: number;
+  tied: boolean;
 }
 
 /** What a refusal is recorded by once the file is gone: a tie and a site record it. */
 interface RefuseOptions extends BuiltMatch {
-  site?: string;
+  site: string;
 }
 
 /** What one built file's judgement reads of Firefox, each at most once. */
@@ -268,6 +304,7 @@ const PAGE_TYPES: ReadonlySet<string> = new Set(["text/html", "application/xhtml
 export function createFileGuard({ browser, groups, access, now }: FileGuardDeps): FileGuard {
   const refusals = new Map<number, Refusal[]>();
   const listeners = new Set<RefusalListener>();
+  const removalListeners = new Set<RemovalListener>();
   const opened = new Map<number, Opened>();
   const loads = new Map<number, Loads>();
   /** Each tab's group, -1 for none, as its latest event showed it, kept while the tab is open. */
@@ -327,7 +364,7 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
   });
   void listenForOpenTabs();
 
-  return { refusedSince, onRefused, settled };
+  return { refusedSince, onRefused, onRemoved, settled };
 
   function keepEnded(session: string, site: string, cause: WithdrawCause): void {
     if (cause === "end") {
@@ -553,6 +590,13 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
+    };
+  }
+
+  function onRemoved(listener: RemovalListener): () => void {
+    removalListeners.add(listener);
+    return () => {
+      removalListeners.delete(listener);
     };
   }
 
@@ -906,7 +950,8 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       const judged = "judged" in outcome ? outcome.judged : undefined;
       if (judged !== undefined && (await allows(judged.session, candidate.site))) continue;
       const tie = { tabId: candidate.tabId, frameId: candidate.frameId };
-      const match: BuiltMatch = judged === undefined ? { tie } : { tie, judged };
+      const matched = builtFile(tie.tabId, judged);
+      const match: BuiltMatch = judged === undefined ? { tie, matched } : { tie, judged, matched };
       // The page is gone, and its frame can be frame 0 of the page that replaced it, whose load
       // wait must not fail: the tab, which showed the site itself, hears of it for
       // `refusedSince` only.
@@ -962,9 +1007,14 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       if (documentSite(frame.url ?? "") !== built.site) continue;
       if (judged !== undefined && (await allows(judged.session, built.site))) continue;
       const tie = { tabId: tab.id, frameId: frame.frameId };
-      return judged === undefined ? { tie } : { tie, judged };
+      const matched = builtFile(tie.tabId, judged);
+      return judged === undefined ? { tie, matched } : { tie, judged, matched };
     }
     return undefined;
+  }
+
+  function builtFile(tabId: number, judged: Judgement | undefined): Matched {
+    return { cause: "built_file", tabId, tied: judged?.opener !== undefined };
   }
 
   /** The tab's `sessionOfTab`, started once per tab for the file; never rejects. */
@@ -1002,10 +1052,12 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       const outcome = await shownOutcomeOf(tabId, entry);
       if ("none" in outcome) continue;
       if ("judged" in outcome && (await allows(outcome.judged.session, built.site))) continue;
-      // Recorded for no tab: the file can be the user's own, a Blob whose tab closed or left the
-      // site as it saved, of a site no tab of the session showed, which would tell the agent
-      // where the user downloaded from; and a page can switch a flood on.
-      return {};
+      // Recorded for no tab, and reported to no agent: the file can be the user's own, a Blob
+      // whose tab closed or left the site as it saved, of a site no tab of the session showed,
+      // which would tell the agent where the user downloaded from; and a page can switch a flood
+      // on.
+      const tied = "judged" in outcome && outcome.judged.opener !== undefined;
+      return { matched: { cause: "document_flood", tabId, tied } };
     }
     return undefined;
   }
@@ -1095,6 +1147,11 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
             tie: candidate.hop,
             site: redactedUrl(download.url),
             ...(judged === undefined ? {} : { judged }),
+            matched: {
+              cause: "kept_load",
+              tabId: candidate.hop.tabId,
+              tied: judged?.opener !== undefined,
+            },
           }),
         );
         download.told = new Set([pairOf(candidate.hop)]);
@@ -1155,7 +1212,7 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
 
   /**
    * During a flood, a download of a site the flooding tab's session may not act on, from any tab,
-   * Foxleash did not start: refused, and reported to nobody, since it can be the user's own
+   * Foxleash did not start: refused, and reported to no agent, since it can be the user's own
    * download from any tab, of a site no tab of the session showed, which would tell the agent
    * where the user downloaded from; and a page can switch a flood on.
    */
@@ -1169,7 +1226,14 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       if ("judged" in outcome && (await allows(outcome.judged.session, download.url))) continue;
       // Decided at once, as for a load.
       if (download.refusal !== undefined) continue;
-      take(download, refuse(download.id));
+      const tied = "judged" in outcome && outcome.judged.opener !== undefined;
+      take(
+        download,
+        refuse(download.id, {
+          site: redactedUrl(download.url),
+          matched: { cause: "load_flood", tabId, tied },
+        }),
+      );
     }
   }
 
@@ -1200,11 +1264,11 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
 
   /**
    * Cancels the download and removes its file; one matched in a tab's frame is recorded for it, by
-   * `site`, once the file is gone.
+   * `site`, once the file is gone, and the removal listeners hear of every removed file.
    */
   async function refuse(
     id: number,
-    { tie, site, judged, recordOnly }: RefuseOptions = {},
+    { tie, site, judged, recordOnly, matched }: RefuseOptions,
   ): Promise<boolean> {
     try {
       await browser.downloads.cancel(id);
@@ -1212,8 +1276,9 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       // Firefox rejects for a download already complete: its file is removed below.
     }
     let gone = false;
+    let item: DownloadItem | undefined;
     try {
-      const [item] = await browser.downloads.search({ id });
+      [item] = await browser.downloads.search({ id });
       if (item?.state === "complete") {
         // Resolving means the file is gone; a search right after can still say it exists.
         await browser.downloads.removeFile(id);
@@ -1234,6 +1299,10 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       refused(tie.tabId, site, tie.frameId, now(), judged?.opener, {
         recordOnly: recordOnly === true,
       });
+    }
+    const removal: Removal = { id, file: item?.filename ?? "", site, at: now(), ...matched };
+    for (const listener of [...removalListeners]) {
+      attempt(() => listener(removal));
     }
     return true;
   }

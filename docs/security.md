@@ -295,6 +295,13 @@ cannot close the question's tab either, or load another page in it before you an
 resize the window: `resize_window` is refused, also after you moved the question's tab out of the
 session's group.
 
+Foxleash's page that names the downloads it removed (see
+[Files a page loads in the agent's tabs](#files-a-page-loads-in-the-agents-tabs)) is selected when
+it opens, or when another download is removed while it is open but not selected, only while no
+question of any agent session is open, and at most once a minute. Otherwise it opens, or stays,
+unselected. Selecting it in a window that an agent's tab group is in makes that group's tab
+unselected, which `tabs_list` shows.
+
 Firefox and pages can still select a tab, and Foxleash does not stop them:
 
 - Firefox selects a tab to ask whether you want to leave its page, when the agent closes the tab
@@ -807,6 +814,18 @@ a moment, measured at about 10 to 85 ms while a page saves 33 files a second, an
 seconds in Firefox ESR with thousands of earlier downloads in its list; `upload_file` refuses it
 meanwhile. These times were measured with few tabs open: before it cancels such a file, Foxleash
 reads the frames of each of your own tabs, so it takes longer with many tabs open.
+
+When Foxleash cancels a download and removes its file after the fact, as described above, it
+names the file on a page of its own, "Downloads Foxleash removed", in a tab at the end of the
+Firefox window in front, in no tab group: the file's name, its site, the agent's tab it matched the
+file with (that tab's title and site, or that the tab is closed), why, and what you can do to get
+the file. A name or title longer than 200 characters is cut in the middle, so that its end, where
+a file's type is named, stays. The page has no buttons and allows nothing. It lists the newest 50
+removed downloads, kept in memory only: restarting Firefox empties the list. The agent does not
+see the page: it is in no agent's tab group, so `tabs_list`, the page tools and screenshots do not
+reach it, and no tool result names a removed file. Not listed are a load Foxleash stops before
+Firefox starts a download, which saves no file and leaves nothing in Firefox's download list, and
+a file Foxleash could not remove.
 
 What counts as a web page: an answer with one `Content-Type` header of `text/html` or
 `application/xhtml+xml`, and no `Content-Disposition` header or one of the type `inline`.

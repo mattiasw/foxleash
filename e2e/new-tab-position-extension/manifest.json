@@ -1,0 +1,9 @@
+{
+  "manifest_version": 2,
+  "name": "New tab position add-on",
+  "version": "1.0",
+  "description": "Makes Firefox open new tabs next to the current one, as a user can choose in about:config.",
+  "browser_specific_settings": { "gecko": { "id": "new-tab-position@example.org" } },
+  "permissions": ["browserSettings"],
+  "background": { "scripts": ["background.js"] }
+}

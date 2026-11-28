@@ -13,6 +13,7 @@ import { createPageScripts } from "./page-scripts.ts";
 import { createPageViews } from "./page-view.ts";
 import { probePage } from "./probe-page.ts";
 import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
+import { createRemovedFiles } from "./removed-files.ts";
 import { answerAs } from "./served-protocols.ts";
 import { createSessionGroups } from "./session-groups.ts";
 import { createSiteAccess } from "./site-access.ts";
@@ -60,6 +61,7 @@ const recordings = createConsoleRecording({
 });
 const network = createNetworkLog({ browser, groups, access, now: () => Date.now() });
 const files = createFileGuard({ browser, groups, access, now: () => Date.now() });
+createRemovedFiles({ browser, files, access, recipes, now: () => Date.now() });
 const hops = createLoadHops({ browser, access, timers });
 const views = createPageViews({ browser, groups, access });
 const navigations = createTabNavigations({ browser, timers });

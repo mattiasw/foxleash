@@ -46,6 +46,13 @@ load wait hears of it: its site is one that tab showed itself. A flood's removal
 result: it can be the user's own download of a site no tab of the session showed. A tab's
 refusals drop an older one of a site refused again first, so a repeated site pushes out no other.
 
+Amended 2026-11-28: each download whose file the guard removed, whichever layer matched it, is
+named to the user on a Foxleash page, `removed.html` (`removed-files.ts`), with its site, the tab it
+was matched with, why, and what the user can do. The page opens in a tab at the end of the window
+in front, in no tab group, so no agent sees it; the page has no control. Why: Firefox's download list
+only showed the file as cancelled, or as moved or missing. A load stopped before Firefox starts a
+download saves no file and is not listed.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -251,6 +258,8 @@ ms) old.
 - **Holding the cancel for the download's own load.** Firefox writes the file meanwhile.
 - **Marking a late load before its verdict.** A concurrent path skips, and nothing is recorded.
 - **Keeping a page load until its commit, for a self-saved address.** A page can wait longer.
+- **A desktop notification for each removed file.** The `notifications` permission, which changes
+  the listing, as for questions in [0057](0057-an-open-question-stays-in-view-and-is-answered-only-by-input-made-for-it.md).
 
 ## Consequences
 

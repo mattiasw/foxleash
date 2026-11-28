@@ -2003,6 +2003,24 @@ describe("closing a prompt", () => {
   });
 });
 
+describe("anyPromptOpen", () => {
+  it("is true while a prompt of any session is open, and false once each is answered or closed", async () => {
+    const { fake, access, tab, ask } = setup();
+    assert.equal(access.anyPromptOpen(), false);
+    const other = fake.openTab();
+    await ask("s1");
+    assert.equal(access.anyPromptOpen(), true);
+    await ask("s2", "https://b.example/page", other.id);
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.equal(access.openPrompt("s1"), undefined);
+    assert.equal(access.anyPromptOpen(), true);
+    fake.removeTab(other.id);
+    await flush();
+    assert.equal(access.anyPromptOpen(), false);
+  });
+});
+
 describe("askedUrl", () => {
   it("names what an answered prompt asked about while its tab shows it, to its session only", async () => {
     const { fake, access, tab, ask } = setup();

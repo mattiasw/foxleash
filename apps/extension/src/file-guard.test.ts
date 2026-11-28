@@ -26,6 +26,7 @@ import {
   MAX_REFUSALS,
   MAX_TAB_HOPS,
   MAX_TAB_SITES,
+  type Removal,
 } from "./file-guard.ts";
 import { createSessionGroups, MAX_REMEMBERED_GROUPS } from "./session-groups.ts";
 import { grantSite, revokeSite, SESSION_GROUPS_KEY, saveBlocklist } from "./settings.ts";
@@ -1290,6 +1291,201 @@ describe("onRefused", { timeout: 10000 }, () => {
     await verdict(respond({ tabId: tab.id }));
     await verdict(respond({ tabId: tab.id }));
     assert.deepEqual(heard, ["once", "each", "each"]);
+  });
+});
+
+describe("onRemoved", { timeout: 10000 }, () => {
+  it("hears of a download a kept load refused, once its file is gone, with the load's tab", async () => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const heard = removals(guard);
+    hop(fake, { tabId: tab.id, url: `${B}:8443/a?b=c`, timeStamp: 1000 });
+    clock.now = 1010;
+    download(fake, { id: 1, url: `${B}:8443/a?b=c`, started: 1004, state: "complete" });
+    await idle(guard);
+    assert.deepEqual(heard, [
+      {
+        id: 1,
+        file: "/home/user/Downloads/file-1",
+        site: `${B}:8443`,
+        cause: "kept_load",
+        tabId: tab.id,
+        tied: false,
+        at: 1010,
+      },
+    ]);
+  });
+
+  it("names a tab opened from a session's tab as tied, for each cause", async () => {
+    for (const cause of ["kept_load", "load_flood", "built_file", "document_flood"] as const) {
+      const { fake, clock, guard, tabIn } = setup();
+      const opener = await tabIn("s1");
+      const window = fake.openTab({ url: "about:blank" });
+      opens(fake, opener, window);
+      const heard = removals(guard);
+      if (cause === "kept_load") {
+        hop(fake, { tabId: window.id, timeStamp: 1000 });
+        clock.now = 1010;
+        download(fake, { id: 1, started: 1004 });
+      } else if (cause === "load_flood") {
+        flood(fake, window.id, 1000);
+        hop(fake, { tabId: window.id, requestId: "over", url: `${B}/over`, timeStamp: 1000 });
+        clock.now = 1010;
+        download(fake, { id: 1, url: `${C}/own`, started: 1004 });
+      } else if (cause === "built_file") {
+        clock.now = 1000;
+        fake.emitCommitted({ tabId: window.id, frameId: 0, url: `${B}/page`, timeStamp: 1000 });
+        clock.now = 1040;
+        download(fake, { id: 1, url: BLOB, started: 1030 });
+      } else {
+        floodSites(fake, clock, window.id);
+        download(fake, { id: 1, url: BLOB, started: clock.now - 5 });
+      }
+      await idle(guard);
+      assert.deepEqual(
+        heard.map(({ cause, tabId, tied }) => ({ cause, tabId, tied })),
+        [{ cause, tabId: window.id, tied: true }],
+        cause,
+      );
+    }
+  });
+
+  it("hears of a download a load flood refused, by its site, and records nothing", async () => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const heard = removals(guard);
+    const refused: unknown[][] = [];
+    guard.onRefused((...refusal) => refused.push(refusal));
+    flood(fake, tab.id, 1000);
+    hop(fake, { tabId: tab.id, requestId: "over", url: `${B}/over`, timeStamp: 1500 });
+    const own = fake.openTab({ url: `${A}/page` });
+    clock.now = 1600;
+    download(fake, { id: 2, url: `${C}/own`, started: 1550 });
+    await idle(guard);
+    assert.deepEqual(heard, [
+      {
+        id: 2,
+        file: "/home/user/Downloads/file-2",
+        site: C,
+        cause: "load_flood",
+        tabId: tab.id,
+        tied: false,
+        at: 1600,
+      },
+    ]);
+    assert.deepEqual(refused, []);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), []);
+    assert.deepEqual(guard.refusedSince(own.id, 0), []);
+  });
+
+  it("hears of a file a page built, matched by a kept document, a frame shown now, or a replaced page", async () => {
+    for (const how of ["document", "frame", "replaced"] as const) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const heard = removals(guard);
+      clock.now = 1000;
+      if (how === "frame") {
+        fake.setFrames(tab.id, [0, { frameId: 5, url: `${B}/widget` }]);
+        clock.now = 1000 + DOCUMENT_AGE_MS + 10;
+      } else {
+        fake.emitCommitted({ tabId: tab.id, frameId: 0, url: `${B}/page`, timeStamp: 1000 });
+        if (how === "replaced") {
+          fake.emitCommitted({ tabId: tab.id, frameId: 0, url: `${A}/next`, timeStamp: 1010 });
+        }
+        clock.now = 1040;
+      }
+      download(fake, { id: 1, url: BLOB, started: clock.now - 5 });
+      await idle(guard);
+      assert.deepEqual(
+        heard,
+        [
+          {
+            id: 1,
+            file: "/home/user/Downloads/file-1",
+            site: B,
+            cause: "built_file",
+            tabId: tab.id,
+            tied: false,
+            at: clock.now,
+          },
+        ],
+        how,
+      );
+    }
+  });
+
+  it("hears of a file a document flood refused, and records nothing", async () => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const heard = removals(guard);
+    floodSites(fake, clock, tab.id);
+    download(fake, { id: 1, url: BLOB, started: clock.now - 5 });
+    await idle(guard);
+    assert.deepEqual(heard, [
+      {
+        id: 1,
+        file: "/home/user/Downloads/file-1",
+        site: B,
+        cause: "document_flood",
+        tabId: tab.id,
+        tied: false,
+        at: clock.now,
+      },
+    ]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), []);
+  });
+
+  it("hears of nothing for a file the guard could not remove, a download Foxleash started, or one it let through", async (t) => {
+    warnings(t);
+    for (const how of ["not removed", "Foxleash's", "allowed", "outside the groups"] as const) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const heard = removals(guard);
+      if (how === "not removed") fake.failRemoveFile(new Error("Cannot remove"));
+      const url = how === "allowed" ? `${A}/export` : `${B}/export`;
+      const own = fake.openTab({ url: `${C}/page` });
+      hop(fake, { tabId: how === "outside the groups" ? own.id : tab.id, url, timeStamp: 1000 });
+      clock.now = 1010;
+      download(fake, {
+        id: 1,
+        url,
+        started: 1004,
+        state: "complete",
+        ...(how === "Foxleash's" ? { byExtensionId: FAKE_EXTENSION_ID } : {}),
+      });
+      await idle(guard);
+      assert.deepEqual(fake.cancelledDownloads, how === "not removed" ? [1] : [], how);
+      assert.deepEqual(heard, [], how);
+    }
+  });
+
+  it("keeps the refusal, its record and the other listeners when a listener throws, and stops calling a removed one", async () => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const heard: string[] = [];
+    const remove = guard.onRemoved(() => heard.push("removed"));
+    guard.onRemoved(() => {
+      throw new Error("A listener failed");
+    });
+    guard.onRemoved(() => heard.push("last"));
+    const refused: unknown[][] = [];
+    guard.onRefused((...refusal) => refused.push(refusal));
+    hop(fake, { tabId: tab.id, timeStamp: 1000 });
+    clock.now = 1010;
+    download(fake, { id: 1, started: 1004 });
+    await idle(guard);
+    remove();
+    hop(fake, { tabId: tab.id, requestId: "h2", url: `${C}/export`, timeStamp: 1020 });
+    clock.now = 1030;
+    download(fake, { id: 2, url: `${C}/export`, started: 1024 });
+    await idle(guard);
+    assert.deepEqual(fake.cancelledDownloads, [1, 2]);
+    assert.deepEqual(heard, ["removed", "last", "last"]);
+    assert.deepEqual(refused, [
+      [tab.id, B, 0],
+      [tab.id, C, 0],
+    ]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B, C]);
   });
 });
 
@@ -3637,6 +3833,13 @@ function floodSites(fake: FakeBrowser, clock: { now: number }, tabId: number): v
   sites(fake, tabId, 1000);
   fake.emitCommitted({ tabId, frameId: 1, url: `${C}/over`, timeStamp: 1500 });
   clock.now = 1000 + DOCUMENT_AGE_MS;
+}
+
+/** What the guard's removal listeners hear, in order. */
+function removals(guard: FileGuard): Removal[] {
+  const heard: Removal[] = [];
+  guard.onRemoved((removal) => heard.push(removal));
+  return heard;
 }
 
 /** Lets every pending callback run and, unless `judged` is false, every judgement end. */

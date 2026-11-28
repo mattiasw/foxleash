@@ -71,6 +71,8 @@ export interface RecipePrompts {
   request(session: string, sites: string[]): Promise<Result<"sites_request">>;
   /** The session's open recipe page, what it asks, and where it is, as `promptPlace` says it. */
   openPrompt(session: string): { tabId: number; question: string; place: string } | undefined;
+  /** Whether a recipe page of any session, a detached propose page included, is open or opening. */
+  anyPageOpen(): boolean;
   /**
    * Detaches the session's propose page, which can still save, ends its run page, and forgets the
    * session's budget.
@@ -184,7 +186,7 @@ export function createRecipePrompts<Handle>({
     }
   });
 
-  return { propose, run, request, openPrompt, endSession, isBlankPage };
+  return { propose, run, request, openPrompt, anyPageOpen, endSession, isBlankPage };
 
   async function propose(session: string, recipe: RecipeFields): Promise<Result<"recipe_propose">> {
     const generation = generationOf(session);
@@ -536,6 +538,10 @@ export function createRecipePrompts<Handle>({
     const prompt = open.get(session);
     if (prompt === undefined) return undefined;
     return { tabId: prompt.tabId, question: questionOf(prompt), place: placeOf(prompt) };
+  }
+
+  function anyPageOpen(): boolean {
+    return open.size > 0 || detached.size > 0;
   }
 
   function endSession(session: string): void {

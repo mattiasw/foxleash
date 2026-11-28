@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- When Foxleash cancels a download and removes its file because of a page in an agent's tabs, it
+  opens a page that names the file, its site, the agent's tab and why, and says what you can do to
+  get the file. The agent does not see this page.
+
 ### Changed
 
 - An action's result now also names, in `refusedFiles`, the site of a file a page built itself
