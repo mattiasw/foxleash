@@ -17,6 +17,7 @@ import {
   noEffect,
   refuseLockedField,
   SETTLE_MS,
+  sanitizedValue,
   setValue,
   wait,
 } from "./page-input-dom.ts";
@@ -194,18 +195,6 @@ function valueFor(field: Field, text: string, ref: string): string {
     );
   }
   return expected;
-}
-
-/**
- * The value an input of the field's type keeps for `value`: the browser's own sanitization, on a
- * detached input the page cannot observe.
- */
-function sanitizedValue(field: HTMLInputElement, value: string): string {
-  const probe = field.ownerDocument.createElement("input");
-  probe.type = field.type;
-  probe.multiple = field.multiple;
-  setValue(probe, value);
-  return probe.value;
 }
 
 /**

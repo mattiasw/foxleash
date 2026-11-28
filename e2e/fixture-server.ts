@@ -4082,8 +4082,8 @@ const ACT_EMBED_PAGE = `<!doctype html>
 
 /**
  * Fields for type: plain ones, ones in a shadow root and a contenteditable, React-style
- * controlled inputs, fields whose scripts undo trusted input, and a field of a form that posts
- * to another site.
+ * controlled inputs, fields whose scripts undo or repeat input, fields the page wraps on their
+ * first focus, and a field of a form that posts to another site.
  */
 function inputPage(port: number): string {
   return `<!doctype html>
@@ -4106,6 +4106,16 @@ function inputPage(port: number): string {
 <input id="short" aria-label="Short" maxlength="5" value="ab">
 <input id="react" aria-label="React" value="">
 <input id="react-frozen" aria-label="React frozen" value="Fixed">
+<input id="repeating" aria-label="Repeating" value="">
+<input id="repeating-email" type="email" aria-label="Repeating email" value="a@b.c">
+<input id="chip" aria-label="Chip emails" value="">
+<input id="late-chip" aria-label="Late chip emails" value="">
+<input id="lines" aria-label="Lines" value="x">
+<input id="lines-email" type="email" aria-label="Lines email" value="a@b.c">
+<input id="empty-email" type="email" aria-label="Empty email" value="">
+<input id="pair-limit" aria-label="Pair limit" maxlength="3" value="a">
+<input id="empty-number" type="number" aria-label="Empty number" value="">
+<input id="german-number" type="number" lang="de" aria-label="German number" value="">
 <input id="untrusting" aria-label="Untrusting" value="Keep">
 <div id="untrusting-editable" contenteditable="true" aria-label="Untrusting editable">Keep</div>
 <div id="wandering" contenteditable="true" aria-label="Wandering editable">Keep</div>
@@ -4147,6 +4157,40 @@ function controlled(input, accepts) {
 }
 controlled(document.getElementById("react"), true);
 controlled(document.getElementById("react-frozen"), false);
+// The text the browser inserted, as its own input event gives it.
+document.getElementById("lines").addEventListener("input", (event) => {
+  if (event.isTrusted) window.linesInserted = event.data;
+});
+// A page that repeats what was typed: the browser's typing, and the value setter's input event.
+const repeating = document.getElementById("repeating");
+let repeated = false;
+repeating.addEventListener("input", (event) => {
+  if (!event.isTrusted || repeated) return;
+  repeated = true;
+  repeating.value = repeating.value + repeating.value;
+});
+const repeatingEmail = document.getElementById("repeating-email");
+repeatingEmail.addEventListener("input", (event) => {
+  repeatingEmail.value = repeatingEmail.value + event.data;
+}, { once: true });
+// Fields the page moves into a new wrapper on their first focus and focuses again, as a chip
+// grid wraps its input: at once, or in a microtask, as a framework re-rendering after the event.
+function wrapOnFocus(input, gridId, later) {
+  input.addEventListener("focus", () => {
+    const wrap = () => {
+      const grid = document.createElement("div");
+      grid.id = gridId;
+      grid.setAttribute("role", "grid");
+      input.replaceWith(grid);
+      grid.append(input);
+      input.focus();
+    };
+    if (later) queueMicrotask(wrap);
+    else wrap();
+  }, { once: true });
+}
+wrapOnFocus(document.getElementById("chip"), "chip-grid", false);
+wrapOnFocus(document.getElementById("late-chip"), "late-chip-grid", true);
 // A page that stops the browser's own input event before anything sees it, and undoes it.
 const untrusting = document.getElementById("untrusting");
 const untrustingEditable = document.getElementById("untrusting-editable");

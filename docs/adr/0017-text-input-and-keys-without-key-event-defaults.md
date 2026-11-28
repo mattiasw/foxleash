@@ -8,6 +8,9 @@ front.
 Amended 2026-11-25: Foxleash also reports focus moves the page or Firefox makes during an act, in
 rounds of at most 10.
 
+Amended 2026-11-28: a text field's read-back is exact, and an input gets the text's line breaks
+as spaces whatever Firefox's newline setting.
+
 ## Context
 
 Firefox gives extensions no trusted input (ADR 0014), so `type` and `press_key` can only work
@@ -40,8 +43,14 @@ rules (key syntax, tab order, implicit submission, option stepping) are in
 
 - **type** focuses the field or the element's editing host, puts the caret at the end, and
   inserts with `execCommand("insertText")`, then reads the field's value, or the host's text and
-  number of elements (a typed line break may add only a `<br>`), back after about 100 ms. Only
-  when nothing changed and no `input` event from the browser reached the page does it fall back,
+  number of elements (a typed line break may add only a `<br>`), back after about 100 ms. An input
+  gets each line break as a space, except at the end, where it is dropped, as Firefox's default
+  does, and a textarea gets line feeds, so the value is known whatever
+  `editor.singleLine.pasteNewlines` says ([measurements](../measurements/text-field-insertion.md)).
+  A field must then hold exactly what it held followed by that text, cut at `maxlength` and as
+  the browser stores it (a number field the number it reads); any other change, such as a mask's
+  reformat or the text repeated, is `no_effect`, as in `fill_form`, with no fallback. Only when
+  nothing changed and no `input` event from the browser reached the page does it fall back,
   once: the native value setter of the field's own window plus an `input` event, or a cancelable
   `beforeinput` plus a text node at the caret and an `input` event. A page that received the
   input event and shows nothing new took the text (an editor's input that clears itself) or
@@ -97,6 +106,7 @@ rules (key syntax, tab order, implicit submission, option stepping) are in
   click before or without the cross-site check. They stay out until measured.
 - **Key events around each character, for a list that opens on focus.** Focus was the cause,
   and key events insert nothing.
+- **Deleting an input's line breaks, as its value setter does.** It joins the words around them.
 - **Focusing the session's window for real focus events.**
   [ADR 0044](0044-each-agent-session-in-its-own-window.md) rejects taking focus from the user.
 

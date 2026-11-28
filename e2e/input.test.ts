@@ -372,6 +372,89 @@ describe("type and press_key in real Firefox", () => {
     assert.equal(await evaluate(input, 'document.getElementById("short").value'), "abcde");
   });
 
+  test("type refuses a field whose page repeats the typed text, and says to read the page", async () => {
+    const ref = refOf(input.tree, 'textbox "Repeating"');
+    const text = await harness.refused(session, "type", { tabId: input.tabId, ref, text: "ab" });
+    assert.ok(
+      text.includes(`Element ${ref} does not hold what it held followed by the typed text`),
+      text,
+    );
+    assert.ok(text.includes("Read the page"), text);
+    assert.equal(await evaluate(input, 'document.getElementById("repeating").value'), "abab");
+  });
+
+  test("type refuses a field whose page repeats the text the value setter put in", async () => {
+    const ref = refOf(input.tree, 'textbox "Repeating email"');
+    const text = await harness.refused(session, "type", { tabId: input.tabId, ref, text: "d" });
+    assert.ok(
+      text.includes(`Element ${ref} does not hold what it held followed by the typed text`),
+      text,
+    );
+    assert.equal(
+      await evaluate(input, 'document.getElementById("repeating-email").value'),
+      "a@b.cdd",
+    );
+  });
+
+  test("type into a field the page wraps on its first focus puts the text in once", async () => {
+    assert.deepEqual(await type(input, 'textbox "Chip emails"', "a@b.c"), typed("exec_command"));
+    assert.equal(await evaluate(input, 'document.getElementById("chip").value'), "a@b.c");
+    assert.equal(
+      await evaluate(input, 'document.getElementById("chip").parentElement.getAttribute("role")'),
+      "grid",
+    );
+  });
+
+  test("type into a field the page wraps just after its first focus puts the text in once", async () => {
+    assert.deepEqual(
+      await type(input, 'textbox "Late chip emails"', "a@b.c"),
+      typed("exec_command"),
+    );
+    assert.equal(await evaluate(input, 'document.getElementById("late-chip").value'), "a@b.c");
+    assert.equal(
+      await evaluate(
+        input,
+        'document.getElementById("late-chip").parentElement.getAttribute("role")',
+      ),
+      "grid",
+    );
+  });
+
+  test("type makes a line feed a space in a single-line field", async () => {
+    assert.deepEqual(await type(input, 'textbox "Lines"', "a\nb\n"), typed("exec_command"));
+    assert.equal(await evaluate(input, 'document.getElementById("lines").value'), "xa b");
+    // What Firefox's editor does with a line feed in an input depends on a user setting.
+    assert.equal(await evaluate(input, "window.linesInserted"), "a b");
+  });
+
+  test("type makes a line feed a space when the value setter puts the text in", async () => {
+    assert.deepEqual(await type(input, 'textbox "Lines email"', "\nd"), typed("native_setter"));
+    assert.equal(await evaluate(input, 'document.getElementById("lines-email").value'), "a@b.c d");
+  });
+
+  test("type into an empty email field takes the spaces the browser trims as typed", async () => {
+    assert.deepEqual(await type(input, 'textbox "Empty email"', " x@y.z"), typed("exec_command"));
+    assert.equal(await evaluate(input, 'document.getElementById("empty-email").value'), "x@y.z");
+  });
+
+  test("type into a field whose maxlength falls inside an emoji keeps the cut the browser makes", async () => {
+    assert.deepEqual(
+      await type(input, 'textbox "Pair limit"', "b\u{1F600}"),
+      typed("exec_command"),
+    );
+    assert.equal(await evaluate(input, 'document.getElementById("pair-limit").value'), "ab");
+  });
+
+  test("type into a number field takes the number the browser reads from the text as typed", async () => {
+    assert.deepEqual(await type(input, 'spinbutton "Empty number"', "5."), typed("exec_command"));
+    assert.equal(await evaluate(input, 'document.getElementById("empty-number").value'), "5");
+  });
+
+  test("type into a number field on a German page takes a decimal comma as typed", async () => {
+    assert.deepEqual(await type(input, 'spinbutton "German number"', "1,5"), typed("exec_command"));
+    assert.equal(await evaluate(input, 'document.getElementById("german-number").value'), "1.5");
+  });
+
   test("type into a React-style controlled input updates the component's state", async () => {
     assert.equal((await type(input, 'textbox "React"', "abc")).outcome, "typed");
     assert.equal(await evaluate(input, 'document.getElementById("react").value'), "abc");

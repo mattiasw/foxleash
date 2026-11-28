@@ -322,6 +322,18 @@ export function singleLine(text: string): string {
   return text.replace(/[\r\n]/g, "");
 }
 
+/**
+ * The text as Firefox's editor puts it in an input by default: each line break a space, except at
+ * the end, where line breaks are left out.
+ */
+export function spacedLine(text: string): string {
+  const lines = lineFeeds(text);
+  // A loop, not /\n+$/, which takes quadratic time on a long run of line breaks before the end.
+  let end = lines.length;
+  while (lines.endsWith("\n", end)) end -= 1;
+  return lines.slice(0, end).replaceAll("\n", " ");
+}
+
 /** The text with each CRLF and CR as LF, as a textarea's value gives it back. */
 export function lineFeeds(text: string): string {
   return text.replace(/\r\n?/g, "\n");

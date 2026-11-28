@@ -24,7 +24,7 @@ import {
   type PressKeyOptions,
   parseKey,
   sendsKeyPress,
-  singleLine,
+  spacedLine,
   submitsImplicitly,
   type TypeOptions,
 } from "./page-input.ts";
@@ -73,24 +73,33 @@ export async function typeText(options: TypeOptions, page: InputPage): Promise<R
   focusTarget(target, ref);
   const caretKnown = placeCaret(target);
   const before = contentOf(target);
+  const { field } = target;
+  const insertion = field === undefined ? undefined : fieldInsertion(field, before, text);
   // execCommand inserts at the caret, which is unknown in a field without a selection.
-  const execFirst = target.field === undefined || caretKnown || before === "";
+  const execFirst = field === undefined || caretKnown || before === "";
   // The page's focus listeners may have run past the bound.
   if (late(started)) throw noEffect(ref);
   if (execFirst) {
-    const inserted = await execInsert(target, text, before);
+    const inserted = await execInsert(target, insertion?.added ?? text, before);
     if (inserted === "sent") return { outcome: "sent_unconfirmed", method: "exec_command" };
-    if (inserted === "changed") return { outcome: "typed", method: "exec_command" };
+    if (inserted === "changed") {
+      // No fallback after a change: it could add the text again.
+      if (field !== undefined && insertion !== undefined && !holds(field, insertion.expected)) {
+        throw notAsTyped(ref);
+      }
+      return { outcome: "typed", method: "exec_command" };
+    }
     // The page took the text, as an editor's self-clearing input does, or refused it: a fallback
     // could give it the text twice.
     if (inserted === "received") throw takenOrRefused(ref);
   }
   if (late(started)) throw noEffect(ref);
-  if (target.field !== undefined) {
-    setFieldText(target.field, text, ref);
+  if (field !== undefined) {
+    const expected = setFieldText(field, text, ref);
     await wait(SETTLE_MS);
-    if (contentOf(target) !== before) return { outcome: "typed", method: "native_setter" };
-    throw noEffect(ref);
+    if (field.value === expected) return { outcome: "typed", method: "native_setter" };
+    if (field.value === before) throw noEffect(ref);
+    throw notAsTyped(ref);
   }
   // The page may have replaced the editable's content, and moved the caret with it.
   placeCaret(target);
@@ -327,6 +336,23 @@ function contentOf(target: TypeTarget): string {
 }
 
 /**
+ * What a field gets for the text, an input's line breaks as Firefox's editor makes them by default
+ * whatever its newline setting, and the value it then holds, cut at its maxlength as Firefox cuts.
+ */
+function fieldInsertion(
+  field: Field,
+  before: string,
+  text: string,
+): { added: string; expected: string } {
+  const added =
+    field instanceof viewOf(field).HTMLInputElement ? spacedLine(text) : lineFeeds(text);
+  return {
+    added,
+    expected: expectedValue(before, added, lengthLimit(field.type, field.maxLength)),
+  };
+}
+
+/**
  * execCommand insertText in the target's document, and what came of it: sent to an editor that
  * cannot be read back, a changed content, an `input` event from the browser that left the
  * content as it was, or nothing at all.
@@ -380,6 +406,42 @@ export function wait(ms: number): Promise<void> {
   });
 }
 
+/**
+ * Whether the field holds the value as Firefox stores it: in a number field the same number, as
+ * typed `5.` reads back `5`, or any number for text only Firefox reads as one, in the page's
+ * language, such as `1,5` on a German page; in another input sanitized, as an email field trims
+ * spaces.
+ */
+function holds(field: Field, expected: string): boolean {
+  if (field.value === expected) return true;
+  if (!(field instanceof viewOf(field).HTMLInputElement)) return false;
+  if (field.type === "number") {
+    const number = Number(expected);
+    if (Number.isNaN(number)) return Number.isFinite(field.valueAsNumber);
+    return field.valueAsNumber === number;
+  }
+  return field.value === sanitizedValue(field, expected);
+}
+
+/**
+ * The value an input of the field's type keeps for `value`: the browser's own sanitization, on a
+ * detached input the page cannot observe.
+ */
+export function sanitizedValue(field: HTMLInputElement, value: string): string {
+  const probe = field.ownerDocument.createElement("input");
+  probe.type = field.type;
+  probe.multiple = field.multiple;
+  setValue(probe, value);
+  return probe.value;
+}
+
+function notAsTyped(ref: string): PageError {
+  return new PageError(
+    "no_effect",
+    `Element ${ref} does not hold what it held followed by the typed text: the page changed the text after it went in, such as by reformatting or repeating it. Read the page to see what the field holds before typing again.`,
+  );
+}
+
 function takenOrRefused(ref: string): PageError {
   return new PageError(
     "no_effect",
@@ -400,14 +462,13 @@ export function noEffect(ref: string): PageError {
 
 /**
  * The field's value with the text added, through the native setter of the field's own window
- * as a framework's own edit is, then an input event. Nothing is changed when the field is full
- * or would not keep that value, such as a number input given letters.
+ * as a framework's own edit is, then an input event, and the value set. Nothing is changed when
+ * the field is full or would not keep that value, such as a number input given letters.
  */
-function setFieldText(field: Field, text: string, ref: string): void {
+function setFieldText(field: Field, text: string, ref: string): string {
   const view = viewOf(field);
   const before = field.value;
-  const added = field instanceof view.HTMLInputElement ? singleLine(text) : lineFeeds(text);
-  const expected = expectedValue(before, added, lengthLimit(field.type, field.maxLength));
+  const { expected } = fieldInsertion(field, before, text);
   if (expected === before) throw noEffect(ref);
   setValue(field, expected);
   // Sanitization runs inside the setter; the page's own reformatting only after the event.
@@ -423,6 +484,7 @@ function setFieldText(field: Field, text: string, ref: string): void {
       data: expected.slice(before.length),
     }),
   );
+  return expected;
 }
 
 /** Sets the value with the prototype setter of the field's own window, past any own `value`. */

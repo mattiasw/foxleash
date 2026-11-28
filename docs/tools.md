@@ -520,7 +520,13 @@ onto the element.
 `type` types text into a text field or an editable area from `read_page`. Foxleash focuses the
 element, adds the text and reads it back.
 
-- A text field gets the text after what it already holds.
+- A text field gets the text after what it already holds. In a single-line field each newline
+  becomes a space, except at the end, where newlines are left out, as Firefox does by default.
+- About a tenth of a second after the text went in, a text field must hold what it held followed
+  by the text, cut at its maxlength and as the browser stores it (an email field trims the spaces
+  around an address, a number field holds `5.` as `5`). When the page changed the text, as a field
+  that formats a phone number or one that repeats the text does, `type` fails and the agent reads
+  the page before typing again. A change the page makes later than that is not seen.
 - An editable area gets it at its caret when the caret is in it, and otherwise at its start, so
   in an email body the text goes above a signature that is already there.
 - Text typed in several calls follows on, but once the agent types into another field, the next

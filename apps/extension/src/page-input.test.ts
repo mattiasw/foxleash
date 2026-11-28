@@ -19,6 +19,7 @@ import {
   pressKeyResultOf,
   sendsKeyPress,
   singleLine,
+  spacedLine,
   submitsImplicitly,
   typeOptions,
   typeResultOf,
@@ -617,6 +618,24 @@ describe("singleLine", () => {
     assert.equal(singleLine("a\r\nb\nc\rd"), "abcd");
     assert.equal(singleLine("\n\n"), "");
     assert.equal(singleLine("tab\there "), "tab\there ");
+  });
+});
+
+describe("spacedLine", () => {
+  it("makes each line break a space", () => {
+    assert.equal(spacedLine("a\nb"), "a b");
+    assert.equal(spacedLine("a\r\nb"), "a b");
+    assert.equal(spacedLine("a\rb"), "a b");
+    assert.equal(spacedLine("\na"), " a");
+    assert.equal(spacedLine("a\n\nb"), "a  b");
+  });
+
+  it("leaves out the line breaks at the end and keeps everything else", () => {
+    assert.equal(spacedLine("x\n"), "x");
+    assert.equal(spacedLine("x\r\n\n"), "x");
+    assert.equal(spacedLine("\n"), "");
+    assert.equal(spacedLine("a\nb\n"), "a b");
+    assert.equal(spacedLine("tab\there "), "tab\there ");
   });
 });
 

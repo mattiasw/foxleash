@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `type` no longer reports a text field as typed when the page changed what was typed, such as
+  by repeating it: the call fails and says to read the page. Newlines typed into a single-line
+  field now always become spaces, except at the end, where they are left out, as Firefox does by
+  default.
+
 ## [0.7.0] - 2026-11-26
 
 ### Added
