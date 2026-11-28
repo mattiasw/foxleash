@@ -479,7 +479,10 @@ export interface ActAfter {
    * the act opened or in a window opened from the tab, Foxleash stopped during the act or the wait
    * because it was a file and not a page; absent when none. A download Foxleash cancelled because
    * the site's service worker answered the load can be missing: most often a download in a tab the
-   * act opened, which Firefox closes, and sometimes one that began after the act settled.
+   * act opened, which Firefox closes, and sometimes one that began after the act settled. A file a
+   * page in the tab built itself is listed too, also one built by a page the tab showed before a
+   * page of another site replaced it. A download cancelled only because of a flood is never
+   * listed.
    */
   refusedFiles?: string[];
   /**

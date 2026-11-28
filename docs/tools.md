@@ -618,6 +618,9 @@ during the action and its wait, at most 20 sites; a load stopped later is in no 
 cancelled because the site's service worker answered the load, or because a page of the site
 built the file itself, can be missing from the list: most often a download in a tab the action
 opened, which Firefox closes, and sometimes one that began after the action's result was settled.
+A file that a page of the site built itself is listed also when the tab had moved on to a page of
+another site before the file began. A download that Foxleash cancels only because of a flood is
+never listed, since it can be one of your own.
 
 Foxleash watches the elements, attributes and text of the page's own document and its shadow
 roots, and its fields' values, not frames, canvas drawing, or CSS animations and transitions, so

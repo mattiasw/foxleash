@@ -1169,6 +1169,51 @@ describe("refusedSince", { timeout: 10000 }, () => {
     assert.deepEqual(guard.refusedSince(tab.id, 0), sites);
   });
 
+  it("drops an older refusal of a site refused again before any other, so a repeated site pushes out no other", async () => {
+    const { guard, tabIn, respond } = setup();
+    const tab = await tabIn("s1");
+    await verdict(respond({ tabId: tab.id, url: `${C}/export`, timeStamp: 1000 }));
+    for (let index = 1; index < MAX_REFUSALS; index += 1) {
+      await verdict(respond({ tabId: tab.id, url: `${B}/export`, timeStamp: 1000 + index }));
+    }
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [C, B]);
+    // Past the cap, B's oldest refusal goes, not C's, the oldest of all.
+    await verdict(respond({ tabId: tab.id, url: `${B}/export`, timeStamp: 1100 }));
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [C, B]);
+    assert.deepEqual(guard.refusedSince(tab.id, 1001), [B]);
+    assert.deepEqual(guard.refusedSince(tab.id, 1100), [B]);
+    // Refused again at the same time is refused again too.
+    const other = await tabIn("s1");
+    await verdict(respond({ tabId: other.id, url: `${C}/export`, timeStamp: 1000 }));
+    for (let index = 0; index < MAX_REFUSALS; index += 1) {
+      await verdict(respond({ tabId: other.id, url: `${B}/export`, timeStamp: 1001 }));
+    }
+    assert.deepEqual(guard.refusedSince(other.id, 0), [C, B]);
+  });
+
+  it("drops by the time a refusal carries, not by the order it was recorded in", async () => {
+    const { guard, tabIn, respond } = setup();
+    const tab = await tabIn("s1");
+    // B's newest refusal is recorded second, and its older ones after it.
+    await verdict(respond({ tabId: tab.id, url: `${C}/export`, timeStamp: 1000 }));
+    await verdict(respond({ tabId: tab.id, url: `${B}/export`, timeStamp: 1100 }));
+    for (let index = 1; index < MAX_REFUSALS; index += 1) {
+      await verdict(respond({ tabId: tab.id, url: `${B}/export`, timeStamp: 1000 + index }));
+    }
+    assert.deepEqual(guard.refusedSince(tab.id, 1050), [B]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [C, B]);
+    // With no site refused twice, the one with the earliest time goes, though recorded later.
+    const other = await tabIn("s1");
+    await verdict(respond({ tabId: other.id, url: `${C}/export`, timeStamp: 2000 }));
+    for (let index = 0; index < MAX_REFUSALS; index += 1) {
+      const url = `https://s${index}.example/export`;
+      await verdict(respond({ tabId: other.id, url, timeStamp: 1000 + index }));
+    }
+    assert.deepEqual(guard.refusedSince(other.id, 1500), [C]);
+    assert.equal(guard.refusedSince(other.id, 0).length, MAX_REFUSALS);
+    assert.ok(!guard.refusedSince(other.id, 0).includes("https://s0.example"));
+  });
+
   it("forgets a closed tab's refusals", async () => {
     const { fake, guard, tabIn, respond } = setup();
     const tab = await tabIn("s1");
@@ -2456,8 +2501,8 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
     }
   });
 
-  it("from the top frame is recorded for frame 0, unless a page of another site replaced it before the file began", async () => {
-    for (const [replacedAt, recorded] of [
+  it("from the top frame is recorded for frame 0, and told to no listener when a page of another site replaced it before the file began", async () => {
+    for (const [replacedAt, told] of [
       [undefined, true],
       [6000, false],
       [11_000, false],
@@ -2470,6 +2515,11 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
       const tab = await tabIn("s1");
       const heard: unknown[][] = [];
       guard.onRefused((...refusal) => heard.push(refusal));
+      // As a load wait listens: a refusal in its tab's top frame fails it.
+      const failed: string[] = [];
+      guard.onRefused((refusedTabId, site, frameId) => {
+        if (refusedTabId === tab.id && frameId === 0) failed.push(site);
+      });
       clock.now = 1000;
       fake.emitCommitted({ tabId: tab.id, frameId: 0, url: `${B}/page`, timeStamp: 1000 });
       // Another site in a frame replaces nothing.
@@ -2482,9 +2532,30 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
       await idle(guard);
       const label = String(replacedAt);
       assert.deepEqual(fake.cancelledDownloads, [1], label);
-      assert.deepEqual(heard, recorded ? [[tab.id, B, 0]] : [], label);
-      assert.deepEqual(guard.refusedSince(tab.id, 0), recorded ? [B] : [], label);
+      assert.deepEqual(heard, told ? [[tab.id, B, 0]] : [], label);
+      assert.deepEqual(failed, told ? [B] : [], label);
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [B], label);
     }
+  });
+
+  it("of a window whose page a page of another site replaced before the file began is recorded for the window and its opener, and told to no listener", async () => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const window = fake.openTab({ url: "about:blank" });
+    opens(fake, tab, window);
+    const heard: unknown[][] = [];
+    guard.onRefused((...refusal) => heard.push(refusal));
+    clock.now = 1000;
+    fake.emitCommitted({ tabId: window.id, frameId: 0, url: `${B}/page`, timeStamp: 1000 });
+    fake.emitCommitted({ tabId: window.id, frameId: 0, url: `${A}/next`, timeStamp: 6000 });
+    clock.now = 11_010;
+    download(fake, { id: 1, url: BLOB, started: 11_000 });
+    await idle(guard);
+    assert.deepEqual(fake.cancelledDownloads, [1]);
+    assert.deepEqual(heard, []);
+    assert.deepEqual(guard.refusedSince(window.id, 0), [B]);
+    // Recorded for the window, and so for the tab that opened it.
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
   });
 
   it("is recorded by the tab's top page and its frames as committed, whatever frame showed its site last", async () => {

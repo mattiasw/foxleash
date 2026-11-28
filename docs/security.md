@@ -774,11 +774,13 @@ What the agent learns:
 - A download cancelled because of a load in the tab is reported the same way, by its site alone,
   once its file is gone, but can be missing from the result: most often a download in a tab the
   action opened, which Firefox closes, and sometimes one that began after the action's result was
-  settled. A download cancelled during a flood (see below), and one whose file Foxleash could not
-  remove, are in no result.
+  settled. A download cancelled only because of a flood (see below) is in no result, since it can
+  be one of your own from any tab, of a site the agent's tabs never showed, and would tell the
+  agent where you downloaded it; nor is one whose file Foxleash could not remove.
 - A file that a page built itself (see below), cancelled because of a frame, is reported the same
   way for that frame's tab, by its site alone; one from the tab's top frame also fails `tab_open`
-  or `navigate` when it comes before the call returns.
+  or `navigate` when it comes before the call returns. One matched by a page the tab showed before
+  a page of another site replaced it is reported the same way, but fails no call.
 
 When such a site's own service worker answers the load, there is no answer from the network to
 stop, and Firefox starts saving the file. For that case Foxleash keeps each page and frame load of
@@ -851,7 +853,8 @@ Exceptions and limits:
   shows a page of that site in any frame, for example a widget of that site embedded in the
   approved page, or showed one in the last 60 seconds, when the tab you built it in closed, or left
   that site, as it saved the file, more than 2 seconds after that page last loaded or changed its
-  address.
+  address. Such a file is then also listed, by its site, in the result of an action in that agent
+  tab, or in the tab that opened it when it is a window.
 - A page in the agent's tabs that shows pages of more than 200 sites within 60 seconds makes
   Foxleash cancel and remove every Blob file from every site that session may not act on, in any
   tab, unless a tab of your own, or of a session that may act on that site, shows a page of it,

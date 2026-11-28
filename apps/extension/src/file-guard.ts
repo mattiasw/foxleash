@@ -218,6 +218,13 @@ interface DocumentCandidate {
 interface BuiltMatch {
   tie?: Pick<Hop, "tabId" | "frameId">;
   judged?: Judgement;
+  /** Recorded for `refusedSince` only: no `onRefused` listener hears of it. */
+  recordOnly?: true;
+}
+
+/** What a refusal is recorded by once the file is gone: a tie and a site record it. */
+interface RefuseOptions extends BuiltMatch {
+  site?: string;
 }
 
 /** What one built file's judgement reads of Firefox, each at most once. */
@@ -451,18 +458,23 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     return tieOf(entry.source).catch(() => undefined);
   }
 
-  /** The only place a refusal is recorded. The opener hears of it for `refusedSince` only. */
+  /**
+   * The only place a refusal is recorded. The opener hears of it for `refusedSince` only, and with
+   * `recordOnly` so does the tab.
+   */
   function refused(
     tabId: number,
     site: string,
     frameId: number,
     at: number,
     opener?: number,
+    { recordOnly = false }: { recordOnly?: boolean } = {},
   ): void {
     const refusal = { site, frameId, at };
     // Nothing from here on can turn the cancel into a pass.
     attempt(() => record(tabId, refusal));
     if (opener !== undefined) attempt(() => record(opener, refusal));
+    if (recordOnly) return;
     for (const listener of [...listeners]) {
       attempt(() => listener(tabId, site, frameId));
     }
@@ -513,7 +525,16 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
   function record(tabId: number, refusal: Refusal): void {
     const kept = refusals.get(tabId) ?? [];
     kept.push(refusal);
-    if (kept.length > MAX_REFUSALS) kept.shift();
+    if (kept.length > MAX_REFUSALS) {
+      // First one whose site is refused again at or after it, which changes no `refusedSince`, so
+      // a repeated site pushes out no other; else the earliest. By `at`, not by place: the header
+      // layer stamps a refusal with its event's time and records it after its judgement.
+      const again = kept.findIndex((each) =>
+        kept.some((other) => other !== each && other.site === each.site && other.at >= each.at),
+      );
+      const earliest = kept.reduce((first, each) => (each.at < first.at ? each : first));
+      kept.splice(again === -1 ? kept.indexOf(earliest) : again, 1);
+    }
     // A tab keeps its place in the map: the order is that of each tab's first refusal.
     refusals.set(tabId, kept);
     if (refusals.size <= MAX_REFUSAL_TABS) return;
@@ -871,7 +892,7 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     if (match === undefined) return;
     // A throw exempts nothing.
     if (await mayHaveBuilt(built, candidates, reads).catch(() => false)) return;
-    built.refusal = refuse(built.id, match.tie, built.site, match.judged);
+    built.refusal = refuse(built.id, { ...match, site: built.site });
   }
 
   /** The first kept document, newest first, of a judged tab whose session may not act on it. */
@@ -884,10 +905,12 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       if ("none" in outcome) continue;
       const judged = "judged" in outcome ? outcome.judged : undefined;
       if (judged !== undefined && (await allows(judged.session, candidate.site))) continue;
-      // A page the tab no longer shows is not the tab's to hear of.
-      if (candidate.replaced) return {};
       const tie = { tabId: candidate.tabId, frameId: candidate.frameId };
-      return judged === undefined ? { tie } : { tie, judged };
+      const match: BuiltMatch = judged === undefined ? { tie } : { tie, judged };
+      // The page is gone, and its frame can be frame 0 of the page that replaced it, whose load
+      // wait must not fail: the tab, which showed the site itself, hears of it for
+      // `refusedSince` only.
+      return candidate.replaced ? { ...match, recordOnly: true } : match;
     }
     return undefined;
   }
@@ -979,6 +1002,9 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       const outcome = await shownOutcomeOf(tabId, entry);
       if ("none" in outcome) continue;
       if ("judged" in outcome && (await allows(outcome.judged.session, built.site))) continue;
+      // Recorded for no tab: the file can be the user's own, a Blob whose tab closed or left the
+      // site as it saved, of a site no tab of the session showed, which would tell the agent
+      // where the user downloaded from; and a page can switch a flood on.
       return {};
     }
     return undefined;
@@ -1062,9 +1088,14 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
         // Decided at once: a download is refused once. The load is kept: which load a download
         // came from cannot be told, and a page could otherwise spend the load on a download of the
         // same address from a window it opened and then closed, before the load's own.
+        const { judged } = verdict;
         take(
           download,
-          refuse(download.id, candidate.hop, redactedUrl(download.url), verdict.judged),
+          refuse(download.id, {
+            tie: candidate.hop,
+            site: redactedUrl(download.url),
+            ...(judged === undefined ? {} : { judged }),
+          }),
         );
         download.told = new Set([pairOf(candidate.hop)]);
         refusedDownloads.set(download.id, download);
@@ -1124,7 +1155,9 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
 
   /**
    * During a flood, a download of a site the flooding tab's session may not act on, from any tab,
-   * Foxleash did not start: refused, and reported to nobody.
+   * Foxleash did not start: refused, and reported to nobody, since it can be the user's own
+   * download from any tab, of a site no tab of the session showed, which would tell the agent
+   * where the user downloaded from; and a page can switch a flood on.
    */
   async function byFlood(download: Download, floods?: [number, Loads][]): Promise<void> {
     for (const [tabId, entry] of floods ?? [...loads]) {
@@ -1171,9 +1204,7 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
    */
   async function refuse(
     id: number,
-    tie?: Pick<Hop, "tabId" | "frameId">,
-    site?: string,
-    judged?: Judgement,
+    { tie, site, judged, recordOnly }: RefuseOptions = {},
   ): Promise<boolean> {
     try {
       await browser.downloads.cancel(id);
@@ -1200,7 +1231,9 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       return false;
     }
     if (tie !== undefined && site !== undefined) {
-      refused(tie.tabId, site, tie.frameId, now(), judged?.opener);
+      refused(tie.tabId, site, tie.frameId, now(), judged?.opener, {
+        recordOnly: recordOnly === true,
+      });
     }
     return true;
   }

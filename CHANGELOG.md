@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- An action's result now also names, in `refusedFiles`, the site of a file a page built itself
+  that Foxleash removed because the tab showed that site in the last minute, also when the tab has
+  since moved on to another site.
+
 ### Fixed
 
+- An action's `refusedFiles` no longer leaves out a site when many files of another site were
+  stopped after it.
 - `type` no longer reports a text field as typed when the page changed what was typed, such as
   by repeating it: the call fails and says to read the page. Newlines typed into a single-line
   field now always become spaces, except at the end, where they are left out, as Firefox does by

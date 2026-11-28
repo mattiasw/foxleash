@@ -40,6 +40,12 @@ Amended 2026-11-28: a file with no site, such as a `blob:null` one, is no longer
 is let through while a tab of the user's own, or of a session that may act on its site, shows that
 site: both rules had removed files users built themselves.
 
+Amended 2026-11-28: a Blob file matched by a document that a later top page of another site
+replaced is recorded for that tab and its opener, so an act lists it in `refusedFiles`, but no
+load wait hears of it: its site is one that tab showed itself. A flood's removal stays in no
+result: it can be the user's own download of a site no tab of the session showed. A tab's
+refusals drop an older one of a site refused again first, so a repeated site pushes out no other.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -149,15 +155,18 @@ Consequences lists for ties.
 **Refusing a download.** `refuse` calls `downloads.cancel`, `downloads.search` and, for a
 complete item, `downloads.removeFile`; a file not gone is logged (`file_guard_download_kept`).
 Once it is gone, a match by a hop, a kept document or a shown frame is recorded for its tab and
-frame; a flood mark's and one by a document that a later top page of another site replaced before
-the file began are not. A download a hop refused stays in
+frame; one by a document that a later top page of another site replaced before the file began is
+recorded with `recordOnly`; a flood mark's is not. A download a hop refused stays in
 `refusedDownloads` for `HOP_GRACE_MS`, and `tell` records it for each load of its address begun
 before it and heard after it whose own verdict refuses, once per tab and frame.
 
 **Results.** `refused` records the site (`redactedUrl`) for the tab and its tie's opener, each step
 in an `attempt` of its own so nothing turns a cancel into a pass, and tells `onRefused` listeners
-the tab's id, never the opener's, so a window's refusal never fails its opener's load wait. A tab
-keeps its newest `MAX_REFUSALS` (20) until it closes, for at most `MAX_REFUSAL_TABS` (100) tabs.
+the tab's id, never the opener's, so a window's refusal never fails its opener's load wait. With
+`recordOnly` it tells no listener: the replaced document's frame can be frame 0 of the page that
+replaced it, whose load wait must not fail. A tab keeps its newest `MAX_REFUSALS` (20) until it
+closes, an older refusal of a site it refused again going first, for at most `MAX_REFUSAL_TABS`
+(100) tabs.
 `waitForLoad` (`wait-for-load.ts`) fails at once with `file_refused` on a refusal in its tab's top
 frame, also after its page committed; `handlers.ts` passes the guard to every load wait, and
 `tab_open` removes its tab. `act-settle.ts` awaits `settled()` and lists `refusedFiles` (`ActAfter`)
@@ -270,11 +279,11 @@ ms) old.
   site it lets that site's Blob files through.
 - A cancelled pop-up tab stays open, blank.
 - A refusal outside an act's or a load's wait is in no result, and an act can miss a download
-  refusal: in a tab Firefox closed, or one after the act settled. A flood mark's, a kept file's
-  and one matched by a document a later top page of another site replaced are never listed. A
-  load heard before the download is told only when it refused itself; a late load whose verdict
-  came after another's refusal still times out; a load that became a page can get
-  `file_refused`.
+  refusal: in a tab Firefox closed, or one after the act settled. A load flood's, a document
+  flood's and a kept file's are never listed: a flood's can be the user's own download from any
+  tab, of a site no tab of the session showed, and a page can switch a flood on. A load heard
+  before the download is told only when it refused itself; a late load whose verdict came after
+  another's refusal still times out; a load that became a page can get `file_refused`.
 - The second and built-file layers act after the fact: the file exists for a moment, readable by a
   program that watches the folder, the agent's own tools, or an older Foxleash's `upload_file`.
   `upload_file` refuses once a file written in the last 5 seconds, so a `batch` that downloads and
