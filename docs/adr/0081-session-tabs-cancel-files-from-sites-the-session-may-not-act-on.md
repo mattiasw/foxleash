@@ -36,6 +36,10 @@ longer stopped there, nor its Blob files cancelled in every tab.
 Amended 2026-11-24: while Firefox withholds Foxleash's access to all websites, Foxleash refuses
 the loads it starts in a session's tabs, the acting page tools and read_network.
 
+Amended 2026-11-28: a file with no site, such as a `blob:null` one, is no longer judged, and a Blob
+is let through while a tab of the user's own, or of a session that may act on its site, shows that
+site: both rules had removed files users built themselves.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -127,16 +131,26 @@ nothing waits `HOP_GRACE_MS`.
 **Built-file layer.** The navigation listeners keep, per tab, the site of each `http(s)` or
 `blob:` document its frames showed, for `DOCUMENT_AGE_MS` (60,000 ms), at most `MAX_TAB_SITES`
 (200), past which a document flood mark is set and nothing evicted. `judgeBuilt` takes any other
-download: a Blob's site is its origin's (`blob:null/` matches every site), any other file's its
-referrer's, which Firefox does not give, so a `data:` file has none and passes. It is matched with
-a kept document of its site, a frame of it shown now (`byFrames`), or a document flood mark, in a
-tab whose session does not allow the site or cannot be looked up.
+download: a Blob's site is its origin's, any other file's its referrer's, which Firefox does not
+give. A file with no site, a `data:` one or a `blob:null/` one from a page with no origin of its
+own, is not judged. It is matched with a kept document of its site, a frame of it shown now
+(`byFrames`), or a document flood mark, in a tab whose session does not allow the site or cannot be
+looked up. A match is let through (`mayHaveBuilt`) when a tab of the user's own, or a judged tab
+whose session allows the site, kept a document of it or lists a frame of it in `getAllFrames`; a
+tab whose lookup failed, whose frames cannot be read or that Firefox discarded counts for nothing.
+The file cannot be told from one that tab built, so this weakens the layer on purpose. What stays:
+the site's page must build and save the file by itself, since the agent cannot act on that site; a
+file its server sends is stopped by the header and load layers; and a window a session's page
+opens is tied and judged before its first request
+([measured](../measurements/file-guard.md#when-firefox-reports-a-window-that-a-page-opens-2026-11-18)),
+so a window such a page opens is not a tab of the user's own, with the exceptions that
+Consequences lists for ties.
 
 **Refusing a download.** `refuse` calls `downloads.cancel`, `downloads.search` and, for a
 complete item, `downloads.removeFile`; a file not gone is logged (`file_guard_download_kept`).
 Once it is gone, a match by a hop, a kept document or a shown frame is recorded for its tab and
-frame; a flood mark's, a site-less Blob's and one by a document that a later top page of another
-site replaced before the file began are not. A download a hop refused stays in
+frame; a flood mark's and one by a document that a later top page of another site replaced before
+the file began are not. A download a hop refused stays in
 `refusedDownloads` for `HOP_GRACE_MS`, and `tell` records it for each load of its address begun
 before it and heard after it whose own verdict refuses, once per tab and frame.
 
@@ -212,7 +226,12 @@ ms) old.
 - **Ending a hop on `webNavigation.onCompleted`.** It fires also for a load that became a download.
 - **Matching built files by referrer address.** Firefox gives them none.
 - **Documents per address.** A search-as-you-type page would set the flood mark.
-- **`blob:null` as a named limit.** One `sandbox` attribute would bypass the layer.
+- **Judging a site-less file against every site.** The rule until 2026-11-28: any frame of
+  another site in a group tab, which most pages have, removed every such file in every tab.
+- **Reading each frame's origin with a script, to find a sandboxed one.** A script in tabs the
+  agent cannot reach, and a frame removed after its save cannot be read.
+- **Matching by the tab that started the download.** Firefox names none.
+- **Exempting only a tab with the site at the top.** The user's file can come from a frame.
 - **Refusing every site-less file, `data:` included.** It cancels the approved page's own exports.
 - **A time bound on a frame shown now.** A page saving later would pass.
 - **Leaving ended sessions' tabs out of the built-file layer.** They could build any site's Blob.
@@ -247,27 +266,36 @@ ms) old.
   of the group during the lookup is tied to the group it left. Not tied: a window that no tab's
   page opens, one from a tab whose group was never seen, and one reported over 2 seconds after its
   source closed, past 200 other closes. The tab that opened a tab later moved into the group can
-  still navigate `window.opener`.
+  still navigate `window.opener`; that tab of the user's own is not guarded, and once sent to a
+  site it lets that site's Blob files through.
 - A cancelled pop-up tab stays open, blank.
 - A refusal outside an act's or a load's wait is in no result, and an act can miss a download
-  refusal: in a tab Firefox closed, or one after the act settled. A flood mark's, a `blob:null`
-  file's, a kept file's and one matched by a document a later top page of another site replaced
-  are never listed. A load heard before the download is told only when it refused itself; a late
-  load whose verdict came after another's refusal still times out; a load that became a page can
-  get `file_refused`.
+  refusal: in a tab Firefox closed, or one after the act settled. A flood mark's, a kept file's
+  and one matched by a document a later top page of another site replaced are never listed. A
+  load heard before the download is told only when it refused itself; a late load whose verdict
+  came after another's refusal still times out; a load that became a page can get
+  `file_refused`.
 - The second and built-file layers act after the fact: the file exists for a moment, readable by a
   program that watches the folder, the agent's own tools, or an older Foxleash's `upload_file`.
   `upload_file` refuses once a file written in the last 5 seconds, so a `batch` that downloads and
-  uploads meets that. The cancelled download stays in Firefox's list.
+  uploads meets that. The cancelled download stays in Firefox's list. A built file's refusal also
+  reads the frames of each tab of the user's own, so it comes later the more tabs are open.
 - False positives: a user's download of an address a session tab began loading in the last
   `HOP_AGE_MS` from a site it may not act on, unanswered; during a load flood, every download from
   such sites, any tab; a user's Blob file from a site a group tab shows or showed in the last 60
-  seconds; a `blob:null` file while a group tab shows such a site or showed one in the last 60
-  seconds; during a document flood, every Blob file from such sites.
-- Still saved: a `data:` file; a page that saves its own address, which the header layer passes
-  as a page; a download at no hop's address, as from a worker's built redirect; a worker answering
-  after `HOP_AGE_MS`; a file removed after over 5 seconds; a file saved over 60 seconds after its
-  page's last address change from a frame or window gone right then.
+  seconds, built in a tab that closed, or left the site, as it saved the file, over 2 seconds after
+  that page's last event; during a document flood, every Blob file from such sites that no tab of
+  the user's own, or of a session allowed them, shows.
+- Still saved: a `data:` file; a `blob:null` file; a page that saves its own address, which the
+  header layer passes as a page; a download at no hop's address, as from a worker's built
+  redirect; a worker answering after `HOP_AGE_MS`; a file removed after over 5 seconds; a file
+  saved over 60 seconds after its page's last address change from a frame or window gone right
+  then; a Blob that a page of the site builds in a session's tab or frame while a tab of the
+  user's own, or of a session that may act on the site, shows the site in any frame, counted by the
+  address `getAllFrames` lists for it. A site many pages frame, such as ads, sign-in, a captcha or
+  video, is shown in some tab of the user's own most of the time, and a page there (an approved
+  site's page the user has open, or an ad frame) can frame the site on purpose: the layer then
+  holds only while no page in the user's own tabs frames it.
 - From the first session, or from the start with a remembered group's tab, every page and frame
   load passes the blocking listener: at once for a page, measured at 0 to 6.5 ms more per page
   load (medians); a file waits for a `tabs.get`, a tied tab's tie (one `tabs.get` per opener,

@@ -778,8 +778,7 @@ What the agent learns:
   remove, are in no result.
 - A file that a page built itself (see below), cancelled because of a frame, is reported the same
   way for that frame's tab, by its site alone; one from the tab's top frame also fails `tab_open`
-  or `navigate` when it comes before the call returns. One that a sandboxed page built is in no
-  result.
+  or `navigate` when it comes before the call returns.
 
 When such a site's own service worker answers the load, there is no answer from the network to
 stop, and Firefox starts saving the file. For that case Foxleash keeps each page and frame load of
@@ -795,13 +794,17 @@ loop can read it. The download stays in Firefox's downloads panel, cancelled.
 When a page of such a site, in those tabs or a frame there, builds a file itself, as a Blob, and
 Firefox saves it, there is no load to stop either. Foxleash keeps, for each tab, the sites of the
 pages its frames showed in the last 60 seconds, and cancels such a download and removes its file
-after the fact, as for a worker's answer, when the file comes from a site that session
-may not act on and a tab of the group shows a page of that site in any frame, or showed one in the
-last 60 seconds. A page with no origin of its own, such as one in a sandboxed frame or one opened
-from a file on your computer, gives its file no site: Foxleash then cancels it when a tab of the
-group shows, or showed in the last 60 seconds, a page of any site that session may not act on. The file exists for a moment, measured at
-about 10 to 85 ms while a page saves 33 files a second, and up to about 2.4 seconds in Firefox ESR
-with thousands of earlier downloads in its list; `upload_file` refuses it meanwhile.
+after the fact, as for a worker's answer, when the file comes from a site that session may not act
+on, a tab of the group shows a page of that site in any frame, or showed one in the last 60
+seconds, no tab of your own shows a page of it in any frame or showed one in the last 2 seconds,
+and no tab of a session that may act on that site shows one or showed one in the last 60 seconds.
+Foxleash cannot tell which tab built the file, so while such a tab shows the site, the file is
+saved. A page with no origin of its own, such as one in a sandboxed frame or one opened from a
+file on your computer, gives its file no site, and Foxleash does not judge it. The file exists for
+a moment, measured at about 10 to 85 ms while a page saves 33 files a second, and up to about 2.4
+seconds in Firefox ESR with thousands of earlier downloads in its list; `upload_file` refuses it
+meanwhile. These times were measured with few tabs open: before it cancels such a file, Foxleash
+reads the frames of each of your own tabs, so it takes longer with many tabs open.
 
 What counts as a web page: an answer with one `Content-Type` header of `text/html` or
 `application/xhtml+xml`, and no `Content-Disposition` header or one of the type `inline`.
@@ -816,12 +819,19 @@ Exceptions and limits:
 - The request still reaches that site, with the cookies Firefox sends for it. Only its answer is
   stopped.
 - Still saved is a `data:` file that a page of such a site builds itself, since Firefox tells
-  Foxleash nothing about where it came from; a page of such a site that saves its own address as a
-  file, for example with a download link to itself, since its answer is a web page; and a file
-  such a page builds more than 60 seconds after its last change of address, in a frame or window
-  that is removed, closed or sent to another page right then. An answer that such a site's service
-  worker gives and that Firefox shows rather than saves, such as a PDF, an image or text, is still
-  shown: it starts no download.
+  Foxleash nothing about where it came from; a file that a page with no origin of its own builds,
+  such as a sandboxed frame; a page of such a site that saves its own address as a file, for
+  example with a download link to itself, since its answer is a web page; and a file such a page
+  builds more than 60 seconds after its last change of address, in a frame or window that is
+  removed, closed or sent to another page right then.
+- Still saved is a Blob file that a page of such a site builds in the agent's tabs while a tab of
+  your own, or of a session that may act on that site, shows or showed a page of that site in any
+  frame, as described above. A page open in one of your own tabs can show that site in a frame by
+  chance, as many pages do with ads, sign-in, a captcha or video, or on purpose, such as an
+  approved site's page you have open: the file is then saved. A tab of your own that opened a tab
+  later moved into an agent's group can be sent to that site by that tab, with the same effect. An
+  answer that such a site's service worker gives and that Firefox shows rather than saves, such as
+  a PDF, an image or text, is still shown: it starts no download.
 - A download whose address is not that of a load of the tab is not cancelled, such as one that a
   service worker answers with a redirect it builds. Neither is one whose load the worker held for
   more than 10 minutes before answering. A file Foxleash could not remove, which is logged, or took
@@ -837,15 +847,15 @@ Exceptions and limits:
   Foxleash cancel and remove every download that Foxleash did not start, in any tab, from every
   site that session may not act on, until 10 minutes after the last load over those 200, or 2
   seconds after its tab closed. Such a download is in no result.
-- A Blob file of your own from a site, in any tab, is cancelled and removed while a tab of an
-  agent's group shows a page of that site in any frame, for example a widget of that site embedded
-  in the approved page, and for 60 seconds after, also when another agent session may act on that
-  site. A Blob file that a page with no origin of its own saves, such as a sandboxed page or one
-  opened from a file on your computer, in any tab, is cancelled while a tab of an agent's group
-  shows, or in the last 60 seconds showed, a page of a site that session may not act on.
+- A Blob file of your own from a site is cancelled and removed while a tab of an agent's group
+  shows a page of that site in any frame, for example a widget of that site embedded in the
+  approved page, or showed one in the last 60 seconds, when the tab you built it in closed, or left
+  that site, as it saved the file, more than 2 seconds after that page last loaded or changed its
+  address.
 - A page in the agent's tabs that shows pages of more than 200 sites within 60 seconds makes
   Foxleash cancel and remove every Blob file from every site that session may not act on, in any
-  tab, until 60 seconds after the last one over those 200, or 2 seconds after its tab closed. Such
+  tab, unless a tab of your own, or of a session that may act on that site, shows a page of it,
+  until 60 seconds after the last one over those 200, or 2 seconds after its tab closed. Such
   a file is in no result.
 - A window that a page in those tabs opens is covered also when the tab that opened it closes at
   once, as a page may do with its own tab while the tab has shown only that page: Foxleash keeps
@@ -881,8 +891,9 @@ Exceptions and limits:
 - Foxleash remembers in its storage the tab groups it made for agent sessions, up to 200, so after
   a Firefox restart, or an update or reload of the extension, the tabs left in such a group stay
   covered, judged by the sites you allowed always. So a file from a site you allowed
-  only for that session no longer loads in those tabs, and a Blob file of your own from that site
-  is cancelled in any tab while such a tab shows it, or showed it in the last 60 seconds. Limits:
+  only for that session no longer loads in those tabs, and a Blob file that site's page builds
+  there is cancelled, unless a tab of your own, or of a session that may act on that site, shows
+  it too. Limits:
   - In the moment after Firefox starts or the extension is updated or reloaded, before Foxleash
     has read that list, nothing is covered.
   - Windows opened from those tabs before the restart, update or reload are no longer covered, and

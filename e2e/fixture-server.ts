@@ -1289,7 +1289,12 @@ function sendForeign(
     const query = new URL(request.url ?? "/", other).searchParams;
     sendHtml(
       response,
-      foreignBuiltFramePage(other, query.get("remove") === "1", query.get("sandbox") === "1"),
+      foreignBuiltFramePage(
+        other,
+        query.get("remove") === "1",
+        query.get("sandbox") === "1",
+        query.get("inert") === "1",
+      ),
     );
   } else if (path.startsWith("/foreign/sw/hang/")) {
     // Firefox gives up on a worker that never answers after a minute and asks the site itself.
@@ -3485,11 +3490,17 @@ addEventListener("load", () => {
 
 /**
  * On the approved site: a frame on the other site's page that builds a file itself; window.saved
- * is set once the frame says it saved it. With `remove`, the frame is removed 5 ms after its load
- * and window.removed set: removed at once, Firefox starts no download at all. With `sandbox`, the
- * frame is sandboxed, so its page has no origin of its own.
+ * is set once the frame says it saved it, window.framed once the frame loaded. With `remove`, the
+ * frame is removed 5 ms after its load and window.removed set: removed at once, Firefox starts no
+ * download at all. With `sandbox`, the frame is sandboxed, so its page has no origin of its own.
+ * With `inert`, the frame is on a page of the other site that builds nothing.
  */
-function foreignBuiltFramePage(other: string, remove: boolean, sandbox: boolean): string {
+function foreignBuiltFramePage(
+  other: string,
+  remove: boolean,
+  sandbox: boolean,
+  inert: boolean,
+): string {
   const sandboxing = sandbox
     ? 'frame.setAttribute("sandbox", "allow-scripts allow-downloads");'
     : "";
@@ -3513,7 +3524,10 @@ const frame = document.createElement("iframe");
 frame.id = "built";
 frame.title = "Built";
 ${sandboxing}
-frame.src = ${JSON.stringify(`${other}/foreign/built`)};
+frame.addEventListener("load", () => {
+  window.framed = true;
+});
+frame.src = ${JSON.stringify(`${other}/foreign/${inert ? "page" : "built"}`)};
 document.body.append(frame);
 ${removal}
 </script>

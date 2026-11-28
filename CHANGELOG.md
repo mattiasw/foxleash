@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by repeating it: the call fails and says to read the page. Newlines typed into a single-line
   field now always become spaces, except at the end, where they are left out, as Firefox does by
   default.
+- A file a page builds itself, such as with an export button, is no longer removed from your
+  download folder while an agent's tab shows that site, as long as a tab of your own shows it too.
+  Nor is a file built by a page with no origin of its own, such as a sandboxed frame or a page
+  opened from a file on your computer.
 
 ## [0.7.0] - 2026-11-26
 

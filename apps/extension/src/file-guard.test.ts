@@ -5,6 +5,7 @@ import type {
   HeadersReceivedDetails,
   HttpHeader,
   RequestDetails,
+  Tab,
 } from "./browser-api.ts";
 import {
   createFakeBrowser,
@@ -2707,7 +2708,7 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
     }
   });
 
-  it("is saved when only a tab of the user's own shows or showed its site, and cancelled when a session's tab does too", async () => {
+  it("is saved when a tab of the user's own shows or showed its site, also when a session's tab showed it too", async () => {
     for (const judgedToo of [false, true]) {
       const { fake, clock, guard, tabIn } = setup();
       const tab = await tabIn("s1");
@@ -2722,12 +2723,13 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
       clock.now = 1040;
       download(fake, { id: 1, url: BLOB, started: 1030 });
       await idle(guard);
-      assert.deepEqual(fake.cancelledDownloads, judgedToo ? [1] : [], String(judgedToo));
-      assert.deepEqual(heard, judgedToo ? [[tab.id, B, 3]] : [], String(judgedToo));
+      assert.deepEqual(fake.cancelledDownloads, [], String(judgedToo));
+      assert.deepEqual(heard, [], String(judgedToo));
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [], String(judgedToo));
     }
   });
 
-  it("of the user's own, from a site a session's tab shows in a frame, is cancelled too", async () => {
+  it("of the user's own is saved also while a session's tab shows its site in a frame", async () => {
     const { fake, clock, guard, tabIn } = setup();
     const tab = await tabIn("s1");
     // The user builds the file on the site's page in a tab of their own.
@@ -2737,7 +2739,232 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
     clock.now = 1040;
     download(fake, { id: 1, url: BLOB, started: 1030 });
     await idle(guard);
+    assert.deepEqual(fake.cancelledDownloads, []);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), []);
+  });
+
+  it("is saved while a tab of the user's own shows its site at the top or in a frame only, and cancelled while none does", async () => {
+    for (const how of ["top", "frame", "none"] as const) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const heard: unknown[][] = [];
+      guard.onRefused((...refusal) => heard.push(refusal));
+      clock.now = 1000;
+      fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+      // Nothing committed: only the frames they show now tell.
+      if (how === "top") fake.openTab({ url: `${B}/page` });
+      else {
+        const own = fake.openTab({ url: `${C}/page` });
+        const embed = how === "frame" ? [{ frameId: 4, url: `${B}/embed` }] : [];
+        fake.setFrames(own.id, [{ frameId: 0, url: `${C}/page` }, ...embed]);
+      }
+      clock.now = 1040;
+      download(fake, { id: 1, url: BLOB, started: 1030 });
+      await idle(guard);
+      const refused = how === "none";
+      assert.deepEqual(fake.cancelledDownloads, refused ? [1] : [], how);
+      assert.deepEqual(heard, refused ? [[tab.id, B, 3]] : [], how);
+      assert.deepEqual(guard.refusedSince(tab.id, 0), refused ? [B] : [], how);
+    }
+  });
+
+  it("is saved while a tab of a session that may act on its site shows it, and cancelled when that session stopped or its sites cannot be read", async (t) => {
+    for (const how of ["allowed", "stopped", "unreadable"] as const) {
+      const { fake, clock, access, sessions, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const other = await tabIn("s2");
+      sessions.set("s2", { allowed: new Set([B]), refused: new Set(), closed: 0 });
+      fake.setFrames(other.id, [
+        { frameId: 0, url: `${A}/page` },
+        { frameId: 2, url: `${B}/embed` },
+      ]);
+      const view = access.view;
+      t.mock.method(access, "view", async (session: string) => {
+        const real = await view(session);
+        if (session !== "s2" || how === "allowed") return real;
+        if (how === "stopped") throw new Error("The session stopped");
+        return {
+          blocked: (url: string) => real.blocked(url),
+          allowed: () => {
+            throw new Error("Settings cannot be read");
+          },
+          tabInfo: (shown: Tab) => real.tabInfo(shown),
+        };
+      });
+      clock.now = 1000;
+      fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+      clock.now = 1040;
+      download(fake, { id: 1, url: BLOB, started: 1030 });
+      await idle(guard);
+      const refused = how !== "allowed";
+      assert.deepEqual(fake.cancelledDownloads, refused ? [1] : [], how);
+      assert.deepEqual(guard.refusedSince(tab.id, 0), refused ? [B] : [], how);
+      t.mock.restoreAll();
+    }
+  });
+
+  it("is cancelled while the only other tab that shows its site is tied to a session that may not act on it", async () => {
+    for (const tied of [true, false]) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const window = fake.openTab({ url: `${B}/page` });
+      if (tied) opens(fake, tab, window);
+      await idle(guard);
+      clock.now = 1000;
+      fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+      clock.now = 1040;
+      download(fake, { id: 1, url: BLOB, started: 1030 });
+      await idle(guard);
+      assert.deepEqual(fake.cancelledDownloads, tied ? [1] : [], String(tied));
+      assert.deepEqual(guard.refusedSince(tab.id, 0), tied ? [B] : [], String(tied));
+    }
+  });
+
+  it("is cancelled when the other tab that shows its site cannot be looked up or its frames read, or the tabs cannot be listed", async (t) => {
+    for (const how of ["lookup", "frames", "discarded", "unlisted"] as const) {
+      const { fake, clock, groups, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const own = fake.openTab({ url: `${B}/page` });
+      if (how === "lookup") {
+        // The session's tab is judged by its group first, and so is unaffected.
+        t.mock.method(groups, "rememberedSessionOf", async () => {
+          throw new Error("Storage cannot be read");
+        });
+      } else if (how === "frames") {
+        const getAllFrames = fake.browser.webNavigation.getAllFrames;
+        t.mock.method(
+          fake.browser.webNavigation,
+          "getAllFrames",
+          async (details: { tabId: number }) => {
+            if (details.tabId === own.id) throw new Error("No tab");
+            return getAllFrames(details);
+          },
+        );
+      } else if (how === "discarded") fake.setFrames(own.id, null);
+      else {
+        t.mock.method(fake.browser.tabs, "query", async () => {
+          throw new Error("No tabs");
+        });
+      }
+      clock.now = 1000;
+      fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+      clock.now = 1040;
+      download(fake, { id: 1, url: BLOB, started: 1030 });
+      await idle(guard);
+      assert.deepEqual(fake.cancelledDownloads, [1], how);
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [B], how);
+      t.mock.restoreAll();
+    }
+  });
+
+  it("is saved, the closed tab looked up once and the tabs unlisted, when a tab of no session committed its site and closed within HOP_GRACE_MS before", async (t) => {
+    for (const [at, saved] of [
+      [1790, true],
+      [1001 + HOP_GRACE_MS, false],
+    ] as const) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const own = fake.openTab({ url: `${B}/page` });
+      clock.now = 1000;
+      fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+      // The newer document: byDocuments looks its tab up first.
+      fake.emitCommitted({ tabId: own.id, frameId: 0, url: `${B}/page`, timeStamp: 1001 });
+      await idle(guard);
+      clock.now = 1500;
+      fake.removeTab(own.id);
+      const query = fake.browser.tabs.query;
+      let listed = 0;
+      t.mock.method(fake.browser.tabs, "query", async (info: Parameters<typeof query>[0]) => {
+        listed += 1;
+        return query(info);
+      });
+      const get = fake.browser.tabs.get;
+      let gets = 0;
+      t.mock.method(fake.browser.tabs, "get", async (id: number) => {
+        if (id === own.id) gets += 1;
+        return get(id);
+      });
+      clock.now = at;
+      download(fake, { id: 1, url: BLOB, started: at - 10 });
+      await idle(guard);
+      assert.deepEqual(fake.cancelledDownloads, saved ? [] : [1], String(at));
+      assert.deepEqual(guard.refusedSince(tab.id, 0), saved ? [] : [B], String(at));
+      if (saved) assert.deepEqual([listed, gets], [0, 1]);
+      t.mock.restoreAll();
+    }
+  });
+
+  it("matched by a document flood is saved while a tab of the user's own shows its site, and cancelled while none does", async () => {
+    for (const shown of [true, false]) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      if (shown) fake.openTab({ url: `${B}/page` });
+      floodSites(fake, clock, tab.id);
+      download(fake, { id: 1, url: BLOB, started: clock.now - 5 });
+      await idle(guard);
+      assert.deepEqual(fake.cancelledDownloads, shown ? [] : [1], String(shown));
+    }
+  });
+
+  it("that no session's tab matches leaves the frames of a tab of the user's own unread", async (t) => {
+    const { fake, clock, guard, tabIn } = setup();
+    await tabIn("s1");
+    const own = fake.openTab({ url: `${B}/page` });
+    const reads = countFrameReads(t, fake);
+    clock.now = 1040;
+    download(fake, { id: 1, url: BLOB, started: 1030 });
+    await idle(guard);
+    assert.deepEqual(fake.cancelledDownloads, []);
+    assert.equal(reads.get(own.id) ?? 0, 0);
+  });
+
+  it("when refused, lists the tabs once and reads each tab's judgement and frames at most once", async (t) => {
+    const { fake, clock, groups, sessions, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const other = await tabIn("s2");
+    sessions.set("s2", { allowed: new Set([B]), refused: new Set(), closed: 0 });
+    fake.setFrames(tab.id, [
+      { frameId: 0, url: `${A}/page` },
+      { frameId: 5, url: `${B}/widget` },
+    ]);
+    fake.setFrames(other.id, [{ frameId: 0, url: `${C}/page` }]);
+    fake.openTab({ url: `${C}/page` });
+    const query = fake.browser.tabs.query;
+    let listed = 0;
+    t.mock.method(fake.browser.tabs, "query", async (info: Parameters<typeof query>[0]) => {
+      listed += 1;
+      return query(info);
+    });
+    const remembered = groups.rememberedSessionOf;
+    let lookedUp = 0;
+    t.mock.method(groups, "rememberedSessionOf", async (groupId: number) => {
+      lookedUp += 1;
+      return remembered(groupId);
+    });
+    const reads = countFrameReads(t, fake);
+    clock.now = 1040;
+    download(fake, { id: 1, url: BLOB, started: 1030 });
+    await idle(guard);
     assert.deepEqual(fake.cancelledDownloads, [1]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
+    assert.equal(listed, 1);
+    assert.equal(lookedUp, 1);
+    assert.deepEqual([...reads.values()], [1, 1, 1]);
+  });
+
+  it("when refused by a kept document, reads the frames of only the tabs that may have built it", async (t) => {
+    const { fake, clock, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    const own = fake.openTab({ url: `${C}/page` });
+    clock.now = 1000;
+    fake.emitCommitted({ tabId: tab.id, frameId: 3, url: `${B}/widget`, timeStamp: 1000 });
+    await idle(guard);
+    const reads = countFrameReads(t, fake);
+    clock.now = 1040;
+    download(fake, { id: 1, url: BLOB, started: 1030 });
+    await idle(guard);
+    assert.deepEqual(fake.cancelledDownloads, [1]);
+    assert.deepEqual([...reads], [[own.id, 1]]);
   });
 
   it("is saved when the session may act on its site, and cancelled when the session's sites cannot be read", async (t) => {
@@ -2775,13 +3002,8 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
     assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
   });
 
-  it("with no origin of its own is cancelled, and recorded nowhere, while a session's tab shows or showed a site it may not act on", async () => {
-    for (const [how, cancelled] of [
-      ["kept", true],
-      ["shown", true],
-      ["approved only", false],
-      ["own tab only", false],
-    ] as const) {
+  it("with no origin of its own is saved, and recorded nowhere, while a session's tab shows or showed a site it may not act on", async () => {
+    for (const how of ["kept", "shown", "approved only", "own tab only"] as const) {
       const { fake, clock, guard, tabIn } = setup();
       const tab = await tabIn("s1");
       const heard: unknown[][] = [];
@@ -2806,7 +3028,7 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
       clock.now = 1040;
       download(fake, { id: 1, url: "blob:null/0b2c5d1e", started: 1030 });
       await idle(guard);
-      assert.deepEqual(fake.cancelledDownloads, cancelled ? [1] : [], how);
+      assert.deepEqual(fake.cancelledDownloads, [], how);
       assert.deepEqual(guard.refusedSince(tab.id, 0), [], how);
       assert.deepEqual(heard, [], how);
     }
@@ -2827,13 +3049,13 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
     assert.deepEqual(fake.cancelledDownloads, []);
   });
 
-  it("with no origin of its own is cancelled during a document flood of a session's tab", async () => {
+  it("with no origin of its own is saved during a document flood of a session's tab", async () => {
     const { fake, clock, guard, tabIn } = setup();
     const tab = await tabIn("s1");
     floodSites(fake, clock, tab.id);
     download(fake, { id: 1, url: "blob:null/0b2c5d1e", started: clock.now - 5 });
     await idle(guard);
-    assert.deepEqual(fake.cancelledDownloads, [1]);
+    assert.deepEqual(fake.cancelledDownloads, []);
     assert.deepEqual(guard.refusedSince(tab.id, 0), []);
   });
 
@@ -3377,6 +3599,17 @@ function holdViews(t: TestContext, access: Pick<SiteAccess, "view">) {
     return view(session);
   });
   return { release: () => gate.resolve() };
+}
+
+/** Counts `webNavigation.getAllFrames` calls by tab id, in the order the tabs were first read. */
+function countFrameReads(t: TestContext, fake: FakeBrowser): Map<number, number> {
+  const getAllFrames = fake.browser.webNavigation.getAllFrames;
+  const reads = new Map<number, number>();
+  t.mock.method(fake.browser.webNavigation, "getAllFrames", async (details: { tabId: number }) => {
+    reads.set(details.tabId, (reads.get(details.tabId) ?? 0) + 1);
+    return getAllFrames(details);
+  });
+  return reads;
 }
 
 /** Whether the promise has settled, read synchronously. */

@@ -433,3 +433,35 @@ A reading of Firefox's source, not a measurement: `modules/WebRequest.sys.mjs` p
 to an add-on's listeners only for an origin the add-on was granted
 (`if (policy && !policy.allowedOrigins.matches(uri))`), which is consistent with the results.
 ADR 0101's M7 found the same for redirect hops.
+
+## Files a page builds while a tab that may have built them shows the site (2026-11-28)
+
+Measured in the end-to-end suite (`e2e/foreign-file.test.ts`), headless, on Firefox 160.0.1
+(`bin/firefox-version.json`) and 153.7.0esr (`bin/firefox-esr-version.json`), with the guard as
+amended on 2026-11-28. A on `127.0.0.1` was approved, B on `localhost` was not. B's
+`/foreign/built` page builds a Blob holding B's secret on its load and saves it with an
+`a[download]`. A file counted as saved when it held the secret and was still in the download
+folder 3 s after it arrived. How: `npm run e2e` for the release and
+`FOXLEASH_E2E_FIREFOX=esr npm run e2e` for the ESR, one run each, no test failing; the refused
+figures are the tests' diagnostics.
+
+Saved, on both versions:
+
+| Shape | Release | ESR |
+|---|---|---|
+| B's page in a sandboxed frame on A (`/foreign/built-frame?sandbox=1`), its file `blob:null/<uuid>` | saved | saved |
+| B's page in a tab of the user's own, while the session's tab showed A's page framing a B page that builds nothing (`/foreign/built-frame?inert=1`) | saved | saved |
+
+Refused, with no tab of the user's own on B open: the longest time a refused file was in the
+download folder, and the share of the folder's lists, taken every 1 ms by the test's
+`watchFolder`, that held one. Each of these tests opened one tab of the session and closed it at
+its end.
+
+| Shape | Release | ESR |
+|---|---|---|
+| B's page in the session's top frame, after A's address redirected there (`/foreign/go/built`) | 6 ms, 0.4 % | 13 ms, 0.8 % |
+| B's page in a frame on A (`/foreign/built-frame`) | 25 ms, 1.5 % | 30 ms, 1.9 % |
+| The same frame, removed 5 ms after its load (`/foreign/built-frame?remove=1`) | 22 ms, 1.3 % | 26 ms, 1.8 % |
+
+A refusal now also reads the frames of each tab of the user's own; with many such tabs open, a
+refused file can stay longer than these figures, which were not measured then.

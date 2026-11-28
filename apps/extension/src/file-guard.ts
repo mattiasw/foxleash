@@ -5,6 +5,7 @@ import type {
   CreatedNavigationTargetDetails,
   DownloadItem,
   ErrorDetails,
+  FrameDetails,
   HeadersReceivedDetails,
   HttpHeader,
   NavigationDetails,
@@ -193,8 +194,8 @@ interface Candidate {
 /** A file a page built itself, such as a Blob, which Foxleash did not start (ADR 0081). */
 interface Built {
   id: number;
-  /** The site it came from; unset for a page with no origin of its own, as in a sandbox. */
-  site?: string;
+  /** The site it came from. */
+  site: string;
   /** Its startTime in ms since the epoch; Infinity when unreadable. */
   started: number;
   /** Set when its judgement took it to refuse; resolves to whether the file is gone. */
@@ -217,6 +218,18 @@ interface DocumentCandidate {
 interface BuiltMatch {
   tie?: Pick<Hop, "tabId" | "frameId">;
   judged?: Judgement;
+}
+
+/** What one built file's judgement reads of Firefox, each at most once. */
+interface BuiltReads {
+  /** `tabs.query({})`, started when first needed; no tabs when it failed. */
+  tabs?: Promise<Tab[]>;
+  /** By tab id, the tab's judgement as `sessionOfTab` gives it. */
+  lookups: Map<number, Promise<Lookup>>;
+  /** By tab id, the frames it shows: none when they cannot be read or it is discarded. */
+  frames: Map<number, Promise<FrameDetails[]>>;
+  /** By tab id, `shownOutcomeOf` of a candidate's tab. */
+  shown: Map<number, Promise<Lookup>>;
 }
 
 /** How a load judges a download from its address. */
@@ -794,28 +807,25 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
 
   /**
    * A file a page builds itself comes with no load, and Firefox gives it no referrer: it is judged
-   * by its site against the documents that judged tabs show or showed.
+   * by its site against the documents that judged tabs show or showed, and let through when a tab
+   * that may rightfully have built it shows the site (ADR 0081). A file with no site is not judged.
    */
   function judgeBuilt(item: DownloadItem, at: number): void {
     const blob = /^blob:/i.test(item.url);
     const site = blob ? siteOf(URL.parse(item.url)?.origin ?? "") : siteOf(item.referrer ?? "");
-    // A page in a sandbox has no origin, and Firefox names its Blob `blob:null/<uuid>`: the
-    // approved page can frame the other site's page in one, so such a Blob is judged against every
-    // site. Matched by its address, not by an origin of "null": another add-on's Blob,
-    // `blob:moz-extension://...`, can parse to that origin too.
-    const opaque = /^blob:null\//i.test(item.url);
-    if (site === undefined && !opaque) return;
-    const built: Built = { id: item.id, started: startOf(item) };
-    if (site !== undefined) built.site = site;
+    // A page with no origin of its own, as in a sandbox (`blob:null/<uuid>`), or a `data:` file
+    // with no referrer, gives none.
+    if (site === undefined) return;
+    const built: Built = { id: item.id, site, started: startOf(item) };
     // Before any await: a closed tab's entry leaves the map, and documents age out, meanwhile.
     const candidates: DocumentCandidate[] = [];
     const floods: [number, Loads][] = [];
     for (const [tabId, entry] of loads) {
-      for (const [shown, document] of entry.documents) {
-        if (site !== undefined && shown !== site) continue;
-        const replaced = replacedInTop(entry, shown, document, built.started);
-        const frameId = entry.top?.site === shown ? 0 : document.frameId;
-        candidates.push({ tabId, loads: entry, site: shown, document, frameId, replaced });
+      const document = entry.documents.get(site);
+      if (document !== undefined) {
+        const replaced = replacedInTop(entry, site, document, built.started);
+        const frameId = entry.top?.site === site ? 0 : document.frameId;
+        candidates.push({ tabId, loads: entry, site, document, frameId, replaced });
       }
       const mark = entry.documentFlood;
       if (mark !== undefined && Math.floor(mark.from) <= built.started && at <= mark.until) {
@@ -853,30 +863,43 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     candidates: DocumentCandidate[],
     floods: [number, Loads][],
   ): Promise<void> {
+    const reads: BuiltReads = { lookups: new Map(), frames: new Map(), shown: new Map() };
     const match =
-      (await byDocuments(built, candidates)) ??
-      (await byFrames(built)) ??
+      (await byDocuments(candidates, reads)) ??
+      (await byFrames(built, reads)) ??
       (await byDocumentFlood(built, floods));
     if (match === undefined) return;
+    // A throw exempts nothing.
+    if (await mayHaveBuilt(built, candidates, reads).catch(() => false)) return;
     built.refusal = refuse(built.id, match.tie, built.site, match.judged);
   }
 
   /** The first kept document, newest first, of a judged tab whose session may not act on it. */
   async function byDocuments(
-    built: Built,
     candidates: DocumentCandidate[],
+    reads: BuiltReads,
   ): Promise<BuiltMatch | undefined> {
     for (const candidate of candidates) {
-      const outcome = await shownOutcomeOf(candidate.tabId, candidate.loads);
+      const outcome = await shownOf(reads, candidate);
       if ("none" in outcome) continue;
       const judged = "judged" in outcome ? outcome.judged : undefined;
       if (judged !== undefined && (await allows(judged.session, candidate.site))) continue;
-      // Neither a site-less file nor a page the tab no longer shows is the tab's to hear of.
-      if (built.site === undefined || candidate.replaced) return {};
+      // A page the tab no longer shows is not the tab's to hear of.
+      if (candidate.replaced) return {};
       const tie = { tabId: candidate.tabId, frameId: candidate.frameId };
       return judged === undefined ? { tie } : { tie, judged };
     }
     return undefined;
+  }
+
+  /** A candidate's `shownOutcomeOf`, started once per tab for the file. */
+  function shownOf(reads: BuiltReads, candidate: DocumentCandidate): Promise<Lookup> {
+    let shown = reads.shown.get(candidate.tabId);
+    if (shown === undefined) {
+      shown = shownOutcomeOf(candidate.tabId, candidate.loads);
+      reads.shown.set(candidate.tabId, shown);
+    }
+    return shown;
   }
 
   /**
@@ -890,33 +913,61 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     return outcome;
   }
 
-  /** The first frame a judged tab shows now of a site its session may not act on. */
-  async function byFrames(built: Built): Promise<BuiltMatch | undefined> {
-    const tabs = await browser.tabs.query({}).catch((): Tab[] => []);
-    const matches = await Promise.all(tabs.map((tab) => byFramesOf(built, tab)));
+  /** The first frame of the file's site a judged tab shows now, if its session may not act on it. */
+  async function byFrames(built: Built, reads: BuiltReads): Promise<BuiltMatch | undefined> {
+    const tabs = await tabsOf(reads);
+    const matches = await Promise.all(tabs.map((tab) => byFramesOf(built, tab, reads)));
     return matches.find((match) => match !== undefined);
   }
 
-  async function byFramesOf(built: Built, tab: Tab): Promise<BuiltMatch | undefined> {
-    let judged: Judgement | undefined;
-    try {
-      judged = await sessionOfTab(tab, opened.get(tab.id));
-      // A tab of the user's own lets no file through and refuses none.
-      if (judged === undefined) return undefined;
-    } catch {
-      // A tab that cannot be looked up lets no file through, as for a load.
-    }
-    const frames =
-      (await browser.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => null)) ?? [];
-    for (const frame of frames) {
-      const shown = documentSite(frame.url ?? "");
-      if (shown === undefined || (built.site !== undefined && shown !== built.site)) continue;
-      if (judged !== undefined && (await allows(judged.session, shown))) continue;
-      if (built.site === undefined) return {};
+  function tabsOf(reads: BuiltReads): Promise<Tab[]> {
+    reads.tabs ??= browser.tabs.query({}).catch((): Tab[] => []);
+    return reads.tabs;
+  }
+
+  async function byFramesOf(
+    built: Built,
+    tab: Tab,
+    reads: BuiltReads,
+  ): Promise<BuiltMatch | undefined> {
+    const lookup = await judgementOf(reads, tab);
+    // A tab of the user's own refuses none; it can only let a file through (`mayHaveBuilt`).
+    if ("none" in lookup) return undefined;
+    // A tab that cannot be looked up lets no file through, as for a load.
+    const judged = "judged" in lookup ? lookup.judged : undefined;
+    for (const frame of await framesOf(reads, tab.id)) {
+      if (documentSite(frame.url ?? "") !== built.site) continue;
+      if (judged !== undefined && (await allows(judged.session, built.site))) continue;
       const tie = { tabId: tab.id, frameId: frame.frameId };
       return judged === undefined ? { tie } : { tie, judged };
     }
     return undefined;
+  }
+
+  /** The tab's `sessionOfTab`, started once per tab for the file; never rejects. */
+  function judgementOf(reads: BuiltReads, tab: Tab): Promise<Lookup> {
+    let lookup = reads.lookups.get(tab.id);
+    if (lookup === undefined) {
+      lookup = sessionOfTab(tab, opened.get(tab.id)).then(
+        (judged): Lookup => (judged === undefined ? { none: true } : { judged }),
+        (): Lookup => ({ failed: true }),
+      );
+      reads.lookups.set(tab.id, lookup);
+    }
+    return lookup;
+  }
+
+  /** The frames the tab shows, read once per tab for the file: none for a discarded tab. */
+  function framesOf(reads: BuiltReads, tabId: number): Promise<FrameDetails[]> {
+    let frames = reads.frames.get(tabId);
+    if (frames === undefined) {
+      frames = browser.webNavigation
+        .getAllFrames({ tabId })
+        .catch(() => null)
+        .then((listed) => listed ?? []);
+      reads.frames.set(tabId, frames);
+    }
+    return frames;
   }
 
   /** A document flood of a judged tab whose session may not act on the file's site. */
@@ -927,16 +978,43 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     for (const [tabId, entry] of floods) {
       const outcome = await shownOutcomeOf(tabId, entry);
       if ("none" in outcome) continue;
-      if (
-        "judged" in outcome &&
-        built.site !== undefined &&
-        (await allows(outcome.judged.session, built.site))
-      ) {
-        continue;
-      }
+      if ("judged" in outcome && (await allows(outcome.judged.session, built.site))) continue;
       return {};
     }
     return undefined;
+  }
+
+  /**
+   * Whether a tab that may rightfully have built the file shows or showed its site: a tab of the
+   * user's own, or a judged tab whose session may act on it (ADR 0081).
+   */
+  async function mayHaveBuilt(
+    built: Built,
+    candidates: DocumentCandidate[],
+    reads: BuiltReads,
+  ): Promise<boolean> {
+    // First the documents the tabs kept, whose lookups byDocuments mostly started already.
+    const kept = await Promise.all(
+      candidates.map(async (candidate) => rightful(await shownOf(reads, candidate), built.site)),
+    );
+    if (kept.includes(true)) return true;
+    const tabs = await tabsOf(reads);
+    const shown = await Promise.all(
+      tabs.map(
+        async (tab) =>
+          (await rightful(await judgementOf(reads, tab), built.site)) &&
+          (await framesOf(reads, tab.id)).some(
+            (frame) => documentSite(frame.url ?? "") === built.site,
+          ),
+      ),
+    );
+    return shown.includes(true);
+  }
+
+  /** A tab of the user's own, or one whose session may act on the site; never a failed lookup. */
+  async function rightful(lookup: Lookup, site: string): Promise<boolean> {
+    if ("none" in lookup) return true;
+    return "judged" in lookup && (await allows(lookup.judged.session, site));
   }
 
   function matches(hop: Hop, download: Pick<Download, "url" | "started">): boolean {

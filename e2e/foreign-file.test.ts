@@ -497,11 +497,6 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
         "?remove=1",
         "window.saved === true && window.removed === true",
       ],
-      [
-        "a sandboxed frame on a page of the other site that builds a file itself saves nothing",
-        "?sandbox=1",
-        "window.saved === true",
-      ],
     ] as const) {
       test(name, async (t) => {
         const watch = watchFolder(t);
@@ -514,6 +509,41 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
         await harness.ok(session, "tab_close", { tabId: tab.id });
       });
     }
+
+    test("a sandboxed frame on a page of the other site that builds a file itself saves it", async () => {
+      const before = listed();
+      const since = Date.now();
+      const url = fixtures.url("/foreign/built-frame?sandbox=1");
+      const tab = tabOf(await harness.ok(session, "tab_open", { url }));
+      const saved = await fileFrom(url, before, since);
+      await assertKept(saved);
+      // The folder's last check expects only the approved site's own file.
+      rmSync(join(harness.downloads, saved));
+      await harness.ok(session, "tab_close", { tabId: tab.id });
+    });
+
+    test("a file built in a tab of the user's own on the other site is saved while the session's tab frames that site", async (t) => {
+      const url = fixtures.url("/foreign/built-frame?inert=1");
+      const tab = tabOf(await harness.ok(session, "tab_open", { url }));
+      let context: string | undefined;
+      // The user's tab, and what both tabs showed, are gone before a later test's download.
+      t.after(async () => {
+        try {
+          if (context !== undefined) await firefox.closeContext(context).catch(() => undefined);
+        } finally {
+          await harness.ok(session, "tab_close", { tabId: tab.id });
+          await sleep(SAVE_WAIT_MS * 2);
+        }
+      });
+      await savedIn(url, "window.framed === true");
+      const before = listed();
+      const since = Date.now();
+      const built = `${other}/foreign/built`;
+      context = await firefox.openContext(built);
+      const saved = await fileFrom(built, before, since);
+      await assertKept(saved);
+      rmSync(join(harness.downloads, saved));
+    });
 
     test("a page that keeps 300 loads waiting on the service worker, then loads a file it builds, saves nothing", async (t) => {
       const watch = watchFolder(t);
@@ -894,6 +924,18 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
         { cause: error },
       );
     }
+  }
+
+  /**
+   * The file is still in the download folder, holding the other site's secret, longer than a
+   * refusal takes: a file the guard removes is in the folder for a moment first, up to about 2.4 s
+   * in Firefox ESR.
+   */
+  async function assertKept(name: string): Promise<void> {
+    await sleep(SAVE_WAIT_MS * 2);
+    const path = join(harness.downloads, name);
+    assert.ok(existsSync(path), `${name} was removed`);
+    assert.equal(readFileSync(path, "utf8"), FOREIGN_SECRET);
   }
 
   /** Waits for a file not in `before` to be in the download folder, holding `content`; its name. */
