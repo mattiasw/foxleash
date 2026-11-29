@@ -32,6 +32,7 @@ requests from MCP servers to the extension and routes the responses back. Firefo
 | Type check | `npm run typecheck` |
 | Unit tests (with coverage floors) | `npm test` |
 | Build the extension and the npm package | `npm run build` |
+| Build the extension to load next to the installed add-on | `npm run build:dev` |
 | Build the AMO source archive | `npm run build:amo` |
 | Release checks | `npm run check:release -- <subcommand>` |
 | End-to-end tests | `npm run e2e` |

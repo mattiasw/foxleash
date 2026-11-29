@@ -217,6 +217,9 @@ and the icon. It then lints that
 folder with web-ext, ignoring web-ext's `WEB_EXT` environment variables and config files, and
 fails on any error or warning.
 
+`npm run build:dev` writes the same build to `apps/extension/dist-dev/` under the add-on id
+`foxleash-dev@mattiasw.com`, named Foxleash (dev), without the web-ext lint.
+
 `npm run dev` rebuilds `background.js`, `options.js`, `welcome.js`, `approve.js`, `propose.js`,
 `run.js` and `content.js` whenever their TypeScript source changes and runs Firefox through
 `web-ext run`, which reloads the extension after each rebuild. It writes the manifest, the icon
@@ -224,6 +227,37 @@ and the pages (`src/*.html` and `src/*.css`) once at start, so restart it after 
 Firefox uses a persistent profile in `$XDG_CACHE_HOME/foxleash/dev-profile` (by default
 `~/.cache/foxleash/dev-profile`), so what you set up there, such as logins, stays between
 runs. It needs a desktop with Firefox 153 or later.
+
+### Loading a build next to the installed add-on
+
+To try a build of the checkout in a profile where Foxleash is installed:
+
+1. `npm run setup` from the checkout (add `-- --no-extension` when the add-on is installed
+   already). Its native manifest also allows the dev build's id.
+2. `npm run build:dev`.
+3. In Firefox, open `about:debugging`, choose This Firefox, then Load Temporary Add-on, and pick
+   `apps/extension/dist-dev/manifest.json`.
+
+It shows as Foxleash (dev). It has its own storage and permissions: it starts with no recipes,
+settings or site approvals, and its access to all websites is its own setting, separate from the
+installed add-on's (about:addons, Foxleash (dev), Permissions). Removing it leaves the installed
+add-on's data alone; expect its own recipes and settings to go when it is removed.
+
+Never load `apps/extension/dist/` next to the installed add-on. A temporary add-on with the
+installed add-on's id uses that id's storage, and removing it with Remove in `about:debugging`
+deletes that id's storage, with its recipes and settings, and revokes its optional permissions.
+Firefox also removes a temporary add-on when it quits.
+
+With both add-ons running, each one's host listens on a socket of its own. An MCP server that
+has no host yet tries the sockets newest first, by the socket file's modification time, and
+keeps the first host that answers its hello with a welcome within 2 seconds. It keeps that host
+until the connection drops; its next request then picks again the same way.
+
+A setup from the checkout makes the launcher, which Firefox runs as the host of either add-on,
+and the Claude Code registration (unless `--no-claude`) run the checkout's `main.ts`, until a
+setup from the npm package (`npx foxleash setup`) points them back. That setup also
+rewrites the native manifest to allow only the installed add-on's id, so afterwards the dev
+build cannot reach the host.
 
 ## AMO source archive
 
@@ -549,8 +583,11 @@ package; `install` is another name for it) writes the launcher to
 program it points the launcher and Claude Code at depends on the file the command runs from:
 
 - From the TypeScript source (a checkout), it is this checkout's `main.ts`, so rerun setup
-  after moving or switching checkouts.
-- From the bundle (npx, or the installed copy itself), setup first copies the bundle to
+  after moving or switching checkouts. Its native manifest allows both the installed add-on's
+  id, `foxleash@mattiasw.com`, and the dev build's, `foxleash-dev@mattiasw.com` (see
+  [Loading a build next to the installed add-on](#loading-a-build-next-to-the-installed-add-on)).
+- From the bundle (npx, or the installed copy itself), its native manifest allows only
+  `foxleash@mattiasw.com`. Setup first copies the bundle to
   `~/.local/share/foxleash/foxleash.mjs`, so the program does not live in npm's cache, which
   npm may clear. It writes the bytes at mode 0600 under a new random name in that folder (an
   exclusive create, which never follows a symlink), then renames the file onto
@@ -714,10 +751,11 @@ What the probe does in a page:
 
 To run it in your everyday Firefox profile, for example against your own logged-in sites:
 
-1. `npm run build`, then `npm run setup -- --no-extension` to install the native host.
+1. `npm run setup -- --no-extension` to install the native host, then `npm run build:dev`.
 2. In Firefox, open `about:debugging`, choose This Firefox, then Load Temporary Add-on, and
-   pick `apps/extension/dist/manifest.json`. Firefox removes the add-on again when it
-   restarts.
+   pick `apps/extension/dist-dev/manifest.json`, not `dist/` (see
+   [Loading a build next to the installed add-on](#loading-a-build-next-to-the-installed-add-on)).
+   Firefox removes the add-on again when it restarts.
 3. Run `npm run probe -- <url>...` and allow each site in its tab when Foxleash asks.
 
 ## Dependency updates

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  DEV_EXTENSION_ID,
   EXTENSION_ID,
   NATIVE_HOST_NAME,
   OLDEST_SERVED_PROTOCOL,
@@ -15,6 +16,11 @@ describe("protocol constants", () => {
 
   it("uses an email-style add-on ID", () => {
     assert.match(EXTENSION_ID, /^[a-z0-9-]+@[a-z0-9.-]+\.[a-z]+$/);
+  });
+
+  it("gives the dev build an email-style add-on ID of its own", () => {
+    assert.match(DEV_EXTENSION_ID, /^[a-z0-9-]+@[a-z0-9.-]+\.[a-z]+$/);
+    assert.notEqual(DEV_EXTENSION_ID, EXTENSION_ID);
   });
 
   it("starts the protocol at a positive integer", () => {

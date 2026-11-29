@@ -2,6 +2,7 @@ node_modules/
 .turbo/
 coverage/
 dist/
+dist-dev/
 web-ext-artifacts/
 amo-dist/
 artifacts/

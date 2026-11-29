@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When Foxleash cancels a download and removes its file because of a page in an agent's tabs, it
   opens a page that names the file, its site, the agent's tab and why, and says what you can do to
   get the file. The agent does not see this page.
+- `npm run build:dev` builds Foxleash (dev) under its own add-on id, which a setup from a checkout
+  lets reach the native host, so removing a build loaded as a temporary add-on next to the
+  installed Foxleash no longer deletes the installed add-on's recipes, settings and all-websites
+  permission.
 
 ### Changed
 

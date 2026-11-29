@@ -13,7 +13,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { ADDON_PAGE_URL, EXTENSION_ID, NATIVE_HOST_NAME } from "@foxleash/protocol";
+import {
+  ADDON_PAGE_URL,
+  DEV_EXTENSION_ID,
+  EXTENSION_ID,
+  NATIVE_HOST_NAME,
+} from "@foxleash/protocol";
 import type { Launch, Run, RunResult } from "./run-command.ts";
 
 const CLAUDE_SERVER_NAME = "foxleash";
@@ -67,7 +72,7 @@ export async function install(options: InstallOptions): Promise<number> {
   // writeFileSync's mode applies only when it creates the file; this repairs an existing one.
   chmodSync(launcher, 0o700);
   mkdirSync(dirname(manifest), { recursive: true, mode: 0o700 });
-  writeFileSync(manifest, nativeManifest(launcher), { mode: 0o600 });
+  writeFileSync(manifest, nativeManifest(launcher, program.kind), { mode: 0o600 });
   chmodSync(manifest, 0o600);
   out.write(`wrote ${launcher}\n`);
   out.write(`wrote ${manifest}\n`);
@@ -237,13 +242,15 @@ export function shellQuote(s: string): string {
   return `'${s.replaceAll("'", "'\\''")}'`;
 }
 
-export function nativeManifest(launcherPath: string): string {
+export function nativeManifest(launcherPath: string, kind: Program["kind"]): string {
   const manifest = {
     name: NATIVE_HOST_NAME,
     description: "Foxleash native messaging host",
     path: launcherPath,
     type: "stdio",
-    allowed_extensions: [EXTENSION_ID],
+    // Nobody holds the dev id on AMO, so any add-on could be signed under it: only a setup from
+    // a checkout, whose user can build the dev build, admits it.
+    allowed_extensions: kind === "source" ? [EXTENSION_ID, DEV_EXTENSION_ID] : [EXTENSION_ID],
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }

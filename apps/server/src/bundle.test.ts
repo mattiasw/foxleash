@@ -171,7 +171,10 @@ describe("the bundled program", () => {
     assert.deepEqual(readFileSync(program), readFileSync(bundle));
     assert.equal(statSync(program).mode & 0o777, 0o600);
     assert.equal(readFileSync(launcher, "utf8"), launcherScript(process.execPath, program));
-    assert.equal(readFileSync(manifest, "utf8"), nativeManifest(launcher));
+    assert.equal(readFileSync(manifest, "utf8"), nativeManifest(launcher, "bundle"));
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")).allowed_extensions, [
+      "foxleash@mattiasw.com",
+    ]);
     assert.ok(
       setup.stdout.includes(
         `${JSON.stringify({ mcpServers: { foxleash: { command: process.execPath, args: [program, "mcp"] } } })}\n`,

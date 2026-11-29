@@ -99,7 +99,7 @@ describe("install", () => {
       description: "Foxleash native messaging host",
       path: t.launcher,
       type: "stdio",
-      allowed_extensions: ["foxleash@mattiasw.com"],
+      allowed_extensions: ["foxleash@mattiasw.com", "foxleash-dev@mattiasw.com"],
     };
     const text = readFileSync(t.manifest, "utf8");
     assert.deepEqual(JSON.parse(text), expected);
@@ -221,7 +221,7 @@ describe("install", () => {
       readFileSync(t.launcher, "utf8"),
       "#!/bin/sh\nexec '/usr/bin/node' '/other/main.ts' host\n",
     );
-    assert.equal(readFileSync(t.manifest, "utf8"), nativeManifest(t.launcher));
+    assert.equal(readFileSync(t.manifest, "utf8"), nativeManifest(t.launcher, "source"));
   });
 
   it("makes an existing launcher directory private again", async () => {
@@ -455,6 +455,25 @@ describe("the bundle route", () => {
       ].join("\n"),
     );
     assert.deepEqual(readdirSync(dirname(copy)).sort(), ["foxleash-host", "foxleash.mjs"]);
+  });
+
+  it("admits only the release add-on id, also over a setup from a checkout", async () => {
+    const home = tempDir();
+    assert.equal(await install({ ...setup(home, []).options, claude: false }), 0);
+    const t = setup(home, []);
+    assert.deepEqual(JSON.parse(readFileSync(t.manifest, "utf8")).allowed_extensions, [
+      "foxleash@mattiasw.com",
+      "foxleash-dev@mattiasw.com",
+    ]);
+    const program: Program = { kind: "bundle", file: bundleFile("x") };
+    assert.equal(await install({ ...t.options, claude: false, program }), 0);
+    assert.deepEqual(JSON.parse(readFileSync(t.manifest, "utf8")), {
+      name: "foxleash",
+      description: "Foxleash native messaging host",
+      path: t.launcher,
+      type: "stdio",
+      allowed_extensions: ["foxleash@mattiasw.com"],
+    });
   });
 
   it("makes the copy 0600 under a umask that removes the owner's write bit", async () => {

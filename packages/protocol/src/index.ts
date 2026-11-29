@@ -23,8 +23,14 @@ export const MINIMUM_NODE_MAJOR = 24;
 /** What the setup command needs on this computer. */
 export const NODE_REQUIREMENT = `Node.js ${MINIMUM_NODE_MAJOR} or later`;
 
-/** The extension's add-on ID; the native host manifest allows only this one. */
+/** The add-on ID Foxleash is signed and listed under; every setup's native manifest allows it. */
 export const EXTENSION_ID = "foxleash@mattiasw.com";
+
+/**
+ * The add-on ID of the build loaded next to the installed add-on; only a setup from a checkout
+ * lets it reach the native host.
+ */
+export const DEV_EXTENSION_ID = "foxleash-dev@mattiasw.com";
 
 export * from "./handshake.ts";
 export * from "./messages.ts";
