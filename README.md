@@ -58,10 +58,6 @@ If npx says `No versions available for foxleash`, see
 | `npx foxleash setup --xpi <path>` | Opens a signed `.xpi` you already have in Firefox instead of step 4. |
 | `npx foxleash setup --no-extension` | Skips step 4. |
 
-If the add-on's page on Firefox Add-ons shows an error instead of the add-on, download the signed
-`.xpi` from the [latest Foxleash release on GitHub](https://github.com/mattiasw/foxleash/releases/latest)
-and run `npx foxleash setup --xpi <path>`.
-
 When `claude` is not on your PATH, setup prints the command to run yourself; when `firefox` is
 not, it prints the file to open in Firefox. For another MCP client, setup prints the stdio server
 to register: the absolute path of `node` and of `~/.local/share/foxleash/foxleash.mjs`, then
