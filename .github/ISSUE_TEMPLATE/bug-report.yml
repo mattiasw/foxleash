@@ -54,12 +54,14 @@ body:
         - Snap
         - Flatpak
         - An archive from mozilla.org
+        - A disk image (.dmg) from mozilla.org
+        - Homebrew
         - Not sure
   - type: input
     id: os
     attributes:
       label: Operating system and version
-      description: Foxleash runs on Linux only, so give the distribution and its version.
+      description: "Give the system and its version: the Linux distribution, or the macOS version."
       placeholder: Ubuntu 26.04
   - type: input
     id: mcp-client

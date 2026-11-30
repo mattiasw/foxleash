@@ -21,6 +21,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import type { RunCommand } from "./install-firefox.ts";
 
 // Every path runs for real against a temp cache root, with a real `tar -cJf` fixture standing in
 // for Mozilla's tarball and the download seam copying it, so nothing here touches the network or
@@ -64,6 +65,7 @@ const {
   downloadArchive,
   ensureFirefox,
   extractArchive,
+  extractDmg,
   firefoxBinaryPath,
   readPin,
   selectedPinPath,
@@ -75,6 +77,7 @@ if (savedCacheHome === undefined) delete process.env[CACHE_HOME];
 else process.env[CACHE_HOME] = savedCacheHome;
 
 const LINUX = { platform: "linux", arch: "x64" };
+const MAC = { platform: "darwin", arch: "arm64" };
 // The discard port, where nothing listens.
 const REFUSING_PROXY = "http://127.0.0.1:9";
 const ANY_SHA = "a".repeat(64);
@@ -130,8 +133,13 @@ function tempEntries(root: string): string[] {
   );
 }
 
-function makeInstalled(root: string, version: string, content = "installed"): string {
-  const binary = firefoxBinaryPath(root, version);
+function makeInstalled(
+  root: string,
+  version: string,
+  content = "installed",
+  platform = "linux",
+): string {
+  const binary = firefoxBinaryPath(root, version, platform);
   mkdirSync(dirname(binary), { recursive: true });
   writeFileSync(binary, content);
   return binary;
@@ -147,6 +155,7 @@ describe("bin/firefox-version.json and the pin checks", () => {
     assert.deepEqual(readPin(PIN_PATHS.release), {
       version: "160.0.1",
       sha256: "844d8a77aa4672a08ded949b6206f84d91bb82f6637c090fd58c3126e9d44119",
+      macSha256: "db9a522291d82cbe9a2b2922822def4db0a79d4fa3e614979039d705b13b1c25",
     });
     assert.ok(!readPin(PIN_PATHS.release).version.endsWith("esr"));
   });
@@ -204,6 +213,14 @@ describe("bin/firefox-version.json and the pin checks", () => {
     });
   });
 
+  test("returns the macOS sha256 too when the pin has one", () => {
+    const mac = "c".repeat(64);
+    assert.deepEqual(
+      validatePin({ version: "156.0.1", sha256: ANY_SHA, macSha256: mac, extra: true }),
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: mac },
+    );
+  });
+
   const rejected: Array<[string, unknown, RegExp]> = [
     ["a missing pin", null, /: expected an object with version and sha256\.$/],
     ["a non-object pin", "156.0.1", /: expected an object with version and sha256\.$/],
@@ -226,6 +243,31 @@ describe("bin/firefox-version.json and the pin checks", () => {
     ["an uppercase sha", { version: "156.0.1", sha256: "A".repeat(64) }, /: "sha256" must be/],
     ["a sha with a suffix", { version: "156.0.1", sha256: `${ANY_SHA}0` }, /: "sha256" must be/],
     ["a sha with a prefix", { version: "156.0.1", sha256: `0${ANY_SHA}` }, /: "sha256" must be/],
+    [
+      "a short mac sha",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: "abc" },
+      /: "macSha256" must be .* got "abc"\.$/,
+    ],
+    [
+      "an uppercase mac sha",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: "A".repeat(64) },
+      /: "macSha256" must be/,
+    ],
+    [
+      "a mac sha with a suffix",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: `${ANY_SHA}0` },
+      /: "macSha256" must be/,
+    ],
+    [
+      "a mac sha with a prefix",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: `0${ANY_SHA}` },
+      /: "macSha256" must be/,
+    ],
+    [
+      "a null mac sha",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: null },
+      /: "macSha256" must be .* got null\.$/,
+    ],
   ];
   for (const [label, pin, pattern] of rejected) {
     test(`rejects ${label}, naming the file`, () => {
@@ -252,6 +294,16 @@ describe("bin/firefox-version.json and the pin checks", () => {
       message:
         '/x/pin.json: "sha256" must be 64 lowercase hex digits (from Mozilla\'s releases/157.0/SHA256SUMS), got "x".',
     });
+  });
+
+  test("says which line of SHA256SUMS the macOS sha256 comes from", () => {
+    assert.throws(
+      () => validatePin({ version: "157.0", sha256: ANY_SHA, macSha256: 7 }, "/x/pin.json"),
+      {
+        message:
+          '/x/pin.json: "macSha256" must be 64 lowercase hex digits (the line for mac/en-US/Firefox 157.0.dmg in Mozilla\'s releases/157.0/SHA256SUMS), got 7.',
+      },
+    );
   });
 
   test("names the pin file and keeps the cause when it cannot be parsed", () => {
@@ -334,14 +386,14 @@ describe("bin/install-firefox.ts constants", () => {
 describe("bin/install-firefox.ts paths", () => {
   test("derives Mozilla's linux-x86_64 en-US tarball URL", () => {
     assert.equal(
-      archiveUrl("156.0.1"),
+      archiveUrl("156.0.1", "linux"),
       "https://archive.mozilla.org/pub/firefox/releases/156.0.1/linux-x86_64/en-US/firefox-156.0.1.tar.xz",
     );
   });
 
   test("derives the ESR's tarball URL", () => {
     assert.equal(
-      archiveUrl("153.7.0esr"),
+      archiveUrl("153.7.0esr", "linux"),
       "https://archive.mozilla.org/pub/firefox/releases/153.7.0esr/linux-x86_64/en-US/firefox-153.7.0esr.tar.xz",
     );
   });
@@ -363,8 +415,22 @@ describe("bin/install-firefox.ts paths", () => {
 
   test("puts the binary under a per-version directory", () => {
     assert.equal(
-      firefoxBinaryPath("/c/foxleash-firefox", "156.0.1"),
+      firefoxBinaryPath("/c/foxleash-firefox", "156.0.1", "linux"),
       "/c/foxleash-firefox/156.0.1/firefox/firefox",
+    );
+  });
+
+  test("derives Mozilla's macOS en-US disk image URL, its space escaped", () => {
+    assert.equal(
+      archiveUrl("160.0.1", "darwin"),
+      "https://archive.mozilla.org/pub/firefox/releases/160.0.1/mac/en-US/Firefox%20160.0.1.dmg",
+    );
+  });
+
+  test("puts the macOS binary inside Firefox.app", () => {
+    assert.equal(
+      firefoxBinaryPath("/c/foxleash-firefox", "160.0.1", "darwin"),
+      "/c/foxleash-firefox/160.0.1/Firefox.app/Contents/MacOS/firefox",
     );
   });
 });
@@ -374,17 +440,22 @@ describe("bin/install-firefox.ts platform check", () => {
     assert.doesNotThrow(() => assertSupportedPlatform(LINUX));
   });
 
+  test("accepts darwin arm64", () => {
+    assert.doesNotThrow(() => assertSupportedPlatform(MAC));
+  });
+
   for (const [platform, arch] of [
     ["darwin", "x64"],
     ["linux", "arm64"],
     ["win32", "x64"],
+    ["win32", "arm64"],
   ] as const) {
     test(`refuses ${platform} ${arch} with a message saying why and how to extend it`, () => {
       assert.throws(() => assertSupportedPlatform({ platform, arch }), {
         message:
-          `Foxleash's end-to-end tests run only on linux x64, and this is ${platform} ${arch}. ` +
+          `Foxleash's end-to-end tests run only on linux x64 and darwin arm64, and this is ${platform} ${arch}. ` +
           "bin/firefox-version.json and bin/firefox-esr-version.json pin only the linux-x86_64 " +
-          "tarball. To extend them, pin a second tarball's sha256 from Mozilla's " +
+          "tarball and the macOS disk image. To extend them, pin another file's sha256 from Mozilla's " +
           "releases/<version>/SHA256SUMS and teach archiveUrl() in bin/install-firefox.ts to pick " +
           "it (see docs/development.md).",
       });
@@ -397,14 +468,14 @@ describe("bin/install-firefox.ts platform check", () => {
 
     await assert.rejects(
       ensureFirefox({
-        pin: { version: "156.0.1", sha256: ANY_SHA },
+        pin: { version: "156.0.1", sha256: ANY_SHA, macSha256: ANY_SHA },
         root,
         platform: "darwin",
-        arch: "arm64",
+        arch: "x64",
         download,
         log: silentLog().log,
       }),
-      /only on linux x64/,
+      /only on linux x64 and darwin arm64, and this is darwin x64\./,
     );
     assert.deepEqual(calls, []);
     assert.deepEqual(readdirSync(root), []);
@@ -429,13 +500,13 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
     assert.equal(binary, join(root, "156.0.1", "firefox", "firefox"));
     assert.equal(readFileSync(binary, "utf8"), fixture.content);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]?.url, archiveUrl("156.0.1"));
+    assert.equal(calls[0]?.url, archiveUrl("156.0.1", "linux"));
     assert.equal(dirname(calls[0]?.destination ?? ""), root);
     assert.match(calls[0]?.destination ?? "", /\/\.download-\d+-[0-9a-f]{12}\.tar\.xz$/);
     assert.ok(calls[0]?.destination.includes(`/.download-${process.pid}-`));
     assert.deepEqual(readdirSync(root), ["156.0.1"]);
     assert.deepEqual(lines, [
-      `downloading Firefox 156.0.1 from ${archiveUrl("156.0.1")}`,
+      `downloading Firefox 156.0.1 from ${archiveUrl("156.0.1", "linux")}`,
       `installed Firefox 156.0.1 at ${binary}`,
     ]);
   });
@@ -457,7 +528,7 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
       }),
       {
         message:
-          `Checksum mismatch for ${archiveUrl("156.0.1")}: expected ${wrong} (bin/firefox-version.json), ` +
+          `Checksum mismatch for ${archiveUrl("156.0.1", "linux")}: expected ${wrong} (bin/firefox-version.json), ` +
           `got ${fixture.sha256}. The download has been deleted and nothing was installed.`,
       },
     );
@@ -481,7 +552,7 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
       }),
       {
         message:
-          `Checksum mismatch for ${archiveUrl("153.7.0esr")}: expected ${wrong} (bin/firefox-esr-version.json), ` +
+          `Checksum mismatch for ${archiveUrl("153.7.0esr", "linux")}: expected ${wrong} (bin/firefox-esr-version.json), ` +
           `got ${fixture.sha256}. The download has been deleted and nothing was installed.`,
       },
     );
@@ -576,7 +647,7 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
   test("counts losing the rename race to a finished install as success", async () => {
     const fixture = makeFixtureArchive("ours");
     const root = makeTempDirectory("install-firefox-root-");
-    const binary = firefoxBinaryPath(root, "156.0.1");
+    const binary = firefoxBinaryPath(root, "156.0.1", "linux");
 
     const result = await ensureFirefox({
       pin: { version: "156.0.1", sha256: fixture.sha256 },
@@ -638,7 +709,7 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
         log: silentLog().log,
       }),
       {
-        message: `${archiveUrl("156.0.1")} did not unpack to firefox/firefox; the tarball layout changed, so bin/install-firefox.ts needs updating.`,
+        message: `${archiveUrl("156.0.1", "linux")} did not unpack to firefox/firefox; the tarball layout changed, so bin/install-firefox.ts needs updating.`,
       },
     );
     assert.deepEqual(readdirSync(root), []);
@@ -706,6 +777,372 @@ describe("bin/install-firefox.ts ensureFirefox", () => {
       printed[0],
       "[install-firefox] removed .download-1-aaaaaaaaaaaa.tar.xz, left behind by an interrupted install",
     );
+  });
+});
+
+describe("bin/install-firefox.ts ensureFirefox on macOS", () => {
+  /** Lays out what copying Firefox.app out of the disk image leaves. */
+  function fakeAppCopy(content: string): (archive: string, directory: string) => void {
+    return (_archive, directory) => {
+      const binary = join(directory, "Firefox.app", "Contents", "MacOS", "firefox");
+      mkdirSync(dirname(binary), { recursive: true });
+      writeFileSync(binary, content);
+    };
+  }
+
+  test("downloads the disk image, checks it against macSha256 and returns the app's binary", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+    const { download, calls } = copyingDownload(fixture.archive);
+    const { log, lines } = silentLog();
+
+    const binary = await ensureFirefox({
+      pin: { version: "160.0.1", sha256: "b".repeat(64), macSha256: fixture.sha256 },
+      root,
+      ...MAC,
+      download,
+      extract: fakeAppCopy("mac firefox"),
+      log,
+    });
+
+    assert.equal(binary, join(root, "160.0.1", "Firefox.app", "Contents", "MacOS", "firefox"));
+    assert.equal(readFileSync(binary, "utf8"), "mac firefox");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, archiveUrl("160.0.1", "darwin"));
+    assert.match(calls[0]?.destination ?? "", /\/\.download-\d+-[0-9a-f]{12}\.dmg$/);
+    assert.deepEqual(readdirSync(root), ["160.0.1"]);
+    assert.deepEqual(lines, [
+      `downloading Firefox 160.0.1 from ${archiveUrl("160.0.1", "darwin")}`,
+      `installed Firefox 160.0.1 at ${binary}`,
+    ]);
+  });
+
+  test("rejects a disk image that matches only the Linux sha256", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+    const wrong = "b".repeat(64);
+
+    await assert.rejects(
+      ensureFirefox({
+        pinPath: PIN_PATHS.release,
+        pin: { version: "160.0.1", sha256: fixture.sha256, macSha256: wrong },
+        root,
+        ...MAC,
+        download: copyingDownload(fixture.archive).download,
+        extract: fakeAppCopy("mac firefox"),
+        log: silentLog().log,
+      }),
+      {
+        message:
+          `Checksum mismatch for ${archiveUrl("160.0.1", "darwin")}: expected ${wrong} (bin/firefox-version.json), ` +
+          `got ${fixture.sha256}. The download has been deleted and nothing was installed.`,
+      },
+    );
+    assert.deepEqual(readdirSync(root), []);
+  });
+
+  test("checks a Linux tarball against sha256, whatever macSha256 says", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+
+    const binary = await ensureFirefox({
+      pin: { version: "160.0.1", sha256: fixture.sha256, macSha256: "b".repeat(64) },
+      root,
+      ...LINUX,
+      download: copyingDownload(fixture.archive).download,
+      log: silentLog().log,
+    });
+
+    assert.equal(readFileSync(binary, "utf8"), fixture.content);
+  });
+
+  test("refuses a pin without macSha256 before looking at the cache or downloading", async () => {
+    const root = makeTempDirectory("install-firefox-root-");
+    const installed = makeInstalled(root, readPin(PIN_PATHS.esr).version, "installed", "darwin");
+    const { download, calls } = copyingDownload("/nonexistent");
+
+    await assert.rejects(
+      ensureFirefox({
+        pinPath: PIN_PATHS.esr,
+        root,
+        ...MAC,
+        download,
+        extract: fakeAppCopy("mac firefox"),
+        log: silentLog().log,
+      }),
+      {
+        message:
+          "bin/firefox-esr-version.json has no macSha256, so it cannot install Firefox on macOS; " +
+          "the ESR end-to-end tests run on Linux only.",
+      },
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(existsSync(installed), true);
+  });
+
+  test("fails clearly when the disk image layout changes", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+
+    await assert.rejects(
+      ensureFirefox({
+        pin: { version: "160.0.1", sha256: ANY_SHA, macSha256: fixture.sha256 },
+        root,
+        ...MAC,
+        download: copyingDownload(fixture.archive).download,
+        // What the Linux tarball holds is not what macOS runs.
+        extract: (_archive, directory) => {
+          mkdirSync(join(directory, "firefox"));
+          writeFileSync(join(directory, "firefox", "firefox"), "");
+        },
+        log: silentLog().log,
+      }),
+      {
+        message: `${archiveUrl("160.0.1", "darwin")} did not unpack to Firefox.app/Contents/MacOS/firefox; the disk image layout changed, so bin/install-firefox.ts needs updating.`,
+      },
+    );
+    assert.deepEqual(readdirSync(root), []);
+  });
+
+  test("unpacks with hdiutil by default", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+    // An empty PATH, so the default extraction fails at its first command on any machine.
+    const savedPath = process.env.PATH;
+    process.env.PATH = makeTempDirectory("install-firefox-path-");
+    try {
+      await assert.rejects(
+        ensureFirefox({
+          pin: { version: "160.0.1", sha256: ANY_SHA, macSha256: fixture.sha256 },
+          root,
+          ...MAC,
+          download: copyingDownload(fixture.archive).download,
+          log: silentLog().log,
+        }),
+        /^Error: hdiutil attach \S+\/\.download-\d+-[0-9a-f]{12}\.dmg failed: spawnSync hdiutil ENOENT$/,
+      );
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    assert.deepEqual(readdirSync(root), []);
+  });
+});
+
+describe("bin/install-firefox.ts extractDmg", () => {
+  interface RunCall {
+    argv: string[];
+    timeout: number;
+    input: string | undefined;
+  }
+
+  type Outcome = { status: number | null; signal?: NodeJS.Signals; error?: Error; stderr?: string };
+
+  /**
+   * A `run` seam that records every call and answers from `outcomes`, keyed `ditto`,
+   * `hdiutil attach`, `hdiutil detach` or `hdiutil detach -force`; anything unlisted succeeds.
+   */
+  function fakeRun(outcomes: Record<string, Outcome> = {}): { calls: RunCall[]; run: RunCommand } {
+    const calls: RunCall[] = [];
+    return {
+      calls,
+      run: (command, args, options) => {
+        calls.push({ argv: [command, ...args], timeout: options.timeout, input: options.input });
+        const force = args[1] === "-force" ? " -force" : "";
+        const key = command === "hdiutil" ? `hdiutil ${args[0]}${force}` : command;
+        const outcome = outcomes[key] ?? { status: 0 };
+        return {
+          status: outcome.status,
+          signal: outcome.signal ?? null,
+          stderr: outcome.stderr ?? "",
+          ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        };
+      },
+    };
+  }
+
+  function mountOf(calls: RunCall[]): string {
+    const mount = calls[0]?.argv[6];
+    assert.ok(mount !== undefined);
+    return mount;
+  }
+
+  test("mounts the image read-only, copies Firefox.app out and detaches, each call bounded", () => {
+    const { calls, run } = fakeRun();
+
+    extractDmg("/c/image.dmg", "/c/.extract-x", { run, timeoutMs: 1234 });
+
+    const mount = mountOf(calls);
+    assert.equal(dirname(mount), tmpdir());
+    assert.match(mount, /\/foxleash-dmg-[^/]+$/);
+    assert.deepEqual(calls, [
+      {
+        argv: [
+          "hdiutil",
+          "attach",
+          "-nobrowse",
+          "-noautoopen",
+          "-readonly",
+          "-mountpoint",
+          mount,
+          "/c/image.dmg",
+        ],
+        timeout: 1234,
+        input: "Y\n",
+      },
+      {
+        argv: ["ditto", join(mount, "Firefox.app"), "/c/.extract-x/Firefox.app"],
+        timeout: 1234,
+        input: undefined,
+      },
+      { argv: ["hdiutil", "detach", mount], timeout: 1234, input: undefined },
+    ]);
+    assert.equal(existsSync(mount), false);
+  });
+
+  test("bounds each call by the extraction bound by default", () => {
+    const { calls, run } = fakeRun();
+
+    extractDmg("/c/image.dmg", "/c/.extract-x", { run });
+
+    assert.deepEqual(
+      calls.map((call) => call.timeout),
+      [EXTRACT_TIMEOUT_MS, EXTRACT_TIMEOUT_MS, EXTRACT_TIMEOUT_MS],
+    );
+  });
+
+  test("still detaches, with -force when it must, when the copy fails, and reports the copy", () => {
+    const { calls, run } = fakeRun({
+      ditto: { status: 1, stderr: "ditto: No space left on device\n" },
+      "hdiutil detach": { status: 16, stderr: "hdiutil: couldn't unmount: Resource busy" },
+    });
+
+    let mount = "";
+    assert.throws(
+      () => extractDmg("/c/image.dmg", "/c/.extract-x", { run }),
+      (error: unknown) => {
+        mount = mountOf(calls);
+        assert.ok(error instanceof Error);
+        assert.equal(
+          error.message,
+          `ditto ${join(mount, "Firefox.app")} exited 1: ditto: No space left on device`,
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(
+      calls.slice(2).map((call) => call.argv),
+      [
+        ["hdiutil", "detach", mount],
+        ["hdiutil", "detach", "-force", mount],
+      ],
+    );
+    assert.equal(existsSync(mount), false);
+  });
+
+  test("keeps the attach error when the image never mounted, and still tries to detach", () => {
+    const enoent = new Error("spawnSync hdiutil ENOENT");
+    const { calls, run } = fakeRun({
+      "hdiutil attach": { status: null, error: enoent },
+      "hdiutil detach": { status: null, error: enoent },
+      "hdiutil detach -force": { status: null, error: enoent },
+    });
+
+    assert.throws(
+      () => extractDmg("/c/image.dmg", "/c/.extract-x", { run }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, "hdiutil attach /c/image.dmg failed: spawnSync hdiutil ENOENT");
+        assert.equal(error.cause, enoent);
+        return true;
+      },
+    );
+    const mount = mountOf(calls);
+    assert.deepEqual(
+      calls.map((call) => call.argv.slice(0, 3)),
+      [
+        ["hdiutil", "attach", "-nobrowse"],
+        ["hdiutil", "detach", mount],
+        ["hdiutil", "detach", "-force"],
+      ],
+    );
+  });
+
+  test("names the signal when something else ends the attach", () => {
+    const { run } = fakeRun({ "hdiutil attach": { status: null, signal: "SIGTERM" } });
+
+    assert.throws(() => extractDmg("/c/image.dmg", "/c/.extract-x", { run }), {
+      message: "hdiutil attach /c/image.dmg exited on signal SIGTERM: ",
+    });
+  });
+
+  test("reports the timeout when the attach is ended by its bound", () => {
+    // What spawnSync returns when its own timeout kills the command.
+    const { run } = fakeRun({
+      "hdiutil attach": {
+        status: null,
+        signal: "SIGTERM",
+        error: new Error("spawnSync hdiutil ETIMEDOUT"),
+      },
+    });
+
+    assert.throws(() => extractDmg("/c/image.dmg", "/c/.extract-x", { run }), {
+      message: "hdiutil attach /c/image.dmg failed: spawnSync hdiutil ETIMEDOUT",
+    });
+  });
+
+  test("succeeds when only the forced detach works", () => {
+    const { calls, run } = fakeRun({ "hdiutil detach": { status: 16, stderr: "busy" } });
+
+    extractDmg("/c/image.dmg", "/c/.extract-x", { run });
+
+    assert.deepEqual(
+      calls.slice(2).map((call) => call.argv.slice(0, 3)),
+      [
+        ["hdiutil", "detach", mountOf(calls)],
+        ["hdiutil", "detach", "-force"],
+      ],
+    );
+  });
+
+  test("fails naming the mount point when the image cannot be detached after a copy", () => {
+    const { calls, run } = fakeRun({
+      "hdiutil detach": { status: 16, stderr: "busy\n" },
+      "hdiutil detach -force": { status: 1, stderr: "still busy\n" },
+    });
+
+    assert.throws(
+      () => extractDmg("/c/image.dmg", "/c/.extract-x", { run }),
+      (error: unknown) => {
+        const mount = mountOf(calls);
+        assert.ok(error instanceof Error);
+        assert.equal(
+          error.message,
+          `Could not detach the Firefox disk image mounted at ${mount}: ` +
+            `hdiutil detach ${mount} exited 16: busy; hdiutil detach -force ${mount} exited 1: still busy`,
+        );
+        assert.ok(error.cause instanceof Error);
+        return true;
+      },
+    );
+  });
+
+  test("leaves a mount folder that is not empty in place", () => {
+    // A volume still mounted there must never be walked by a recursive removal.
+    let mount = "";
+    const { run } = fakeRun();
+    function mountingRun(...call: Parameters<RunCommand>): ReturnType<RunCommand> {
+      const [, args] = call;
+      if (args[0] === "attach") {
+        mount = args[5] ?? "";
+        writeFileSync(join(mount, "still-mounted"), "");
+      }
+      return run(...call);
+    }
+
+    extractDmg("/c/image.dmg", "/c/.extract-x", { run: mountingRun });
+
+    assert.equal(existsSync(join(mount, "still-mounted")), true);
+    rmSync(mount, { recursive: true, force: true });
   });
 });
 

@@ -25,6 +25,7 @@
   "e2e/recipes.test.ts": 125.5,
   "e2e/recording-after-approval.test.ts": 8.1,
   "e2e/redirect-hop.test.ts": 25.1,
+  "e2e/registration-guard.test.ts": 0.1,
   "e2e/screenshot.test.ts": 21.3,
   "e2e/session-end.test.ts": 31.2,
   "e2e/session-restore.test.ts": 19.8,

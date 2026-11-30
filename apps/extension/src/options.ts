@@ -36,7 +36,7 @@ import { showTemporaryRelease } from "./temporary-release.ts";
 import { watchWebsiteAccess } from "./website-access.ts";
 
 declare const browser: SettingsBrowser & {
-  runtime: Pick<BrowserApi["runtime"], "sendMessage">;
+  runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo">;
   permissions: Pick<BrowserApi["permissions"], "contains" | "request" | "onAdded" | "onRemoved">;
   management: Pick<BrowserApi["management"], "getSelf">;
 };
@@ -141,6 +141,7 @@ watchProgram({
     updateCommand: element("program-update-command"),
     addonUpdate: element("program-addon-update"),
     addonUpdateCommand: element("program-addon-update-command"),
+    flatpak: element("program-flatpak"),
   },
   browser,
   page: document,

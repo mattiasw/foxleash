@@ -10,7 +10,8 @@ and which needs Node.js 24 or later, and with an AI agent, all on the same compu
 works with any MCP client.
 
 **Status:** early releases (0.x): the tool names agents use may still change between versions.
-Linux only.
+Linux and macOS. macOS is less tested than Linux. If something does not work there, please
+[open an issue](https://github.com/mattiasw/foxleash/issues); help with testing is welcome.
 
 ## How it works
 
@@ -26,10 +27,10 @@ server, and from there to the agent.
 
 ## Requirements
 
-- Linux
-- Firefox 153 or later, installed from Mozilla's package or tarball, as the Snap, or as the
-  Flatpak from Flathub. The Snap and the Flatpak need a desktop that can start WebExtension
-  backends, such as Ubuntu's, and the Flatpak needs
+- Linux or macOS
+- Firefox 153 or later. On Linux, installed from Mozilla's package or tarball, as the Snap, or
+  as the Flatpak from Flathub. The Snap and the Flatpak need a desktop that can start
+  WebExtension backends, such as Ubuntu's, and the Flatpak needs
   [one setting first](#firefox-from-snap-or-flatpak).
 - Node.js 24 or later
 - An MCP client. The setup command registers Foxleash with Claude Code if it is installed.
@@ -45,10 +46,11 @@ If npx says `No versions available for foxleash`, see
 
 `npx foxleash setup` does four things:
 
-1. It copies the Foxleash program to `~/.local/share/foxleash/`, where it stays when npm clears
-   its cache.
+1. It copies the Foxleash program to `~/.local/share/foxleash/` (on macOS
+   `~/Library/Application Support/foxleash/`), where it stays when npm clears its cache.
 2. It writes a small launcher script next to it and registers that with Firefox as the native
-   host (`~/.mozilla/native-messaging-hosts/foxleash.json`).
+   host (`~/.mozilla/native-messaging-hosts/foxleash.json`, on macOS
+   `~/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json`).
 3. It registers the MCP server with Claude Code (`claude mcp add -s user foxleash`).
 4. It names the add-on's page on Firefox Add-ons, where you install the extension.
 
@@ -60,9 +62,9 @@ If npx says `No versions available for foxleash`, see
 
 When `claude` is not on your PATH, setup prints the command to run yourself; when `firefox` is
 not, it prints the file to open in Firefox. For another MCP client, setup prints the stdio server
-to register: the absolute path of `node` and of `~/.local/share/foxleash/foxleash.mjs`, then
-`mcp`. Use the absolute paths setup prints, not `~`: MCP clients start the server without a
-shell, so nothing expands it.
+to register: the absolute path of `node` and of `~/.local/share/foxleash/foxleash.mjs` (on macOS
+`~/Library/Application Support/foxleash/foxleash.mjs`), then `mcp`. Use the absolute paths
+setup prints, not `~`: MCP clients start the server without a shell, so nothing expands it.
 
 Once the extension is installed, Firefox opens a Foxleash page that shows whether the program on
 this computer is connected; the settings page shows the same. Both pages also say when the program

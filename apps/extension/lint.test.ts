@@ -326,8 +326,17 @@ describe("the extension's source", () => {
   // changes that sentence too.
   const CONNECTION = /\bfetch\(|\b(XMLHttpRequest|WebSocket|EventSource)\(|\bsendBeacon\b/;
 
-  test("reads no browser or device details", async () => {
-    assert.deepEqual(await sourceLines(BROWSER_DETAILS), []);
+  // The one exception: the welcome and settings pages read the operating system to show the
+  // Flatpak step only on Linux, and it never leaves the page (ADR 0104).
+  test("reads no browser or device details but the operating system on its own pages", async () => {
+    assert.deepEqual(await sourceLines(BROWSER_DETAILS), [
+      "browser-api.ts: getPlatformInfo(): Promise<{ os: string; arch: string }>;",
+      'fake-browser.ts: getPlatformInfo: async () => ({ os: "linux", arch: "x86-64" }),',
+      'options.ts: runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo">;',
+      'program-status.ts: browser: { runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo"> };',
+      "program-status.ts: browser.runtime.getPlatformInfo().then(",
+      'welcome.ts: runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo">;',
+    ]);
   });
 
   test("opens a network connection only for a download", async () => {

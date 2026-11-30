@@ -47,9 +47,14 @@ const ARMED_STATE = `(() => {
 const SHOWN = "document.hasFocus() true, document.visibilityState visible";
 const VIEWPORT = 'window.innerWidth + "x" + window.innerHeight';
 
-// The longest socket path the host can make must fit in sun_path (108 bytes with its NUL).
-const MAX_SOCKET_PATH_BYTES = 107;
-const LONGEST_SOCKET_TAIL = join("fh-e2e-XXXXXX", "run", "foxleash", "2147483647.sock");
+// The longest socket path the host can make must fit in sun_path: 108 bytes on Linux and 104 on
+// macOS, each with its NUL.
+const MAX_SOCKET_PATH_BYTES = process.platform === "darwin" ? 103 : 107;
+/** The name each test file's temp root starts with. */
+export const TEMP_ROOT_PREFIX = "fh-e2e-";
+const LONGEST_SOCKET_TAIL = join(`${TEMP_ROOT_PREFIX}XXXXXX`, "run", "foxleash", "2147483647.sock");
+// ps reads one process; a few seconds is ample.
+const PS_TIMEOUT_MS = 5_000;
 const SOCKET_NAME = /^[1-9][0-9]*\.sock$/;
 const TAIL_BYTES = 8 * 1024;
 const POLL_MS = 100;
@@ -192,7 +197,7 @@ export interface Harness {
  * Firefox starts and every `foxleash mcp` meet in this root and never in the developer's own.
  */
 export function createHarness(): Harness {
-  const root = mkdtempSync(join(tempBase(), "fh-e2e-"));
+  const root = mkdtempSync(join(tempBase(), TEMP_ROOT_PREFIX));
   const home = join(root, "home");
   const run = join(root, "run");
   const profile = join(root, "profile");
@@ -718,11 +723,15 @@ export async function stillPending(promise: Promise<unknown>, ms: number): Promi
   }
 }
 
-/** `os.tmpdir()`, or literal /tmp when the host's longest socket path would not fit under it. */
+/**
+ * `os.tmpdir()`, or /tmp when the host's longest socket path would not fit under it, as a real
+ * path, so the paths the host and Firefox report (`/private/...` on macOS) equal the ones tests
+ * build.
+ */
 function tempBase(): string {
-  const base = tmpdir();
+  const base = realpathSync(tmpdir());
   const longest = join(base, LONGEST_SOCKET_TAIL);
-  return Buffer.byteLength(longest) <= MAX_SOCKET_PATH_BYTES ? base : "/tmp";
+  return Buffer.byteLength(longest) <= MAX_SOCKET_PATH_BYTES ? base : realpathSync("/tmp");
 }
 
 function childEnv(home: string, run: string): Record<string, string> {
@@ -781,7 +790,20 @@ function mtimeOf(path: string): number {
   }
 }
 
+/**
+ * The process's argv; on macOS, which has no /proc, ps's single line instead, since ps joins argv
+ * with spaces and splitting it again is not safe. Undefined when the process is gone.
+ */
 function readCmdline(pid: number): string[] | undefined {
+  if (process.platform === "darwin") {
+    const result = spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: PS_TIMEOUT_MS,
+    });
+    const line = result.stdout?.trimEnd() ?? "";
+    if (result.error !== undefined || result.status !== 0 || line === "") return undefined;
+    return [line];
+  }
   try {
     return readFileSync(`/proc/${pid}/cmdline`, "utf8")
       .split("\0")
@@ -792,6 +814,14 @@ function readCmdline(pid: number): string[] | undefined {
 }
 
 function isOurHost(argv: string[]): boolean {
+  if (process.platform === "darwin") {
+    const [line = ""] = argv;
+    try {
+      return line.endsWith(` ${MAIN} host`) || line.endsWith(` ${realpathSync(MAIN)} host`);
+    } catch {
+      return false;
+    }
+  }
   const [, script, command] = argv;
   if (script === undefined || command !== "host") return false;
   try {
@@ -805,13 +835,17 @@ function isOurHost(argv: string[]): boolean {
 function killHostIfOurs(pid: number, run: string): void {
   const argv = readCmdline(pid);
   if (argv === undefined || !isOurHost(argv)) return;
-  let environ: string[];
-  try {
-    environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-  } catch {
-    return;
+  // macOS has no /proc to read the environment from. The command-line check is enough there: the
+  // pid came from this run's own socket folder, and test files run one at a time.
+  if (process.platform !== "darwin") {
+    let environ: string[];
+    try {
+      environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+    } catch {
+      return;
+    }
+    if (!environ.includes(`XDG_RUNTIME_DIR=${run}`)) return;
   }
-  if (!environ.includes(`XDG_RUNTIME_DIR=${run}`)) return;
   try {
     process.kill(pid, "SIGKILL");
   } catch (error: unknown) {

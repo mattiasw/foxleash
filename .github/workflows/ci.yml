@@ -84,16 +84,28 @@ jobs:
         run: npm run build:amo
 
   e2e:
-    name: e2e (${{ matrix.firefox }}, ${{ matrix.shard }}/3)
+    name: e2e (${{ matrix.firefox }}, ${{ matrix.shard }}/3${{ matrix.os == 'macos-latest' && ', macOS' || '' }})
     needs: gate-result
     if: ${{ !cancelled() && needs.gate-result.outputs.passed != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         firefox: [release, esr]
         shard: [1, 2, 3]
+        # Each entry overwrites os, so it becomes a job of its own. The ESR runs on Linux only.
+        include:
+          - os: macos-latest
+            firefox: release
+            shard: 1
+          - os: macos-latest
+            firefox: release
+            shard: 2
+          - os: macos-latest
+            firefox: release
+            shard: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -108,8 +120,15 @@ jobs:
       # The shard goes through the environment: npm appends arguments after the test file glob.
       # The 3 is the shard count per Firefox, not strategy.job-total, which counts both pins' jobs.
       # A limit of its own, inside the job's 20 minutes, ends a hung run with SIGTERM so that the
-      # test reporter prints what was running.
-      - run: timeout --signal=TERM --kill-after=30s 15m npm run e2e
+      # test reporter prints what was running. macOS has no GNU timeout (Homebrew's coreutils
+      # installs it as gtimeout); without either, the job's limit and --test-timeout bound the run.
+      - shell: bash
+        run: |
+          if LIMIT=$(command -v timeout || command -v gtimeout); then
+            "$LIMIT" --signal=TERM --kill-after=30s 15m npm run e2e
+          else
+            npm run e2e
+          fi
         env:
           FOXLEASH_E2E_FIREFOX: ${{ matrix.firefox }}
           FOXLEASH_E2E_SHARD: ${{ matrix.shard }}/3

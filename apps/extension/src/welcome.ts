@@ -4,7 +4,7 @@ import { watchProgram } from "./program-status.ts";
 import { showTemporaryRelease } from "./temporary-release.ts";
 
 declare const browser: {
-  runtime: Pick<BrowserApi["runtime"], "sendMessage">;
+  runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo">;
   management: Pick<BrowserApi["management"], "getSelf">;
 };
 
@@ -24,6 +24,7 @@ watchProgram({
     updateCommand: element("program-update-command", "welcome page"),
     addonUpdate: element("program-addon-update", "welcome page"),
     addonUpdateCommand: element("program-addon-update-command", "welcome page"),
+    flatpak: element("program-flatpak", "welcome page"),
   },
   browser,
   page: document,

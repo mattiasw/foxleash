@@ -43,8 +43,9 @@ CI (`.github/workflows/ci.yml`) runs them on pushes to `main` and `gate/**` bran
 requests and on demand. A push to `main` of a commit whose CI already passed on a `gate/`
 branch skips them: a first job finds that green run, and the run passes without testing again.
 The `unit (<os>)` jobs also run the workspaces' unit tests on macOS (all three workspaces) and on
-Windows (`packages/protocol` and `apps/extension`); lint, type checks, the `bin/` tests, release
-checks, the AMO source archive and the end-to-end tests run on Ubuntu only. `.gitattributes` keeps
+Windows (`packages/protocol` and `apps/extension`), and the end-to-end tests also run on macOS,
+on the release Firefox in three shards; lint, type checks, the `bin/` tests, release checks and
+the AMO source archive run on Ubuntu only. `.gitattributes` keeps
 LF line endings in every checkout, Windows included. The test-integrity check compares a pull
 request with its base branch, and every other run with
 the nearest commit in its history, in topological order, whose successful CI run ran this check
@@ -87,28 +88,41 @@ workspace packages: Node refuses to strip types from files it sees under `node_m
 ## End-to-end tests
 
 `npm run e2e` builds the extension, then starts a pinned Firefox headless with a temporary
-home directory and a temporary `XDG_RUNTIME_DIR`, so it never touches your own Firefox or
-Foxleash. It installs the native host into that home, installs the extension over WebDriver
-BiDi, serves fixture pages from a local HTTP server, and calls the real MCP tools through
+home directory and a temporary `XDG_RUNTIME_DIR`, so it never touches your own Firefox, and on
+Linux never your own Foxleash either (on macOS it replaces your Foxleash registration, see
+below). It installs the native host into that home, installs the extension over WebDriver BiDi,
+serves fixture pages from a local HTTP server, and calls the real MCP tools through
 `foxleash mcp`, as an MCP client would.
 
-The suite runs on linux x64 only, on two pinned Firefox versions: the current release,
-pinned in `bin/firefox-version.json`, and the ESR, pinned in `bin/firefox-esr-version.json`.
-The first run on each downloads it into `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox` and
-checks it against its pin's sha256; later runs reuse it. `npm run e2e` runs the suite on the
-release, and `FOXLEASH_E2E_FIREFOX=esr npm run e2e` on the ESR. Unset, empty or `release`
-selects the release; any other value stops the run.
+The suite runs on linux x64 and on macOS arm64 (Apple silicon), on two pinned Firefox
+versions: the current release, pinned in `bin/firefox-version.json`, and the ESR, pinned in
+`bin/firefox-esr-version.json`. The ESR runs on Linux only. The first run on each downloads it
+into `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox` and checks it against its pin's sha256 (on
+macOS, the release pin's `macSha256`, for the disk image); later runs reuse it. `npm run e2e`
+runs the suite on the release, and `FOXLEASH_E2E_FIREFOX=esr npm run e2e` on the ESR. Unset,
+empty or `release` selects the release; any other value stops the run.
+
+On macOS, Firefox reads the native manifest from your account's home folder whatever `HOME`
+says, so the suite writes its registration into the real
+`~/Library/Application Support/Mozilla/NativeMessagingHosts` and replaces your own. Outside CI
+(`CI` unset, or set to anything but `true` or `1`) the suite therefore refuses to start while a
+Foxleash registration from outside the suite exists, unless you set
+`FOXLEASH_E2E_REPLACE_REGISTRATION=1`; run `npm run setup` again afterwards to restore yours. Run one end-to-end run at a time on a Mac:
+runs share that one manifest, and each run's cleanup deletes the launcher it may name for the
+other run.
 
 To raise the release pin, set the new version in `bin/firefox-version.json` together with the
 sha256 of `linux-x86_64/en-US/firefox-<version>.tar.xz` from Mozilla's
-`https://archive.mozilla.org/pub/firefox/releases/<version>/SHA256SUMS`. Raise the ESR pin in
+`https://archive.mozilla.org/pub/firefox/releases/<version>/SHA256SUMS`, and `macSha256` from
+the line for `mac/en-US/Firefox <version>.dmg` in the same file. Raise the ESR pin in
 `bin/firefox-esr-version.json` the same way, under its `<version>esr` name: for example
 `releases/153.8.0esr/SHA256SUMS` and `firefox-153.8.0esr.tar.xz`. When Mozilla's current ESR
 (`FIREFOX_ESR` in `https://product-details.mozilla.org/1.0/firefox_versions.json`) moves to
 the next ESR major, the ESR pin moves to it, and a unit test in `bin/install-firefox.test.ts`
 then requires the extension's minimum Firefox version (`strict_min_version` in
 `apps/extension/manifest.json`) to move to the same major version (ADR 0077). Each raise is a change of its own (see ADR 0003
-and ADR 0076), and also updates the exact version and sha256 in that pin's test in
+and ADR 0076), and also updates the exact version and sha256 (and, for the release,
+`macSha256`) in that pin's test in
 `bin/install-firefox.test.ts`, "ships a pin that validates" or "ships an ESR pin that
 validates".
 
@@ -116,11 +130,13 @@ validates".
 only that shard of the test files. `bin/e2e-shard.ts` deals them out by measured duration:
 the longest file first, each to the shard with the least measured time so far. The durations
 are the seconds in `bin/e2e-durations.json`; a file without an entry there counts as the mean
-of the entries. CI runs the suite on both pins, as three shards each, in six parallel jobs.
-Each job's end-to-end step stops itself after 15 minutes, inside the job's 20-minute limit, so
-a hung run ends with the report above of what was running. The shard must go through the
-variable: `npm run e2e -- --test-shard=2/3` puts the flag after the test files, where Node
-reads it as one more pattern and runs every file.
+of the entries. CI runs the suite on both pins on Linux and on the release on macOS, as three
+shards each, in nine parallel jobs (six on Linux, three on macOS). Each job's end-to-end step
+stops itself after 15 minutes, inside the job's 20-minute limit, so a hung run ends with the
+report above of what was running. On macOS that needs GNU `timeout` or Homebrew's `gtimeout`;
+without either, the job's limit and the per-test timeout bound the run. The shard must go
+through the variable: `npm run e2e -- --test-shard=2/3` puts the flag after the test files,
+where Node reads it as one more pattern and runs every file.
 
 To refresh the durations, run the suite with the durations reporter:
 `FOXLEASH_TEST_REPORTER=./bin/e2e-durations-reporter.ts npm run e2e`.

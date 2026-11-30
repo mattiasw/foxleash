@@ -16,6 +16,8 @@ export interface BrowserApi {
       (message: unknown, sender: MessageSender) => Promise<unknown> | undefined
     >;
     sendMessage(message: unknown): Promise<unknown>;
+    /** The system Firefox runs on: `os` is "linux", "mac", "win" and so on. */
+    getPlatformInfo(): Promise<{ os: string; arch: string }>;
   };
   action: {
     setBadgeText(details: { tabId?: number; text: string | null }): Promise<void>;

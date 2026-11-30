@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about:debugging, now warns on its welcome and settings pages that removing it deletes the
   installed Foxleash's recipes and settings and turns off its access to all websites, and points
   to the dev build to load instead. It opens its welcome page by itself when loaded.
+- Foxleash runs on macOS: `npx foxleash setup` installs the program there. macOS is less tested
+  than Linux. The add-on's welcome and settings pages show the step for Firefox from Flatpak only
+  on Linux.
 
 ### Changed
 

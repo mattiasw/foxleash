@@ -481,6 +481,7 @@ export function createFakeBrowser(): FakeBrowser {
           id: FAKE_EXTENSION_ID,
           url: browser.runtime.getURL("options.html"),
         }) ?? Promise.resolve(undefined),
+      getPlatformInfo: async () => ({ os: "linux", arch: "x86-64" }),
     },
     action: {
       setBadgeText: async ({ tabId, text }) => {

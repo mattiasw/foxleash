@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -65,6 +66,8 @@ const NAMES_BURST_WAIT_MS = 35_000;
 /** How long the sampling goes on after the last submit: a backlog can keep a process growing. */
 const SETTLE_MS = 10_000;
 const PROCESS_SAMPLE_MS = 250;
+/** ps lists the processes in well under a second; a few seconds is ample. */
+const PS_TIMEOUT_MS = 5_000;
 /** How much the extension process may grow while a tab outside the session sends the burst. */
 const OUTSIDE_GROWTH_LIMIT_MIB = 150;
 
@@ -402,8 +405,8 @@ function reportGrowth(t: { diagnostic(message: string): void }, samples: Process
 }
 
 /**
- * Samples one process's memory, resident and swapped out, every PROCESS_SAMPLE_MS from now on,
- * the first at once; stops by itself once the process is gone. `stop` gives the samples.
+ * Samples one process's memory, resident and (on Linux) swapped out, every PROCESS_SAMPLE_MS from
+ * now on, the first at once; stops by itself once the process is gone. `stop` gives the samples.
  */
 function watchProcess(pid: number): { stop(): ProcessSample[] } {
   const started = performance.now();
@@ -443,7 +446,7 @@ function requestsOf(value: unknown): NetworkRequestRead[] {
 }
 
 /**
- * Samples the memory of Firefox's process and all its descendants, resident and swapped out, and
+ * Samples the memory of Firefox's process and all its descendants, as treeMemoryMib counts it, and
  * kills Firefox's process group when they pass MEMORY_LIMIT_MIB together, so a burst that is not
  * bounded as it should be cannot take the machine down.
  */
@@ -481,16 +484,11 @@ function startMemoryGuard(pid: number): MemoryGuard {
 }
 
 /**
- * The memory of the process and its descendants in MiB, resident and swapped out; undefined once
- * it is gone.
+ * The memory of the process and its descendants in MiB, resident and (on Linux) swapped out;
+ * undefined once it is gone.
  */
 function treeMemoryMib(root: number): number | undefined {
-  const processes = new Map<number, ProcessStatus>();
-  for (const name of readdirSync("/proc")) {
-    if (!/^[0-9]+$/.test(name)) continue;
-    const status = statusOf(name);
-    if (status !== undefined) processes.set(Number(name), status);
-  }
+  const processes = process.platform === "darwin" ? listedStatuses(["-A"]) : procStatuses();
   if (!processes.has(root)) return undefined;
   const children = new Map<number, number[]>();
   for (const [pid, { parent }] of processes) {
@@ -511,12 +509,28 @@ function treeMemoryMib(root: number): number | undefined {
 
 interface ProcessStatus {
   parent: number;
-  /** Resident and swapped out: under memory pressure a runaway grows in swap. */
+  /**
+   * Resident and, on Linux, swapped out: under memory pressure a runaway grows in swap. macOS
+   * gives no swap figure.
+   */
   kb: number;
 }
 
-/** From /proc/<pid>/status; undefined for a process that ended while it was read. */
+function procStatuses(): Map<number, ProcessStatus> {
+  const processes = new Map<number, ProcessStatus>();
+  for (const name of readdirSync("/proc")) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    const status = statusOf(name);
+    if (status !== undefined) processes.set(Number(name), status);
+  }
+  return processes;
+}
+
+/**
+ * From /proc/<pid>/status, or ps on macOS; undefined for a process that ended while it was read.
+ */
 function statusOf(pid: string): ProcessStatus | undefined {
+  if (process.platform === "darwin") return listedStatuses(["-p", pid]).get(Number(pid));
   let status: string;
   try {
     status = readFileSync(`/proc/${pid}/status`, "utf8");
@@ -529,4 +543,38 @@ function statusOf(pid: string): ProcessStatus | undefined {
   const rss = /^VmRSS:\s+([0-9]+) kB$/m.exec(status)?.[1];
   const swap = /^VmSwap:\s+([0-9]+) kB$/m.exec(status)?.[1];
   return { parent: Number(parent), kb: Number(rss ?? 0) + Number(swap ?? 0) };
+}
+
+/**
+ * The processes `ps <selection>` lists, on macOS, which has no /proc. Resident memory only: macOS
+ * gives no swap figure, and memory the compressor holds is not counted, so the bounds are looser
+ * there. A ps that fails throws, so sampling never stops early on a ps failure.
+ */
+function listedStatuses(selection: readonly string[]): Map<number, ProcessStatus> {
+  const command = `ps ${selection.join(" ")}`;
+  const result = spawnSync("ps", [...selection, "-o", "pid=,ppid=,rss="], {
+    encoding: "utf8",
+    timeout: PS_TIMEOUT_MS,
+  });
+  if (result.error !== undefined) {
+    throw new Error(`${command} failed: ${result.error.message}`, { cause: result.error });
+  }
+  // ps -p exits 1 and lists nothing when the process is gone.
+  if (selection[0] === "-p" && result.status === 1 && result.stdout.trim() === "") {
+    return new Map();
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `${command} exited ${result.status ?? `on signal ${result.signal}`}: ${result.stderr.trim()}`,
+    );
+  }
+  const processes = new Map<number, ProcessStatus>();
+  for (const line of result.stdout.split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 3 || !fields.every((field) => /^[0-9]+$/.test(field))) continue;
+    const [pid, parent, kb] = fields.map(Number);
+    if (pid === undefined || parent === undefined || kb === undefined) continue;
+    processes.set(pid, { parent, kb });
+  }
+  return processes;
 }

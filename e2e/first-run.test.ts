@@ -11,6 +11,8 @@ const CONNECT_TIMEOUT_MS = 30_000;
 // "is connected", so a page is matched on the start of its sentence.
 const MISSING = "The Foxleash program is not found";
 const CONNECTED = "The Foxleash program is connected.";
+// The setup's step for Firefox from Flatpak shows only on Linux.
+const FLATPAK_HIDDEN = process.platform !== "linux";
 
 // What a page shows about the Foxleash program, and whether the mark set at the start is still
 // there, so a reload would show.
@@ -19,6 +21,7 @@ const PROGRAM_STATE = `JSON.stringify({
   setupHidden: document.getElementById("program-setup").hidden,
   command: document.getElementById("program-command").textContent,
   requirement: document.getElementById("program-requirement").textContent,
+  flatpakHidden: document.getElementById("program-flatpak").hidden,
   marked: window.firstRunMark === true,
 })`;
 
@@ -33,6 +36,7 @@ interface ProgramState {
   setupHidden: boolean;
   command: string;
   requirement: string;
+  flatpakHidden: boolean;
   marked: boolean;
 }
 
@@ -61,12 +65,12 @@ describe("the first-run page, in real Firefox", () => {
   }, async () => {
     const welcome = await harness.pageContext("welcome.html");
     await firefox.evaluate(welcome, "window.firstRunMark = true");
-    assertMissing(await waitForStatus(welcome, MISSING, PAGE_TIMEOUT_MS));
+    assertMissing(await waitForMissing(welcome));
 
     // A new selected tab: the welcome page is now in the background.
     const settings = await harness.settingsPage();
     await firefox.evaluate(settings, "window.firstRunMark = true");
-    assertMissing(await waitForStatus(settings, MISSING, PAGE_TIMEOUT_MS));
+    assertMissing(await waitForMissing(settings));
 
     harness.install();
     assertConnected(await waitForStatus(settings, CONNECTED, CONNECT_TIMEOUT_MS));
@@ -99,6 +103,22 @@ describe("the first-run page, in real Firefox", () => {
     );
   }
 
+  // The Flatpak step's visibility is set once the platform is read, apart from the status.
+  async function waitForMissing(context: string): Promise<ProgramState> {
+    return pollUntil(
+      async () => {
+        const state = await readState(context);
+        if (state.status.startsWith(MISSING) && state.flatpakHidden === FLATPAK_HIDDEN)
+          return state;
+        throw new Error(
+          `the page says ${JSON.stringify(state.status)}, with the Flatpak step ${state.flatpakHidden ? "hidden" : "shown"}`,
+        );
+      },
+      PAGE_TIMEOUT_MS,
+      `the page to say ${JSON.stringify(MISSING)}, with the Flatpak step ${FLATPAK_HIDDEN ? "hidden" : "shown"}`,
+    );
+  }
+
   async function waitForStatus(context: string, start: string, ms: number): Promise<ProgramState> {
     return pollUntil(
       async () => {
@@ -120,6 +140,7 @@ describe("the first-run page, in real Firefox", () => {
       typeof value.setupHidden !== "boolean" ||
       typeof value.command !== "string" ||
       typeof value.requirement !== "string" ||
+      typeof value.flatpakHidden !== "boolean" ||
       typeof value.marked !== "boolean"
     ) {
       throw new Error(`the page's program state is ${String(raw)}`);
@@ -129,6 +150,7 @@ describe("the first-run page, in real Firefox", () => {
       setupHidden: value.setupHidden,
       command: value.command,
       requirement: value.requirement,
+      flatpakHidden: value.flatpakHidden,
       marked: value.marked,
     };
   }
@@ -138,6 +160,7 @@ function assertMissing(state: ProgramState): void {
   assert.equal(state.command, SETUP_COMMAND);
   assert.equal(state.requirement, NODE_REQUIREMENT);
   assert.equal(state.setupHidden, false);
+  assert.equal(state.flatpakHidden, FLATPAK_HIDDEN);
 }
 
 function assertConnected(state: ProgramState): void {

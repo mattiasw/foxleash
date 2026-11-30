@@ -21,6 +21,8 @@ export interface ProgramElements {
   addonUpdate: Pick<HTMLElement, "hidden">;
   /** The link to the add-on's page on Firefox Add-ons. */
   addonUpdateCommand: Pick<HTMLElement, "textContent" | "setAttribute">;
+  /** The Flatpak step of the setup; shown only on Linux. */
+  flatpak: Pick<HTMLElement, "hidden">;
 }
 
 /** The page's `document`, as far as the polling reads it. */
@@ -31,7 +33,7 @@ export interface ProgramPage {
 
 export interface ProgramDeps<Handle> {
   elements: ProgramElements;
-  browser: { runtime: Pick<BrowserApi["runtime"], "sendMessage"> };
+  browser: { runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo"> };
   page: ProgramPage;
   timers: Timers<Handle>;
 }
@@ -70,6 +72,12 @@ export function watchProgram<Handle>({
   elements.updateCommand.textContent = UPDATE_COMMAND;
   elements.addonUpdateCommand.textContent = ADDON_PAGE_URL;
   elements.addonUpdateCommand.setAttribute("href", ADDON_PAGE_URL);
+  browser.runtime.getPlatformInfo().then(
+    (info) => {
+      elements.flatpak.hidden = info.os !== "linux";
+    },
+    (error: unknown) => warn({ event: "platform_info_failed", error: String(error) }),
+  );
   page.addEventListener("visibilitychange", () => {
     if (page.visibilityState === "visible") ask();
   });

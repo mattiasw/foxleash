@@ -179,6 +179,45 @@ describe("watchProgram", { timeout: 10000 }, () => {
       { event: "program_state_failed", error: "Error: Receiving end does not exist." },
     ]);
   });
+
+  it("shows the Flatpak step on Linux", async (t) => {
+    const { elements, warnings } = setup(t);
+    await flush();
+    assert.equal(elements.flatpak.hidden, false);
+    assert.deepEqual(warnings(), []);
+  });
+
+  for (const os of ["mac", "win"]) {
+    it(`keeps the Flatpak step hidden on ${os}`, async (t) => {
+      const { elements, requests, warnings } = setup(t, true, async () => ({ os, arch: "x86-64" }));
+      await answer(requests, 0, { state: "missing" });
+      assert.equal(elements.setup.hidden, false);
+      assert.equal(elements.flatpak.hidden, true);
+      assert.deepEqual(warnings(), []);
+    });
+  }
+
+  it("keeps the Flatpak step hidden and logs it when the platform cannot be read", async (t) => {
+    const { elements, requests, warnings } = setup(t, true, async () => {
+      throw new Error("no platform");
+    });
+    await answer(requests, 0, { state: "missing" });
+    assert.equal(elements.setup.hidden, false);
+    assert.equal(elements.flatpak.hidden, true);
+    assert.deepEqual(warnings(), [{ event: "platform_info_failed", error: "Error: no platform" }]);
+  });
+
+  it("reads the platform once, not on every poll", async (t) => {
+    const { requests, timers, show, platformAsked } = setup(t);
+    await answer(requests, 0, { state: "missing" });
+    timers.advance(POLL_MS);
+    await answer(requests, 1, { state: "connected" });
+    show(false);
+    show(true);
+    await flush();
+    assert.equal(requests.length, 3);
+    assert.equal(platformAsked(), 1);
+  });
 });
 
 interface Request {
@@ -187,8 +226,13 @@ interface Request {
   reject(error: unknown): void;
 }
 
-function setup(t: TestContext, visible = true) {
+type PlatformInfo = () => Promise<{ os: string; arch: string }>;
+
+const LINUX: PlatformInfo = async () => ({ os: "linux", arch: "x86-64" });
+
+function setup(t: TestContext, visible = true, platformInfo: PlatformInfo = LINUX) {
   const warn = t.mock.method(console, "warn", () => {});
+  let platformAsked = 0;
   const timers = createFakeTimers();
   const requests: Request[] = [];
   const visibilityListeners: (() => void)[] = [];
@@ -213,6 +257,7 @@ function setup(t: TestContext, visible = true) {
         this.attributes[name] = value;
       },
     },
+    flatpak: { hidden: true },
   };
   const browser = {
     runtime: {
@@ -220,6 +265,10 @@ function setup(t: TestContext, visible = true) {
         new Promise<unknown>((resolve, reject) => {
           requests.push({ message, resolve, reject });
         }),
+      getPlatformInfo: () => {
+        platformAsked += 1;
+        return platformInfo();
+      },
     },
   };
   watchProgram({ elements, browser, page, timers });
@@ -233,7 +282,7 @@ function setup(t: TestContext, visible = true) {
     return warn.mock.calls.map((call) => JSON.parse(String(call.arguments[0])));
   }
 
-  return { elements, requests, timers, show, warnings };
+  return { elements, requests, timers, show, warnings, platformAsked: () => platformAsked };
 }
 
 async function answer(requests: Request[], index: number, reply: unknown): Promise<void> {

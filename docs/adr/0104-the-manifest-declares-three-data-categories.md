@@ -16,6 +16,10 @@ and that a result can name the site of a user's own download. The listing's data
 both, and the test covers every `navigator` and `screen` property, the pixel ratio, the interface
 language and the time zone.
 
+Amended 2026-11-30: the welcome and settings pages read the operating system with
+`runtime.getPlatformInfo`, to show the step for Firefox from Flatpak only on Linux. It is used on
+the page and sent nowhere, so it is no data transmission; the test allows exactly that read.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and

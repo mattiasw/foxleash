@@ -84,7 +84,7 @@ describe("the npm package", () => {
       type: "module",
       bin: { foxleash: "foxleash.mjs" },
       engines: { node: ">=24" },
-      os: ["linux"],
+      os: ["linux", "darwin"],
       repository: { type: "git", url: "git+https://github.com/mattiasw/foxleash.git" },
     });
   });
