@@ -1,5 +1,9 @@
 import { open, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import { hasDeviceName, hasStream } from "./windows-paths.ts";
+
+/** `path.posix` or `path.win32`. */
+export type PathFlavour = typeof path;
 
 export type SaveResult = { ok: true; path: string } | { ok: false; message: string };
 
@@ -7,16 +11,34 @@ export type SaveResult = { ok: true; path: string } | { ok: false; message: stri
  * Why `requested` cannot be saved in `folder`, from the path alone, or undefined when the path
  * passes these checks. `savePng` runs them again, then checks the file system.
  */
-export function savePathProblem(folder: string, requested: string): string | undefined {
+export function savePathProblem(
+  folder: string,
+  requested: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   if (requested === "") return "saveTo is empty; give a path ending in .png.";
   if (requested.includes("\0")) return "saveTo contains a NUL character; give a path without one.";
   if (!requested.toLowerCase().endsWith(".png")) {
     return `${requested} does not end in .png; give a path ending in .png.`;
   }
-  const base = path.resolve(folder);
-  const relative = path.relative(base, path.resolve(base, requested));
-  if (relative === "" || !isInside(relative)) return outside(requested, base);
-  return hasDotPart(relative) ? dotPart(requested) : undefined;
+  const flavour = pathFlavour(platform);
+  const base = flavour.resolve(folder);
+  const target = flavour.resolve(base, requested);
+  if (platform === "win32") {
+    if (hasStream(target))
+      return `${requested} names an alternate data stream; choose another name.`;
+    if (hasDeviceName(target)) {
+      return `${requested} names a Windows device such as CON or NUL; choose another name.`;
+    }
+  }
+  const relative = flavour.relative(base, target);
+  if (relative === "" || !isInside(relative, flavour)) return outside(requested, base);
+  return hasDotPart(relative, flavour) ? dotPart(requested) : undefined;
+}
+
+/** The path functions of `platform`: `path.win32` on Windows, `path.posix` elsewhere. */
+export function pathFlavour(platform: NodeJS.Platform): PathFlavour {
+  return platform === "win32" ? path.win32 : path.posix;
 }
 
 /**
@@ -68,8 +90,8 @@ async function realParent(folder: string, parent: string, requested: string): Pr
     }
     const real = await realpath(parent);
     const relative = path.relative(realBase, real);
-    if (!isInside(relative)) return refused(outside(requested, path.resolve(folder)));
-    if (hasDotPart(relative)) return refused(dotPart(requested));
+    if (!isInside(relative, path)) return refused(outside(requested, path.resolve(folder)));
+    if (hasDotPart(relative, path)) return refused(dotPart(requested));
     return { ok: true, path: real };
   } catch (error: unknown) {
     return refused(fileSystemProblem(error, requested));
@@ -84,12 +106,14 @@ function failed(): boolean {
   return false;
 }
 
-export function isInside(relative: string): boolean {
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+export function isInside(relative: string, flavour: PathFlavour): boolean {
+  return (
+    relative !== ".." && !relative.startsWith(`..${flavour.sep}`) && !flavour.isAbsolute(relative)
+  );
 }
 
-export function hasDotPart(relative: string): boolean {
-  return relative.split(path.sep).some((part) => part.startsWith("."));
+export function hasDotPart(relative: string, flavour: PathFlavour): boolean {
+  return relative.split(flavour.sep).some((part) => part.startsWith("."));
 }
 
 function fileSystemProblem(error: unknown, requested: string): string {

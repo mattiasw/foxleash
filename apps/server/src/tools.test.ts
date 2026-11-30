@@ -78,7 +78,6 @@ const ENDS_WITH_VIEW =
 const UNSEEN_PAGE =
   "is refused, and not sent, when the tab was loading another page, or loaded one, before it could be sent: read the page, then act again.";
 const LIMIT = { timeout: 10_000 };
-const NO_PROC_FD = process.platform === "darwin" ? "reads /proc/self/fd, which macOS lacks" : false;
 const clients: Client[] = [];
 
 after(async () => {
@@ -3595,10 +3594,7 @@ describe("upload_file", () => {
     await rm(home, { recursive: true, force: true });
   });
 
-  it("sends the bytes in order in chunks under one id, then upload_file", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("sends the bytes in order in chunks under one id, then upload_file", LIMIT, async () => {
     const big = randomBytes(1_500_000);
     const small = Buffer.from("hello");
     await writeFile(join(folder, "big.txt"), big);
@@ -3667,10 +3663,7 @@ describe("upload_file", () => {
     ]);
   });
 
-  it("keeps the largest chunk request within one native message", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("keeps the largest chunk request within one native message", LIMIT, async () => {
     await writeFile(join(folder, "full.bin"), randomBytes(CHUNK));
     const { client, calls } = await startUpload(() => ({ target: "input" }));
     await client.callTool({
@@ -3690,10 +3683,7 @@ describe("upload_file", () => {
     assert.equal(calls.length, 2);
   });
 
-  it("sends no chunk for empty files, and says 1 file and 1 byte", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("sends no chunk for empty files, and says 1 file and 1 byte", LIMIT, async () => {
     await writeFile(join(folder, "empty.txt"), "");
     await writeFile(join(home, "one.bin"), "x");
     const { client, calls } = await startUpload(() => ({ target: "input" }), [folder, home]);
@@ -3726,10 +3716,7 @@ describe("upload_file", () => {
     );
   });
 
-  it("adds the page's after, framed, as a second item", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("adds the page's after, framed, as a second item", LIMIT, async () => {
     await writeFile(join(folder, "after.txt"), "a");
     const after = {
       element: { role: "button", name: "Upload" },
@@ -3750,53 +3737,51 @@ describe("upload_file", () => {
     assert.equal(texts(output).length, 2);
   });
 
-  it("ends with the view of the page after its framed after, and passes on view false", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
-    await writeFile(join(folder, "viewed.txt"), "a");
-    const after = { page: "loaded" };
-    const view = {
-      kind: "tree",
-      tree: 'main\n button "Upload" [a1]',
-      omitted: 0,
-      truncated: false,
-    };
-    const { client, calls } = await startUpload(() => ({ target: "input", after, view }));
-    const output = await client.callTool({
-      name: "upload_file",
-      arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"] },
-    });
-    const [, framed, header, tree, ...rest] = texts(output);
-    assert.equal(framedIn(framed), pretty({ after }));
-    assert.equal(header, "The page, as read_page shows it:");
-    assert.equal(framedIn(tree), view.tree);
-    assert.deepEqual(rest, []);
-    assert.equal(actLoaded(output as CallToolResult), true);
-    const { client: older } = await startUpload(() => ({ target: "input", view }));
-    const plain = await older.callTool({
-      name: "upload_file",
-      arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"] },
-    });
-    assert.equal(texts(plain).length, 3);
-    assert.equal(framedIn(texts(plain)[2]), view.tree);
-    for (const shown of [false, true]) {
-      await client.callTool({
+  it(
+    "ends with the view of the page after its framed after, and passes on view false",
+    LIMIT,
+    async () => {
+      await writeFile(join(folder, "viewed.txt"), "a");
+      const after = { page: "loaded" };
+      const view = {
+        kind: "tree",
+        tree: 'main\n button "Upload" [a1]',
+        omitted: 0,
+        truncated: false,
+      };
+      const { client, calls } = await startUpload(() => ({ target: "input", after, view }));
+      const output = await client.callTool({
         name: "upload_file",
-        arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"], view: shown },
+        arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"] },
       });
-    }
-    const sent = calls.filter((call) => call.method === "upload_file").map((call) => call.params);
-    assert.deepEqual(
-      sent.map((params) => record(params).view),
-      [undefined, false, undefined],
-    );
-  });
+      const [, framed, header, tree, ...rest] = texts(output);
+      assert.equal(framedIn(framed), pretty({ after }));
+      assert.equal(header, "The page, as read_page shows it:");
+      assert.equal(framedIn(tree), view.tree);
+      assert.deepEqual(rest, []);
+      assert.equal(actLoaded(output as CallToolResult), true);
+      const { client: older } = await startUpload(() => ({ target: "input", view }));
+      const plain = await older.callTool({
+        name: "upload_file",
+        arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"] },
+      });
+      assert.equal(texts(plain).length, 3);
+      assert.equal(framedIn(texts(plain)[2]), view.tree);
+      for (const shown of [false, true]) {
+        await client.callTool({
+          name: "upload_file",
+          arguments: { tabId: 2, ref: REF, paths: ["viewed.txt"], view: shown },
+        });
+      }
+      const sent = calls.filter((call) => call.method === "upload_file").map((call) => call.params);
+      assert.deepEqual(
+        sent.map((params) => record(params).view),
+        [undefined, false, undefined],
+      );
+    },
+  );
 
-  it("refuses an after too large to return, as for the other tools", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("refuses an after too large to return, as for the other tools", LIMIT, async () => {
     await writeFile(join(folder, "large.txt"), "a");
     const { client } = await startUpload(() => ({
       target: "input",
@@ -3812,10 +3797,7 @@ describe("upload_file", () => {
     });
   });
 
-  it("says where dropped files went, and that the page decides", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("says where dropped files went, and that the page decides", LIMIT, async () => {
     await writeFile(join(folder, "a.png"), "a");
     await writeFile(join(folder, "b.csv"), "bb");
     const { client } = await startUpload(() => ({ target: "drop" }));
@@ -3846,10 +3828,7 @@ describe("upload_file", () => {
     );
   });
 
-  it("says when only the page as a whole took the dropped files", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("says when only the page as a whole took the dropped files", LIMIT, async () => {
     await writeFile(join(folder, "a.png"), "a");
     await writeFile(join(folder, "b.csv"), "bb");
     const { client } = await startUpload(() => ({ target: "drop", pageWide: true }));
@@ -3880,10 +3859,7 @@ describe("upload_file", () => {
     );
   });
 
-  it("says it clicked the ref and filled the file field the page opened", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("says it clicked the ref and filled the file field the page opened", LIMIT, async () => {
     await writeFile(join(folder, "a.png"), "a");
     await writeFile(join(folder, "b.csv"), "bb");
     const { client } = await startUpload(() => ({ target: "input", picker: true }));
@@ -3912,7 +3888,7 @@ describe("upload_file", () => {
     );
   });
 
-  it("quotes a path whose name holds a line break", { ...LIMIT, skip: NO_PROC_FD }, async () => {
+  it("quotes a path whose name holds a line break", LIMIT, async () => {
     const name = "two\nlines.txt";
     await writeFile(join(folder, name), "t");
     const { client } = await startUpload(() => ({ target: "input" }));
@@ -3924,10 +3900,7 @@ describe("upload_file", () => {
     assert.ok(text(output).endsWith(`- ${JSON.stringify(join(folder, name))}, 1 byte`));
   });
 
-  it("refuses the whole call on one refused path and sends nothing", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("refuses the whole call on one refused path and sends nothing", LIMIT, async () => {
     await writeFile(join(folder, "ok.txt"), "ok");
     await writeFile(join(home, "outside.txt"), "no");
     const { client, calls, logs } = await startUpload(() => ({ target: "input" }));
@@ -3951,10 +3924,7 @@ describe("upload_file", () => {
     ]);
   });
 
-  it("refuses a file saved a moment ago, by the clock of the server", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("refuses a file saved a moment ago, by the clock of the server", LIMIT, async () => {
     await writeFile(join(folder, "fresh.txt"), "fresh");
     const logs: { message: string; detail: unknown }[] = [];
     const { client, calls } = await start(() => ({ target: "input" }), undefined, {
@@ -3976,10 +3946,7 @@ describe("upload_file", () => {
     assert.deepEqual(logs, [{ message: "upload refused", detail: { path: "fresh.txt", reason } }]);
   });
 
-  it("refuses files over 10 MB together before anything is sent", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("refuses files over 10 MB together before anything is sent", LIMIT, async () => {
     await writeFile(join(folder, "six-a.bin"), Buffer.alloc(6 * 1024 * 1024));
     await writeFile(join(folder, "six-b.bin"), Buffer.alloc(6 * 1024 * 1024));
     await writeFile(join(folder, "four.bin"), Buffer.alloc(4 * 1024 * 1024));
@@ -4001,7 +3968,7 @@ describe("upload_file", () => {
     assert.equal(calls.filter((call) => call.method === "upload_chunk").length, 20);
   });
 
-  it("stops at a chunk the bridge refuses", { ...LIMIT, skip: NO_PROC_FD }, async () => {
+  it("stops at a chunk the bridge refuses", LIMIT, async () => {
     await writeFile(join(folder, "three.bin"), randomBytes(2 * CHUNK + 1));
     let chunks = 0;
     const sentence = "The Foxleash native host did not answer in time.";
@@ -4028,10 +3995,7 @@ describe("upload_file", () => {
     assert.equal(logs.length, 2);
   });
 
-  it("returns a host error on upload_file as for the other tools", {
-    ...LIMIT,
-    skip: NO_PROC_FD,
-  }, async () => {
+  it("returns a host error on upload_file as for the other tools", LIMIT, async () => {
     await writeFile(join(folder, "h.txt"), "h");
     const { client, logs } = await startUpload((method) => {
       if (method === "upload_file") {
@@ -4052,7 +4016,7 @@ describe("upload_file", () => {
     assert.equal(logs.length, 2);
   });
 
-  it("refuses an upload result it cannot read", { ...LIMIT, skip: NO_PROC_FD }, async () => {
+  it("refuses an upload result it cannot read", LIMIT, async () => {
     await writeFile(join(folder, "r.txt"), "r");
     for (const result of [
       null,

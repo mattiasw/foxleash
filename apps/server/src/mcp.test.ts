@@ -229,6 +229,14 @@ describe("runMcp", () => {
     assert.equal(run.stdin.listenerCount("data"), 0);
   });
 
+  it("starts no server when stdout fails while the upload folders are read", LIMIT, async () => {
+    const run = startRun(privateBase().env);
+    run.stdout.emit("error", errnoError("EPIPE"));
+    assert.equal(await run.done, 0);
+    assert.deepEqual(run.logs, [{ message: "cannot write to the MCP client", detail: "EPIPE" }]);
+    assert.equal(run.stdin.listenerCount("data"), 0);
+  });
+
   it("logs a default upload folder it leaves out", LIMIT, async () => {
     const home = path.join(root, "home");
     const run = startRun(privateBase().env, new PassThrough(), { cwd: home, home });

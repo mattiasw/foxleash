@@ -1,7 +1,16 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { open, readlink, realpath, stat } from "node:fs/promises";
+import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { codeOf, hasDotPart, isInside } from "./save-file.ts";
+import { queryRegistryValue } from "./registry.ts";
+import type { Run } from "./run-command.ts";
+import { codeOf, hasDotPart, isInside, type PathFlavour, pathFlavour } from "./save-file.ts";
+import {
+  hasDeviceName,
+  hasStream,
+  hasTrailingDotOrSpace,
+  isDevicePath,
+  isUncPath,
+} from "./windows-paths.ts";
 
 export interface UploadFolders {
   folders: string[];
@@ -38,8 +47,21 @@ export interface ReadContext {
   /** What is left of UPLOAD_MAX_BYTES for this call. */
   remaining: number;
   open?: (file: string, flags: number) => Promise<ReadHandle>;
+  /** Finds the requested path's real path before the open. */
+  realpath?: (file: string) => Promise<string>;
   /** The epoch clock a file's times are compared with. */
   now?: () => number;
+  platform?: NodeJS.Platform;
+}
+
+/** The folders and path rules a path is judged by. */
+interface Policy {
+  folders: readonly string[];
+  realFolders: readonly string[];
+  platform: NodeJS.Platform;
+  flavour: PathFlavour;
+  /** Where macOS and Windows apps keep their data, which a dot folder holds on Linux. */
+  appData: string | undefined;
 }
 
 /**
@@ -78,6 +100,11 @@ const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOCTTY | constants.O_NONBLOC
 // xdg-user-dirs writes well under 1 KiB.
 const MAX_USER_DIRS_BYTES = 64 * 1024;
 const DOWNLOAD_LINE = /^[ \t]*XDG_DOWNLOAD_DIR[ \t]*=[ \t]*"/;
+// The Downloads known folder (FOLDERID_Downloads), where Windows keeps it for this user.
+const SHELL_FOLDERS =
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders";
+const DOWNLOADS_VALUE = "{374DE290-123F-4565-9164-39C4925E467B}";
+const DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 const TYPES = new Map([
   ["pdf", "application/pdf"],
   ["png", "image/png"],
@@ -113,24 +140,41 @@ const UNREADABLE = "cannot be read.";
 const CHANGED = "changed while Foxleash read it; try again.";
 const FRESH = "was saved or changed a moment ago; try again in a few seconds.";
 const TOO_LARGE = "would bring this upload over 10 MB, the most Foxleash uploads in one call.";
+const DEVICE_PATH =
+  "starts with \\\\?\\, \\\\.\\ or \\??\\, which Windows passes on unchecked; give a plain file path.";
+const STREAM = "names an alternate data stream; give a plain file path.";
+const TRAILING =
+  "has a folder or file name ending in a dot or a space, which Windows drops; give the name without it.";
+const DEVICE_NAME = "names a Windows device such as CON or NUL; Foxleash uploads only files.";
+const APP_DATA =
+  "is in the folder where your apps keep their data; Foxleash never uploads from it.";
+const HOME_NOTE = "is your home folder or contains it, so it would cover your whole home folder";
+const DOT_NOTE = "is inside a folder whose name starts with a dot";
+const APP_DATA_NOTE = "is inside the folder where your apps keep their data";
+const NETWORK_NOTE = "is a network folder; add it with FOXLEASH_UPLOAD_DIRS to upload from it";
 
 /**
  * The folders uploads may read from, and a note for each folder left out. `FOXLEASH_UPLOAD_DIRS`
  * replaces the defaults, also when none of its entries is usable; the defaults are the folder
- * Foxleash was started in and the desktop's download folder (`XDG_DOWNLOAD_DIR` in
- * `user-dirs.dirs`, else `~/Downloads`), each unless it covers the whole home folder or lies in a
- * folder whose name starts with a dot.
+ * Foxleash was started in and the desktop's download folder, each unless it covers the whole home
+ * folder, lies in a folder whose name starts with a dot or in the folder where macOS or Windows
+ * apps keep their data, or is a network folder on Windows. The download folder is
+ * `XDG_DOWNLOAD_DIR` in `user-dirs.dirs` on Linux, the Downloads known folder on Windows, and
+ * `~/Downloads` otherwise or when those name none.
  */
-export function uploadFolders(ctx: {
+export async function uploadFolders(ctx: {
   env: NodeJS.ProcessEnv;
   cwd: string | undefined;
   home: string;
-}): UploadFolders {
+  platform?: NodeJS.Platform;
+  run?: Run;
+}): Promise<UploadFolders> {
+  const platform = ctx.platform ?? process.platform;
   const configured = ctx.env.FOXLEASH_UPLOAD_DIRS;
   if (configured !== undefined && configured !== "") {
-    return configuredFolders(configured, ctx.home);
+    return configuredFolders(configured, ctx.home, platform);
   }
-  return defaultFolders(ctx.env, ctx.cwd, ctx.home);
+  return defaultFolders(ctx, platform);
 }
 
 /**
@@ -147,25 +191,49 @@ export async function readAllowedFile(
 ): Promise<ReadResult> {
   // Before any fs call: open throws a TypeError, not an errno, on a NUL.
   if (requested.includes("\0")) return refused(NUL);
-  const expanded = expandHome(requested, ctx.home);
-  if (!path.isAbsolute(expanded) && ctx.cwd === undefined) return refused(RELATIVE_WITHOUT_CWD);
-  const resolved = path.resolve(ctx.cwd ?? "/", expanded);
-  const name = path.basename(resolved);
+  const platform = ctx.platform ?? process.platform;
+  const flavour = pathFlavour(platform);
+  const expanded = expandHome(requested, ctx.home, platform);
+  if (!isAbsolutePath(expanded, platform) && ctx.cwd === undefined) {
+    return refused(RELATIVE_WITHOUT_CWD);
+  }
+  const resolved = flavour.resolve(ctx.cwd ?? "/", expanded);
+  // By string, before any fs call: a network path makes Windows contact its host.
+  const windows = platform === "win32" ? windowsProblem(requested, resolved, folders) : undefined;
+  if (windows !== undefined) return refused(windows);
+  const name = flavour.basename(resolved);
   // Also catches a symlink named like a dotfile or a key that leads to a plain file.
   if (name.startsWith(".")) return refused(DOT_NAME);
-  if (keyShaped(name)) return refused(KEY_NAME);
-  const realFolders = await existingRealFolders(folders);
-  const early = await preCheck(resolved, folders, realFolders);
-  if (early !== undefined) return refused(early);
+  if (keyNamed(name, platform)) return refused(KEY_NAME);
+  const policy: Policy = {
+    folders,
+    realFolders: await existingRealFolders(folders),
+    platform,
+    flavour,
+    appData: await appDataFolder(ctx.home, platform),
+  };
+  const checked = await preCheck(resolved, policy, ctx.realpath ?? realpath);
+  if ("problem" in checked) return refused(checked.problem);
+  // Linux reads the descriptor's own path back from /proc. Elsewhere the checked real path is
+  // opened, without following a link at its end where the system has O_NOFOLLOW.
+  const linux = platform === "linux";
   const openFile = ctx.open ?? openForRead;
   let handle: ReadHandle;
   try {
-    handle = await openFile(resolved, OPEN_FLAGS);
+    handle = linux
+      ? await openFile(resolved, OPEN_FLAGS)
+      : await openFile(checked.real, OPEN_FLAGS | (constants.O_NOFOLLOW ?? 0));
   } catch (error: unknown) {
     return refused(fileSystemProblem(error));
   }
   try {
-    const read = await readOpened(handle, folders, realFolders, ctx.remaining, ctx.now ?? Date.now);
+    const read = await readOpened(
+      handle,
+      linux ? undefined : checked.real,
+      policy,
+      ctx.remaining,
+      ctx.now ?? Date.now,
+    );
     return "reason" in read
       ? refused(read.reason)
       : { ok: true, path: read.path, name, bytes: read.bytes };
@@ -181,14 +249,19 @@ export function fileType(name: string): string {
   return TYPES.get(path.extname(name).slice(1).toLowerCase()) ?? "";
 }
 
-function configuredFolders(configured: string, home: string): UploadFolders {
+function configuredFolders(
+  configured: string,
+  home: string,
+  platform: NodeJS.Platform,
+): UploadFolders {
+  const flavour = pathFlavour(platform);
   const folders: string[] = [];
   const notes: UploadFolders["notes"] = [];
-  for (const entry of configured.split(":")) {
+  for (const entry of configured.split(flavour.delimiter)) {
     if (entry === "") continue;
-    const expanded = expandHome(entry, home);
-    if (path.isAbsolute(expanded)) {
-      folders.push(path.resolve(expanded));
+    const expanded = expandHome(entry, home, platform);
+    if (isAbsolutePath(expanded, platform)) {
+      folders.push(flavour.resolve(expanded));
     } else {
       notes.push({ folder: entry, reason: "is not an absolute path" });
     }
@@ -196,31 +269,35 @@ function configuredFolders(configured: string, home: string): UploadFolders {
   return { folders, notes };
 }
 
-function defaultFolders(
-  env: NodeJS.ProcessEnv,
-  cwd: string | undefined,
-  home: string,
-): UploadFolders {
+async function defaultFolders(
+  ctx: { env: NodeJS.ProcessEnv; cwd: string | undefined; home: string; run?: Run },
+  platform: NodeJS.Platform,
+): Promise<UploadFolders> {
+  const flavour = pathFlavour(platform);
   const folders: string[] = [];
   const notes: UploadFolders["notes"] = [];
   const candidates: string[] = [];
-  if (cwd === undefined) {
+  if (ctx.cwd === undefined) {
     notes.push({ folder: "the folder Foxleash was started in", reason: "no longer exists" });
   } else {
-    candidates.push(path.resolve(cwd));
+    candidates.push(flavour.resolve(ctx.cwd));
   }
-  candidates.push(downloadFolder(env, home));
-  const realHome = realOrResolved(home);
+  candidates.push(await downloadFolder(ctx.env, ctx.home, platform, ctx.run));
+  const realHome = realOrResolved(ctx.home, flavour);
+  const appData = appDataIn(realHome, platform);
   for (const candidate of candidates) {
-    const real = realOrResolved(candidate);
-    const toHome = path.relative(real, realHome);
-    if (toHome === "" || isInside(toHome)) {
-      notes.push({
-        folder: candidate,
-        reason: "is your home folder or contains it, so it would cover your whole home folder",
-      });
-    } else if (hasDotPart(path.relative("/", real))) {
-      notes.push({ folder: candidate, reason: "is inside a folder whose name starts with a dot" });
+    // Decided before realpath, which would contact the host.
+    if (platform === "win32" && /^[\\/]{2}/.test(candidate)) {
+      notes.push({ folder: candidate, reason: NETWORK_NOTE });
+      continue;
+    }
+    const real = realOrResolved(candidate, flavour);
+    if (inFolder(realHome, real, flavour)) {
+      notes.push({ folder: candidate, reason: HOME_NOTE });
+    } else if (hasDotPart(real.slice(flavour.parse(real).root.length), flavour)) {
+      notes.push({ folder: candidate, reason: DOT_NOTE });
+    } else if (appData !== undefined && inFolder(real, appData, flavour)) {
+      notes.push({ folder: candidate, reason: APP_DATA_NOTE });
     } else {
       folders.push(candidate);
     }
@@ -229,22 +306,62 @@ function defaultFolders(
 }
 
 /**
- * `XDG_DOWNLOAD_DIR` from xdg-user-dirs' `user-dirs.dirs`, read as its reference lookup reads it,
- * which Firefox's own lookup follows: the last valid line wins, `~/Downloads` when none is valid.
+ * The desktop's download folder. On Linux `XDG_DOWNLOAD_DIR` from xdg-user-dirs' `user-dirs.dirs`,
+ * read as its reference lookup reads it, which Firefox's own lookup follows: the last valid line
+ * wins, `~/Downloads` when none is valid. On Windows the Downloads known folder; elsewhere
+ * `~/Downloads`.
  */
-function downloadFolder(env: NodeJS.ProcessEnv, home: string): string {
+async function downloadFolder(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  platform: NodeJS.Platform,
+  run: Run | undefined,
+): Promise<string> {
+  if (platform === "win32") return windowsDownloadFolder(env, home, run);
+  if (platform !== "linux") return path.posix.join(home, "Downloads");
   const configured = env.XDG_CONFIG_HOME;
   const config =
-    configured !== undefined && path.isAbsolute(configured)
+    configured !== undefined && path.posix.isAbsolute(configured)
       ? configured
-      : path.join(home, ".config");
-  const text = readUserDirs(path.join(config, "user-dirs.dirs"));
+      : path.posix.join(home, ".config");
+  const text = readUserDirs(path.posix.join(config, "user-dirs.dirs"));
   let found: string | undefined;
   for (const line of text?.split("\n") ?? []) {
     const folder = downloadLine(line.split("\0")[0] ?? "", home);
     if (folder !== undefined) found = folder;
   }
-  return found === undefined ? path.join(home, "Downloads") : path.resolve(found);
+  return found === undefined ? path.posix.join(home, "Downloads") : path.posix.resolve(found);
+}
+
+/**
+ * The Downloads known folder from the registry, its `%NAME%` parts expanded from `env`, or
+ * `<home>\Downloads` when it is not a drive or network path. `reg.exe` writes in the console's
+ * code page, so a value holding a character outside printable ASCII may arrive garbled, or as `?`,
+ * which a path cannot hold.
+ */
+async function windowsDownloadFolder(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  run: Run | undefined,
+): Promise<string> {
+  const fallback = path.win32.join(home, "Downloads");
+  const ctx = run === undefined ? { env } : { env, run };
+  const found = await queryRegistryValue(SHELL_FOLDERS, DOWNLOADS_VALUE, ctx);
+  if (found === undefined || /[^\x20-\x7E]|[<>"|?*]/.test(found.value)) return fallback;
+  const value = found.type === "REG_EXPAND_SZ" ? expandVariables(found.value, env) : found.value;
+  if (/%[^%]*%/.test(value)) return fallback;
+  if (!DRIVE_ABSOLUTE.test(value) && !isUncPath(value)) return fallback;
+  return path.win32.resolve(value);
+}
+
+/** Each `%NAME%` replaced by the variable of that name in any case, as Windows looks it up. */
+function expandVariables(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(/%([^%]+)%/g, (whole: string, name: string) => {
+    const key = Object.keys(env).find(
+      (candidate) => candidate.toUpperCase() === name.toUpperCase(),
+    );
+    return (key === undefined ? undefined : env[key]) ?? whole;
+  });
 }
 
 /** The whole file, or undefined when it is not a regular file, too large or cannot be read. */
@@ -293,17 +410,79 @@ function unquoted(value: string): string {
 }
 
 /** The real path, or the path as given when it cannot be resolved, such as one not made yet. */
-function realOrResolved(folder: string): string {
+function realOrResolved(folder: string, flavour: PathFlavour): string {
   try {
-    return realpathSync(folder);
+    // Native: the name as stored, on a file system that ignores case, and no 8.3 alias.
+    return realpathSync.native(folder);
   } catch {
-    return path.resolve(folder);
+    return flavour.resolve(folder);
   }
 }
 
-function expandHome(given: string, home: string): string {
+/** The folder where macOS or Windows apps keep their data, below the real home folder. */
+function appDataIn(realHome: string, platform: NodeJS.Platform): string | undefined {
+  if (platform === "darwin") return path.posix.join(realHome, "Library");
+  return platform === "win32" ? path.win32.join(realHome, "AppData") : undefined;
+}
+
+/** Whether `inner` is `folder` or lies in it. */
+function inFolder(inner: string, folder: string, flavour: PathFlavour): boolean {
+  const relative = flavour.relative(folder, inner);
+  return relative === "" || isInside(relative, flavour);
+}
+
+function expandHome(given: string, home: string, platform: NodeJS.Platform): string {
   if (given === "~") return home;
-  return given.startsWith("~/") ? path.join(home, given.slice(2)) : given;
+  const tilde = given.startsWith("~/") || (platform === "win32" && given.startsWith("~\\"));
+  return tilde ? pathFlavour(platform).join(home, given.slice(2)) : given;
+}
+
+/**
+ * On Windows only a drive path (`C:\`) or a network or device path with a host and a share
+ * (`\\host\share`, `\\?\C:`): `\x`, `C:x` and `\\x` take their drive or folder from the process.
+ */
+function isAbsolutePath(given: string, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32") return path.posix.isAbsolute(given);
+  return DRIVE_ABSOLUTE.test(given) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]/.test(given);
+}
+
+/** Why Windows path forms that slip past the name rules or reach the network are refused. */
+function windowsProblem(
+  requested: string,
+  resolved: string,
+  folders: readonly string[],
+): string | undefined {
+  // The requested string too: `\??\` loses its prefix when resolved.
+  if (isDevicePath(requested) || isDevicePath(resolved)) return DEVICE_PATH;
+  const held = folders.some((folder) => holds(folder, resolved));
+  if (isUncPath(resolved) && !held) return outside(folders);
+  return windowsNameProblem(resolved);
+}
+
+/**
+ * Whether `folder` holds `resolved` on the same host and share, alike but for the case of ASCII
+ * letters: `path.win32.relative` also lower-cases the Kelvin sign `K`, which names another host.
+ */
+function holds(folder: string, resolved: string): boolean {
+  const relative = path.win32.relative(folder, resolved);
+  const root = (given: string) =>
+    path.win32.parse(given).root.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return relative !== "" && isInside(relative, path.win32) && root(folder) === root(resolved);
+}
+
+/** Names Win32 reads as something else: a stream, a shortened name, a device. */
+function windowsNameProblem(given: string): string | undefined {
+  if (hasStream(given)) return STREAM;
+  if (hasTrailingDotOrSpace(given)) return TRAILING;
+  return hasDeviceName(given) ? DEVICE_NAME : undefined;
+}
+
+/**
+ * Key-shaped as written, and, where the file system folds case, also once upper-cased: APFS and
+ * NTFS open `secring.gpg` for `ſecring.gpg`, which lower-casing alone leaves as it is.
+ */
+function keyNamed(name: string, platform: NodeJS.Platform): boolean {
+  return keyShaped(name) || (platform !== "linux" && keyShaped(name.toUpperCase()));
 }
 
 /**
@@ -329,84 +508,124 @@ async function existingRealFolders(folders: readonly string[]): Promise<string[]
   return real.filter((folder) => folder !== undefined);
 }
 
+/** The app-data folder below the real home folder; Linux has none outside its dot folders. */
+async function appDataFolder(home: string, platform: NodeJS.Platform): Promise<string | undefined> {
+  if (platform !== "darwin" && platform !== "win32") return undefined;
+  const realHome = await realpath(home).catch(() => pathFlavour(platform).resolve(home));
+  return appDataIn(realHome, platform);
+}
+
 /**
- * Why the path is refused before it is opened, or undefined: opening a device can have side
- * effects, and an open's error would tell which paths outside the folders exist.
+ * The real path when the path passes, else why it is refused before it is opened: opening a
+ * device can have side effects, and an open's error would tell which paths outside the folders
+ * exist.
  */
 async function preCheck(
   resolved: string,
-  folders: readonly string[],
-  realFolders: readonly string[],
-): Promise<string | undefined> {
+  policy: Policy,
+  realpathOf: (file: string) => Promise<string>,
+): Promise<{ real: string } | { problem: string }> {
   let real: string;
   let isFile: boolean;
   try {
-    real = await realpath(resolved);
+    real = await realpathOf(resolved);
+    // The name on disk can differ from the one given, through an 8.3 alias or a link.
+    const windows = policy.platform === "win32" ? windowsNameProblem(real) : undefined;
+    if (windows !== undefined) return { problem: windows };
     isFile = (await stat(real)).isFile();
   } catch (error: unknown) {
-    return missingProblem(error, await realPrefixed(resolved), folders, realFolders);
+    const wouldBe = await realPrefixed(resolved, policy.flavour);
+    return { problem: missingProblem(error, wouldBe, policy) };
   }
-  return placeProblem(real, folders, realFolders) ?? (isFile ? undefined : NOT_FILE);
+  const problem = placeProblem(real, policy) ?? (isFile ? undefined : NOT_FILE);
+  return problem === undefined ? { real } : { problem };
 }
 
 /**
  * `resolved` with its longest leading part that exists replaced by that part's real path, so a
  * link inside a folder to a folder outside it does not make a missing path look inside.
  */
-async function realPrefixed(resolved: string): Promise<string> {
+async function realPrefixed(resolved: string, flavour: PathFlavour): Promise<string> {
   const rest: string[] = [];
-  for (let head = resolved; head !== "/"; head = path.dirname(head)) {
+  // Up to the root, which is its own parent: `/`, `C:\` or `\\host\share\`.
+  for (let head = resolved; flavour.dirname(head) !== head; head = flavour.dirname(head)) {
     const real = await realpath(head).catch(ignore);
-    if (real !== undefined) return path.join(real, ...rest);
-    rest.unshift(path.basename(head));
+    if (real !== undefined) return flavour.join(real, ...rest);
+    rest.unshift(flavour.basename(head));
   }
-  return path.join("/", ...rest);
+  return flavour.join(flavour.parse(resolved).root, ...rest);
 }
 
-/** A path that cannot be resolved says "outside" unless `wouldBe` lies in a folder. */
-function missingProblem(
-  error: unknown,
-  wouldBe: string,
-  folders: readonly string[],
-  realFolders: readonly string[],
-): string {
-  const inside = [...folders, ...realFolders]
-    .map((folder) => path.relative(folder, wouldBe))
-    .filter((relative) => relative !== "" && isInside(relative));
-  if (inside.length === 0) return outside(folders);
-  if (inside.every(hasDotPart)) return DOT_NAME;
-  return fileSystemProblem(error);
+/**
+ * A path that cannot be resolved says "outside" unless `wouldBe` lies in a folder, and is refused
+ * by its place when every folder it lies in refuses it there.
+ */
+function missingProblem(error: unknown, wouldBe: string, policy: Policy): string {
+  const { flavour } = policy;
+  const refusals = [...policy.folders, ...policy.realFolders].flatMap((folder) => {
+    const relative = flavour.relative(folder, wouldBe);
+    if (relative === "" || !isInside(relative, flavour)) return [];
+    return [placeRefusal(folder, relative, wouldBe, policy)];
+  });
+  if (refusals.length === 0) return outside(policy.folders);
+  if (refusals.includes(undefined)) return fileSystemProblem(error);
+  return refusals.includes(DOT_NAME) ? DOT_NAME : APP_DATA;
+}
+
+/** Why `folder` does not hold the path at `relative` below it, or undefined when it does. */
+function placeRefusal(
+  folder: string,
+  relative: string,
+  file: string,
+  policy: Policy,
+): string | undefined {
+  const { appData, flavour } = policy;
+  if (hasDotPart(relative, flavour)) return DOT_NAME;
+  // A folder inside the app-data folder serves its own files, as a dot folder does.
+  const refused =
+    appData !== undefined &&
+    inFolder(file, appData, flavour) &&
+    !inFolder(folder, appData, flavour);
+  return refused ? APP_DATA : undefined;
 }
 
 /**
  * Why a file at real path `real` is not one uploads may read, or undefined: some folder must
- * hold it with no name below the folder starting with a dot, and its real name is not key-shaped.
+ * hold it with no name below the folder starting with a dot, not in the app-data folder unless
+ * the folder is, and its real name is not key-shaped.
  */
-function placeProblem(
-  real: string,
-  folders: readonly string[],
-  realFolders: readonly string[],
-): string | undefined {
-  let contained = false;
-  for (const folder of realFolders) {
-    const relative = path.relative(folder, real);
-    if (relative === "" || !isInside(relative)) continue;
-    if (!hasDotPart(relative)) return keyShaped(path.basename(real)) ? KEY_NAME : undefined;
-    contained = true;
+function placeProblem(real: string, policy: Policy): string | undefined {
+  const { flavour } = policy;
+  const refusals: string[] = [];
+  for (const folder of policy.realFolders) {
+    const relative = flavour.relative(folder, real);
+    if (relative === "" || !isInside(relative, flavour)) continue;
+    const refusal = placeRefusal(folder, relative, real, policy);
+    if (refusal === undefined) {
+      return keyNamed(flavour.basename(real), policy.platform) ? KEY_NAME : undefined;
+    }
+    refusals.push(refusal);
   }
-  return contained ? DOT_NAME : outside(folders);
+  if (refusals.length === 0) return outside(policy.folders);
+  return refusals.includes(DOT_NAME) ? DOT_NAME : APP_DATA;
 }
 
 async function readOpened(
   handle: ReadHandle,
-  folders: readonly string[],
-  realFolders: readonly string[],
+  checked: string | undefined,
+  policy: Policy,
   remaining: number,
   now: () => number,
 ): Promise<{ path: string; bytes: Buffer } | { reason: string }> {
-  // The descriptor's own path, so a symlink swapped after the pre-check cannot change what is read.
-  const real = await readlink(`/proc/self/fd/${handle.fd}`);
-  const problem = placeProblem(real, folders, realFolders);
+  // The descriptor's own path, so a symlink swapped after the pre-check cannot change what is
+  // read; it also holds against a folder swapped at that moment. Only Linux has /proc: macOS and
+  // Windows instead tie the descriptor to the checked path.
+  const real =
+    checked === undefined
+      ? await readlink(`/proc/self/fd/${handle.fd}`)
+      : await stillAt(handle.fd, checked);
+  if (real === undefined) return { reason: CHANGED };
+  const problem = placeProblem(real, policy);
   if (problem !== undefined) return { reason: problem };
   // Also refuses a descriptor whose link is no path, such as a pipe's "pipe:[...]".
   const info = await handle.stat();
@@ -433,6 +652,17 @@ async function readOpened(
   if (beyond > 0) return { reason: CHANGED };
   if (holdsPrivateKey(bytes)) return { reason: PRIVATE_KEY };
   return { path: real, bytes };
+}
+
+/**
+ * The checked real path when the descriptor is the file there, found again without following a
+ * link at its end, and the path still leads there; else undefined.
+ */
+async function stillAt(fd: number, real: string): Promise<string | undefined> {
+  const opened = fstatSync(fd, { bigint: true });
+  const there = await lstat(real, { bigint: true }).catch(ignore);
+  if (there === undefined || opened.dev !== there.dev || opened.ino !== there.ino) return undefined;
+  return (await realpath(real).catch(ignore)) === real ? real : undefined;
 }
 
 function holdsPrivateKey(bytes: Buffer): boolean {

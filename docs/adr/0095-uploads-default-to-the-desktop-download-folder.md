@@ -3,6 +3,8 @@
 **Status:** Accepted, 2026-11-19. Supersedes the default folder `~/Downloads` of
 [0012](0012-upload-path-policy.md) and [0002](0002-safeguards-live-in-foxleash-not-the-mcp-client.md).
 
+Amended 2026-11-30: the download folder on macOS and Windows.
+
 ## Context
 
 The default upload folders were the folder `foxleash mcp` was started in and `~/Downloads`. On an
@@ -42,6 +44,20 @@ The second default upload folder is the desktop's download folder, which replace
   folder or holds it, or lies in a folder whose name starts with a dot, is left out with a note,
   and is not replaced by `~/Downloads`.
 
+That is the lookup on Linux. On macOS the download folder is `~/Downloads`, and `user-dirs.dirs`
+is not read. On Windows it is the Downloads known folder: the `User Shell Folders` value
+`{374DE290-123F-4565-9164-39C4925E467B}` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`,
+read once at start by running `reg.exe query` from `%SystemRoot%\System32` by its absolute path
+(`SystemRoot` must be a plain drive path, else nothing runs). The value line is found by its type
+token, `REG_SZ` or `REG_EXPAND_SZ`, not by its name label, which Windows translates (`(Standard)` in
+Swedish). Explorer shows the folder under a translated name; the registry holds its path. Each
+`%NAME%` of a `REG_EXPAND_SZ` value is replaced from the environment, ignoring case. The fallback
+`<home>\Downloads` applies when the query fails or times out (5 s), finds not exactly one string
+value, the value holds a character outside printable ASCII or one a path cannot hold (such as
+`?`, which `reg.exe` may write for a character its code page lacks), a `%NAME%` stays unexpanded,
+or it is neither a drive path nor a network path. A network path is left out with a note, not
+replaced: only `FOXLEASH_UPLOAD_DIRS` adds one.
+
 A download folder chosen in Firefox's own settings is not read; the user adds it with
 `FOXLEASH_UPLOAD_DIRS`.
 
@@ -56,6 +72,8 @@ A download folder chosen in Firefox's own settings is not read; the user adds it
 - Reading Firefox's `browser.download.dir`: needs profile discovery, and the server cannot tell
   which profile is in use.
 - GLib's reading of the file: Firefox does not use it, so it could name another folder.
+- On Windows, `SHGetKnownFolderPath`: Node cannot call it without native code or a PowerShell
+  process.
 
 ## Consequences
 
@@ -84,3 +102,7 @@ A download folder chosen in Firefox's own settings is not read; the user adds it
   working folder stays. If Firefox saves into `~/Downloads` there, uploads of its downloads are
   refused, which fails closed.
 - The file is read once: a change takes effect when the MCP client restarts `foxleash mcp`.
+- On Windows a Downloads folder whose path holds a character outside printable ASCII falls back
+  to `<home>\Downloads`, since `reg.exe` writes its output in the console's code page (not
+  measured whether it arrives intact). Not measured either: whether `reg.exe` shows a console
+  window when the MCP client starts `foxleash mcp` without one.

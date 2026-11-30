@@ -68,16 +68,11 @@ export async function runMcp(options: McpOptions): Promise<number> {
     session: randomUUID(),
     log,
   });
-  const { folders, notes } = uploadFolders({ env, cwd, home });
-  for (const note of notes) log("upload folder skipped", note);
-  const server = createMcpServer({
-    bridge,
-    version: SERVER_VERSION,
-    upload: { folders, cwd, home, log },
-  });
   const { promise: done, resolve } = Promise.withResolvers<number>();
   let closing = false;
+  let server: McpServer | undefined;
 
+  // Before the upload folders are read, which can wait for the registry on Windows.
   stdin.on("end", onEnd);
   stdin.on("close", onEnd);
   stdin.on("error", (error: NodeJS.ErrnoException) => {
@@ -88,6 +83,14 @@ export async function runMcp(options: McpOptions): Promise<number> {
   stdout.on("error", (error: NodeJS.ErrnoException) => {
     log("cannot write to the MCP client", error.code);
     void shutdown();
+  });
+  const { folders, notes } = await uploadFolders({ env, cwd, home });
+  for (const note of notes) log("upload folder skipped", note);
+  if (closing) return done;
+  server = createMcpServer({
+    bridge,
+    version: SERVER_VERSION,
+    upload: { folders, cwd, home, log },
   });
   // Also fires when the transport closes itself, e.g. on a line over its 10 MiB buffer.
   server.server.onclose = onEnd;
@@ -106,7 +109,7 @@ export async function runMcp(options: McpOptions): Promise<number> {
     }
     closing = true;
     try {
-      await server.close();
+      await server?.close();
     } finally {
       bridge.close();
       resolve(0);

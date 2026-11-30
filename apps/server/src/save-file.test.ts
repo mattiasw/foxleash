@@ -247,6 +247,50 @@ describe("savePathProblem", () => {
       "..shot.png has a folder or file name starting with a dot; choose a path without one.",
     );
   });
+
+  it("refuses Windows device names and streams on Windows, and only there", () => {
+    const work = "C:\\work";
+    const outcomes = [
+      "C:\\work\\NUL.png",
+      "C:\\work\\con .png",
+      "C:\\work\\sub\\LPT1\\x.png",
+      "C:\\work\\a.exe:x.png",
+      "C:\\work\\sub\\x.txt:s.png",
+      "C:\\work\\sub:s\\x.png",
+      "C:\\work\\sub\\x.png:s",
+      "C:\\work\\shot.png",
+      "shot.png",
+      "sub\\shot.png",
+      "sub/.git/x.png",
+      "D:\\x.png",
+      "\\\\host\\share\\x.png",
+    ].map(
+      (requested) => `${requested}: ${savePathProblem(work, requested, "win32") ?? "accepted"}`,
+    );
+    const device = "names a Windows device such as CON or NUL; choose another name.";
+    const stream = "names an alternate data stream; choose another name.";
+    const outside =
+      "is outside the folder Foxleash was started in, C:\\work; give a path inside it.";
+    assert.deepEqual(outcomes, [
+      `C:\\work\\NUL.png: C:\\work\\NUL.png ${device}`,
+      `C:\\work\\con .png: C:\\work\\con .png ${device}`,
+      `C:\\work\\sub\\LPT1\\x.png: C:\\work\\sub\\LPT1\\x.png ${device}`,
+      `C:\\work\\a.exe:x.png: C:\\work\\a.exe:x.png ${stream}`,
+      `C:\\work\\sub\\x.txt:s.png: C:\\work\\sub\\x.txt:s.png ${stream}`,
+      `C:\\work\\sub:s\\x.png: C:\\work\\sub:s\\x.png ${stream}`,
+      "C:\\work\\sub\\x.png:s: C:\\work\\sub\\x.png:s does not end in .png; give a path ending in .png.",
+      "C:\\work\\shot.png: accepted",
+      "shot.png: accepted",
+      "sub\\shot.png: accepted",
+      "sub/.git/x.png: sub/.git/x.png has a folder or file name starting with a dot; choose a path without one.",
+      `D:\\x.png: D:\\x.png ${outside}`,
+      `\\\\host\\share\\x.png: \\\\host\\share\\x.png ${outside}`,
+    ]);
+    for (const requested of ["NUL.png", "a.exe:x.png", "sub\\x.png"]) {
+      assert.equal(savePathProblem("/nonexistent/work", requested, "linux"), undefined, requested);
+      assert.equal(savePathProblem("/nonexistent/work", requested, "darwin"), undefined, requested);
+    }
+  });
 });
 
 /** Every entry below `folder`, as sorted relative paths. */

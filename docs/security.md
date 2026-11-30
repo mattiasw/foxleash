@@ -216,23 +216,34 @@ an agent can find out which sites are on your list.
 File uploads only read from allowed folders: the agent's working folder and your desktop's
 download folder by default.
 
-- The download folder is the one `XDG_DOWNLOAD_DIR` names in `~/.config/user-dirs.dirs`, or in
-  `$XDG_CONFIG_HOME/user-dirs.dirs` when `XDG_CONFIG_HOME` is set to an absolute folder in the
-  environment your MCP client starts `foxleash mcp` with, read when `foxleash mcp` starts. When
-  that file names none, it is `~/Downloads`.
+- On Linux, the download folder is the one `XDG_DOWNLOAD_DIR` names in
+  `~/.config/user-dirs.dirs`, or in `$XDG_CONFIG_HOME/user-dirs.dirs` when `XDG_CONFIG_HOME` is
+  set to an absolute folder in the environment your MCP client starts `foxleash mcp` with, read
+  when `foxleash mcp` starts. When that file names none, it is `~/Downloads`.
+- On macOS, the download folder is `~/Downloads`.
+- On Windows, the download folder is the Downloads folder as Windows keeps it for you, read when
+  `foxleash mcp` starts, or `Downloads` in your home folder when it cannot be read or is not a
+  plain folder path. A network path (`\\server\share`) is an upload folder only when you add it
+  with `FOXLEASH_UPLOAD_DIRS`.
 - The working folder or the download folder is not an upload folder when it is your home folder
-  or contains it, or lies in a folder whose name starts with a dot. A download folder left out
-  this way is not replaced by `~/Downloads`.
+  or contains it, lies in a folder whose name starts with a dot, or lies in the folder where your
+  apps keep their data (`~/Library` on macOS, `AppData` in your home folder on Windows). A download
+  folder left out this way is not replaced by `~/Downloads`. On macOS that folder also holds iCloud
+  Drive and cloud folders such as Dropbox (`~/Library/Mobile Documents`, `~/Library/CloudStorage`):
+  to upload from one, add it with `FOXLEASH_UPLOAD_DIRS`.
 - A download folder you chose in Firefox's settings is not an upload folder unless you add it
   with `FOXLEASH_UPLOAD_DIRS`.
 - To choose the folders yourself, set `FOXLEASH_UPLOAD_DIRS` to absolute folders separated by
-  `:` (a leading `~` stands for your home folder) in the environment your MCP client starts
-  `foxleash mcp` with: for Claude Code, `claude mcp add -e FOXLEASH_UPLOAD_DIRS=~/uploads ...`
-  or the `env` of the server's entry. It replaces the defaults.
+  `:`, or by `;` on Windows (a leading `~/`, or `~\` on Windows, stands for your home folder),
+  in the environment your MCP client starts `foxleash mcp` with: for Claude Code,
+  `claude mcp add -e FOXLEASH_UPLOAD_DIRS=~/uploads ...` or the `env` of the server's entry. It
+  replaces the defaults.
 
 These are refused in any folder:
 
 - files and folders whose names start with a dot below an upload folder,
+- on macOS and Windows, files in the folder where your apps keep their data below an upload
+  folder, unless the upload folder lies in it,
 - files named like keys (`id_*`, `*.pem`, `*.key`, `*.kdbx`, `secring.gpg` and similar),
 - files that hold a PEM, OpenSSH, PuTTY, PGP or age private key, such as an SSH key named
   `deploy`, a service account key `.json` or a PGP key that `gpg --export-secret-keys` wrote
@@ -241,6 +252,22 @@ These are refused in any folder:
 Keys in other forms, such as a WireGuard configuration, a binary DER key, a binary PGP key that
 is cut short, sits inside an archive or follows other data, or a binary PGP key in base64, are not
 recognised.
+
+On Windows, these paths are refused before Foxleash looks at the disk, and the last three rules
+also apply to the name the file has on disk:
+
+- network paths (`\\server\share\...`) outside a network folder you added with
+  `FOXLEASH_UPLOAD_DIRS`,
+- paths starting with `\\?\`, `\\.\` or `\??\`,
+- a `:` after the drive, which names an alternate data stream of a file,
+- a folder or file name ending in a dot or a space,
+- device names such as `CON`, `NUL`, `COM1` or `LPT1`, also with an extension (`NUL.txt`).
+
+On Linux, Foxleash checks the path of the file it opened, as the system reports it. On macOS and
+Windows it opens the real path it checked (on macOS without following a link at its end) and
+refuses the file unless it is the file at that path (the same device and file number) and the
+path still leads there. A program of your own that swaps files at that moment can still get past
+this.
 
 An upload takes at most 100 files and 10 MB.
 
@@ -705,8 +732,9 @@ Exceptions and limits:
 ## Saved screenshots
 
 Saved screenshots go only into the agent's working folder, as new files, and never over an
-existing file. An agent that can run programs on your computer can get a screenshot without this
-rule (see [The risk](#the-risk)).
+existing file. On Windows, a name that is a device such as `NUL` or `CON`, or a path with an
+alternate data stream (a `:` after the drive), is refused. An agent that can run programs on
+your computer can get a screenshot without this rule (see [The risk](#the-risk)).
 
 ## Downloads
 

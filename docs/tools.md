@@ -270,7 +270,9 @@ started in, normally the agent's working folder:
 - the path must be inside that folder, end in `.png` and be in a folder that exists,
 - no folder or file name in it may start with a dot,
 - an existing file is never replaced,
-- saved files are readable only by you (mode 0600).
+- saved files are readable only by you (mode 0600; on Windows they take the folder's permissions),
+- on Windows, a device name such as `NUL` or a `:` after the drive is refused (see
+  [Saved screenshots](security.md#saved-screenshots)).
 
 Screenshots hide the text of password fields, of one-time code and card number fields that the
 page marks as such for autofill, and of text fields that Firefox filled in from your saved
@@ -734,7 +736,9 @@ cancel there is not flagged.
 Foxleash reads files only from the upload folders, never files or folders whose names start with
 a dot, files named like keys or files that hold a PEM, OpenSSH, PuTTY, PGP or age private key,
 and at most 100 files and 10 MB per upload. [Uploads](security.md#uploads) names the folders and
-how to change them.
+how to change them. On macOS and Windows it also refuses files in the folder where apps keep their
+data, and on Windows network paths outside a network folder you added, device names, alternate
+data streams and names ending in a dot or a space (see [Uploads](security.md#uploads)).
 
 A file saved or changed in the last 5 seconds is refused, with a reason that says to try again in
 a few seconds. So the agent cannot upload a file that it, the `download` tool or you saved a
