@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   ADDON_PAGE_URL,
+  compareVersions,
   type PartInfo,
   protocolMismatch,
   UPDATE_COMMAND,
@@ -275,5 +276,105 @@ describe("versionDifference", () => {
       "The Foxleash native host (version 1.3.0) is older than the Foxleash extension " +
         `(version 1.4.0): ${HOST_FIX}.`,
     );
+  });
+});
+
+describe("compareVersions", () => {
+  it("orders dot-separated digits part by part", () => {
+    assert.equal(compareVersions("1.2.3", "1.10.0"), -1);
+    assert.equal(compareVersions("1.10.0", "1.2.3"), 1);
+    assert.equal(compareVersions("1.2.3", "1.2.3"), 0);
+  });
+
+  it("counts a missing part as 0", () => {
+    assert.equal(compareVersions("1.2", "1.2.0"), 0);
+    assert.equal(compareVersions("1.2", "1.2.1"), -1);
+  });
+
+  it("gives undefined for a part that is not all digits", () => {
+    assert.equal(compareVersions("1.2.3-beta", "1.2.3"), undefined);
+    assert.equal(compareVersions("1.2.3", "1..3"), undefined);
+  });
+});
+
+describe("a given update", () => {
+  const GIVEN = "`npx foxleash@1.5.0 setup` (or this)";
+  const given = (rest: string): string =>
+    `update Foxleash with ${GIVEN} if you have not yet ${rest}`;
+  const newer: PartInfo = { part: "extension", protocol: 12, version: "1.5.0" };
+
+  it("goes into the stale host's and the stale MCP server's fix in either order", () => {
+    const host: PartInfo = { part: "host", protocol: 3, version: "0.9.1" };
+    const mcp: PartInfo = { part: "mcp", protocol: 3, version: "0.9.1" };
+    const other: PartInfo = { part: "host", protocol: 12, version: "1.5.0" };
+    const hostSentence =
+      "The Foxleash native host (version 0.9.1, protocol 3) is older than the Foxleash extension " +
+      "(version 1.5.0, protocol 12): Firefox is still running the old native host, so " +
+      `${given("and then restart Firefox")}.`;
+    const mcpSentence =
+      "The Foxleash MCP server (version 0.9.1, protocol 3) is older than the Foxleash native host " +
+      "(version 1.5.0, protocol 12): your MCP client is still running the old MCP server, so " +
+      `${given("and then restart your MCP client")}.`;
+    assert.equal(protocolMismatch(host, newer, GIVEN), hostSentence);
+    assert.equal(protocolMismatch(newer, host, GIVEN), hostSentence);
+    assert.equal(protocolMismatch(mcp, other, GIVEN), mcpSentence);
+    assert.equal(protocolMismatch(other, mcp, GIVEN), mcpSentence);
+  });
+
+  it("never goes into the extension's fix", () => {
+    const extension: PartInfo = { part: "extension", protocol: 3, version: "0.9.1" };
+    const host: PartInfo = { part: "host", protocol: 12, version: "1.5.0" };
+    assert.equal(
+      protocolMismatch(extension, host, GIVEN),
+      "The Foxleash extension (version 0.9.1, protocol 3) is older than the Foxleash native host " +
+        `(version 1.5.0, protocol 12): ${ADDON_FIX}.`,
+    );
+    assert.equal(
+      versionDifference(
+        { part: "extension", protocol: 7, version: "1.4.0" },
+        { part: "host", protocol: 7, version: "1.5.0" },
+        GIVEN,
+      ),
+      "The Foxleash extension (version 1.4.0) is older than the Foxleash native host " +
+        `(version 1.5.0): ${ADDON_FIX}.`,
+    );
+  });
+
+  it("goes into an older host's and an older MCP server's version difference", () => {
+    const host: PartInfo = { part: "host", protocol: 7, version: "1.4.0" };
+    const extension: PartInfo = { part: "extension", protocol: 7, version: "1.5.0" };
+    const sentence =
+      "The Foxleash native host (version 1.4.0) is older than the Foxleash extension " +
+      `(version 1.5.0): Firefox is still running the old native host, so ${given("and then restart Firefox")}.`;
+    assert.equal(versionDifference(host, extension, GIVEN), sentence);
+    assert.equal(versionDifference(extension, host, GIVEN), sentence);
+    assert.equal(
+      versionDifference(
+        { part: "mcp", protocol: 7, version: "1.4.0" },
+        { part: "host", protocol: 7, version: "1.5.0" },
+        GIVEN,
+      ),
+      "The Foxleash MCP server (version 1.4.0) is older than the Foxleash native host " +
+        "(version 1.5.0): your MCP client is still running the old MCP server, so " +
+        `${given("and then restart your MCP client")}.`,
+    );
+  });
+
+  it("goes into both fixes when the versions do not compare", () => {
+    const host: PartInfo = { part: "host", protocol: 7, version: "1.5.0-beta" };
+    const mcp: PartInfo = { part: "mcp", protocol: 7, version: "1.5.0" };
+    assert.equal(
+      versionDifference(host, mcp, GIVEN),
+      "The Foxleash native host (version 1.5.0-beta) and the Foxleash MCP server " +
+        "(version 1.5.0) differ in version: if the Foxleash native host is older, " +
+        `Firefox is still running the old native host, so ${given("and then restart Firefox")}; ` +
+        "if the Foxleash MCP server is older, your MCP client is still running the old MCP " +
+        `server, so ${given("and then restart your MCP client")}.`,
+    );
+  });
+
+  it("is still null when the parts on another protocol work together", () => {
+    const host: PartInfo = { part: "host", protocol: 3, version: "0.9.1" };
+    assert.equal(versionDifference(host, newer, GIVEN), null);
   });
 });

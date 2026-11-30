@@ -29,6 +29,7 @@ import {
 import { type DoctorOptions, doctor, type Spawn } from "./doctor.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT } from "./framing.ts";
 import { type ExtensionSource, install, installPaths } from "./install.ts";
+import { type NewestRelease, withOverride } from "./newest-release.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
 import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
 import { SERVER_VERSION } from "./version.ts";
@@ -1183,6 +1184,241 @@ describe("doctor, output", () => {
   });
 });
 
+describe("doctor, the newest release", () => {
+  it("warns first when it is older than the newest release, and still passes", LIMIT, async () => {
+    const f = await fixture();
+    const host = await fakeHost(f.socketDir, process.pid);
+    const result = await runDoctor(f, latest("1.3.0"));
+    assert.deepEqual(result.lines, [
+      "warn release: Foxleash 1.2.3 is older than the newest release, 1.3.0. npx runs an older release when your npm configuration has a release-age limit (min-release-age or before) and the newest release is younger than it. To get 1.3.0 now, which skips your limit for Foxleash, run:",
+      "  npx --min-release-age=0 foxleash@1.3.0 setup",
+      "  npx --min-release-age=0 foxleash@1.3.0 doctor",
+      "  With before in your npm configuration, use --before=2099-01-01 in place of --min-release-age=0. With a limit of 14 days or less you can also wait: the release npx gives you works with the current add-on.",
+      ...allOk(f, host),
+      "8 checks, 0 failed",
+    ]);
+    assert.equal(result.code, 0);
+  });
+
+  const okLines: [string, string, string, string][] = [
+    ["the newest", VERSION, VERSION, `ok release: version ${VERSION} is the newest release`],
+    [
+      "newer",
+      VERSION,
+      "1.2.0",
+      `ok release: version ${VERSION}; the newest release on npm is 1.2.0`,
+    ],
+    [
+      "not comparable",
+      "1.3.0-beta",
+      "1.2.0",
+      "ok release: version 1.3.0-beta; the newest release on npm is 1.2.0",
+    ],
+  ];
+  for (const [name, own, version, line] of okLines) {
+    it(`says first when it is ${name}`, LIMIT, async () => {
+      const f = await fixture();
+      const host = await fakeHost(f.socketDir, process.pid);
+      const result = await runDoctor(f, { ...latest(version), version: own });
+      assert.deepEqual(result.lines, [line, ...allOk(f, host), "8 checks, 0 failed"]);
+      assert.equal(result.code, 0);
+    });
+  }
+
+  it("carries on when it cannot ask npm, with the same failures", LIMIT, async () => {
+    const f = await fixture();
+    const without = await runDoctor(f);
+    const result = await runDoctor(f, {
+      newestRelease: async () => ({ ok: false, reason: "npm view failed" }),
+    });
+    assert.deepEqual(result.lines, [
+      "warn release: could not ask npm for the newest release: npm view failed",
+      ...without.lines.slice(0, -1),
+      "6 checks, 1 failed",
+    ]);
+    assert.equal(without.lines.at(-1), "5 checks, 1 failed");
+    assert.equal(result.code, without.code);
+  });
+
+  const extensionNewest: [string, Partial<DoctorOptions>, string][] = [
+    [
+      "the extension's version when npm does not answer",
+      { newestRelease: async () => ({ ok: false, reason: "npm view failed" }) },
+      "2.1.0",
+    ],
+    ["the host's version, not an extension's above npm's latest", latest("1.3.0"), HOST_VERSION],
+  ];
+  for (const [name, lookup, newest] of extensionNewest) {
+    it(`names ${name} when the host is older than the extension`, LIMIT, async () => {
+      const f = await fixture();
+      await fakeHost(
+        f.socketDir,
+        process.pid,
+        hostWelcome({
+          connected: true,
+          protocol: PROTOCOL_VERSION,
+          version: "2.1.0",
+          allUrls: true,
+        }),
+      );
+      const result = await runDoctor(f, lookup);
+      assert.deepEqual(section(result, ["extension"]), [
+        `ok extension: version 2.1.0, protocol ${PROTOCOL_VERSION}`,
+        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup")} if you have not yet and then restart Firefox.`,
+        PERMISSION_OK,
+      ]);
+    });
+  }
+
+  it("names npm's latest when that is higher than every part", LIMIT, async () => {
+    const f = await fixture();
+    await fakeHost(
+      f.socketDir,
+      process.pid,
+      hostWelcome({ connected: true, protocol: PROTOCOL_VERSION, version: "2.1.0", allUrls: true }),
+    );
+    const result = await runDoctor(f, latest("3.0.0"));
+    assert.ok(
+      result.lines.includes(
+        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("3.0.0", "setup")} if you have not yet and then restart Firefox.`,
+      ),
+      result.lines.join("\n"),
+    );
+  });
+
+  it("names the newest version in a protocol mismatch", LIMIT, async () => {
+    const f = await fixture();
+    const newer = PROTOCOL_VERSION + 2;
+    const oldest = PROTOCOL_VERSION + 1;
+    await fakeHost(
+      f.socketDir,
+      process.pid,
+      hostWelcome({
+        connected: true,
+        protocol: newer,
+        version: EXTENSION_VERSION,
+        allUrls: true,
+        oldestProtocol: oldest,
+      }),
+    );
+    const result = await runDoctor(f, latest("2.5.0"));
+    const window = `version ${EXTENSION_VERSION}, protocol ${newer}, which works with protocol ${oldest} and later`;
+    assert.deepEqual(section(result, ["extension"]), [
+      `ok extension: ${window}`,
+      `FAIL extension: The Foxleash native host (version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}) is older than the Foxleash extension (${window}): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup")} if you have not yet and then restart Firefox.`,
+      PERMISSION_OK,
+    ]);
+  });
+
+  const staleLaunchers: [string, Partial<DoctorOptions>, string][] = [
+    ["npm's latest", latest("1.2.5"), "1.2.5"],
+    ["its own version", { newestRelease: async () => ({ ok: false, reason: "x" }) }, VERSION],
+  ];
+  for (const [name, lookup, newest] of staleLaunchers) {
+    it(`names ${name} for a stale launcher host`, LIMIT, async () => {
+      const older = PROTOCOL_VERSION - 1;
+      const f = await fixture(answering({ type: "welcome", protocol: older, version: "1.0.0" }));
+      const result = await runDoctor(f, lookup);
+      assert.deepEqual(section(result, ["launcher"]), [
+        `ok launcher: ${f.launcher} runs host version 1.0.0, protocol ${older}`,
+        `FAIL launcher: The Foxleash native host (version 1.0.0, protocol ${older}) is older than the Foxleash MCP server (version ${VERSION}, protocol ${PROTOCOL_VERSION}): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup")} if you have not yet and then restart Firefox.`,
+      ]);
+    });
+  }
+
+  const newestSeen: [string, string][] = [
+    ["the host's version above npm's latest", "1.3.0"],
+    ["npm's latest above the host's version", "2.4.0"],
+  ];
+  for (const [name, version] of newestSeen) {
+    const newest = version === "1.3.0" ? HOST_VERSION : version;
+
+    it(`says it is older than a newer launcher host, naming ${name}`, LIMIT, async () => {
+      const other = PROTOCOL_VERSION + 1;
+      const f = await fixture(answering(launcherWelcome(other)));
+      const result = await runDoctor(f, latest(version));
+      const line = `FAIL launcher: this doctor (version ${VERSION}) is older than the installed program (version ${HOST_VERSION}); run ${withOverride(newest, "doctor")} instead`;
+      assert.deepEqual(section(result, ["launcher"]), [
+        `ok launcher: ${f.launcher} runs host version ${HOST_VERSION}, protocol ${other}`,
+        line,
+      ]);
+      assert.ok(!line.includes("setup"), line);
+    });
+
+    it(`says it is older than a newer running host, naming ${name}`, LIMIT, async () => {
+      const f = await fixture();
+      const other = PROTOCOL_VERSION + 1;
+      const host = await fakeHost(f.socketDir, process.pid, hostWelcome(connected(), other));
+      const result = await runDoctor(f, latest(version));
+      const line = `FAIL host ${host.path}: this doctor (version ${VERSION}) is older than this host (version ${HOST_VERSION}); run ${withOverride(newest, "doctor")} instead`;
+      assert.deepEqual(section(result, ["hosts"]), [hostOk(host, process.pid, other), line]);
+      assert.ok(!line.includes("setup"), line);
+    });
+  }
+
+  it("keeps the mismatch sentence when this doctor is not older", LIMIT, async () => {
+    const other = PROTOCOL_VERSION + 1;
+    const f = await fixture(answering({ type: "welcome", protocol: other, version: "1.0.0" }));
+    const result = await runDoctor(f, latest("1.2.3"));
+    assert.deepEqual(section(result, ["launcher"]), [
+      `ok launcher: ${f.launcher} runs host version 1.0.0, protocol ${other}`,
+      `FAIL launcher: ${protocolMismatch(
+        { part: "host", protocol: other, version: "1.0.0" },
+        { part: "mcp", protocol: PROTOCOL_VERSION, version: VERSION },
+        withOverride(VERSION, "setup"),
+      )}`,
+    ]);
+  });
+
+  it("pins a hint to its own version, never npm's latest", LIMIT, async () => {
+    const f = await fixture();
+    unlinkSync(f.manifest);
+    const result = await runDoctor(f, { ...latest("1.5.0"), setupCommand: SETUP_COMMAND });
+    assert.deepEqual(section(result, ["native manifest"]), [
+      `FAIL native manifest: ${f.manifest} does not exist; run npx foxleash@${VERSION} setup`,
+    ]);
+  });
+
+  it("pins a hint to the installed program when that is newer", LIMIT, async () => {
+    const f = await fixture();
+    const result = await runDoctor(f, {
+      ...latest("3.0.0"),
+      run: fakeRun({ status: "failed", code: 1, stdout: "", stderr: "" }).run,
+    });
+    assert.deepEqual(
+      result.lines.filter((line) => line.includes("claude code")),
+      [`FAIL claude code: not registered; run npx foxleash@${HOST_VERSION} setup`],
+    );
+  });
+
+  it("names a later-listed host's newer version in an earlier host's advice", LIMIT, async () => {
+    const f = await fixture();
+    const first = await fakeHost(
+      f.socketDir,
+      process.pid,
+      hostWelcome({ connected: true, protocol: PROTOCOL_VERSION, version: "2.1.0", allUrls: true }),
+    );
+    const later = await fakeHost(f.socketDir, process.ppid, {
+      type: "welcome",
+      protocol: PROTOCOL_VERSION,
+      version: "2.5.0",
+      extension: connected(),
+    });
+    age(later.path, 100);
+    const result = await runDoctor(f, latest("1.3.0"));
+    const hosts = section(result, ["hosts", "extension"]);
+    assert.equal(hosts[0], hostOk(first, process.pid));
+    assert.equal(
+      hosts[2],
+      `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup")} if you have not yet and then restart Firefox.`,
+    );
+    assert.equal(
+      hosts[4],
+      `ok host ${later.path} (pid ${process.ppid}): version 2.5.0, protocol ${PROTOCOL_VERSION}`,
+    );
+  });
+});
+
 async function runDoctor(f: Fixture, overrides: Partial<DoctorOptions> = {}): Promise<Result> {
   const chunks: string[] = [];
   const out = new Writable({
@@ -1215,12 +1451,16 @@ async function runDoctor(f: Fixture, overrides: Partial<DoctorOptions> = {}): Pr
   return { code, lines };
 }
 
+function latest(version: string): Partial<DoctorOptions> {
+  return { newestRelease: async (): Promise<NewestRelease> => ({ ok: true, version }) };
+}
+
 function leftovers(): string[] {
   return process.getActiveResourcesInfo().filter((name) => name === "Timeout");
 }
 
-// Every line is a status line, a continuation of the Claude Code line or of a no-host FAIL line,
-// or the summary.
+// Every line is a status line, a continuation of the Claude Code line, of a no-host FAIL line or
+// of an older-release warning, or the summary.
 function assertShape(lines: string[], code: number): void {
   const statuses = lines.slice(0, -1);
   let continues = false;
@@ -1232,6 +1472,7 @@ function assertShape(lines: string[], code: number): void {
     assert.match(line, /^(ok|warn|FAIL) [^:]+: /);
     continues =
       line === "ok claude code: foxleash is registered" ||
+      line.startsWith("warn release: Foxleash ") ||
       line.startsWith("FAIL socket directory: no host has started yet ") ||
       line.startsWith("FAIL hosts: no running host answered ");
   }
@@ -1269,6 +1510,7 @@ function quiet(): {
   launch: Launch;
   out: Writable;
   uid: number;
+  version: string;
 } {
   return {
     claude: false,
@@ -1277,6 +1519,7 @@ function quiet(): {
     launch: async () => assert.fail("launch called"),
     out: new Writable({ write: (_chunk, _encoding, callback) => callback() }),
     uid,
+    version: VERSION,
   };
 }
 

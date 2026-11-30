@@ -15,10 +15,12 @@ import {
 import { dirname, isAbsolute, join } from "node:path";
 import {
   ADDON_PAGE_URL,
+  compareVersions,
   DEV_EXTENSION_ID,
   EXTENSION_ID,
   NATIVE_HOST_NAME,
 } from "@foxleash/protocol";
+import { type NewestRelease, olderRelease, pinnedCommand } from "./newest-release.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
 
 const CLAUDE_SERVER_NAME = "foxleash";
@@ -40,6 +42,10 @@ export interface InstallOptions {
   launch: Launch;
   out: NodeJS.WritableStream;
   uid?: number;
+  /** This program's version, which the bundle route's last line names. */
+  version: string;
+  /** Asks npm for the newest release. Set on the bundle route only. */
+  newestRelease?: () => Promise<NewestRelease>;
 }
 
 export interface UninstallOptions {
@@ -107,8 +113,23 @@ export async function install(options: InstallOptions): Promise<number> {
   if (!(await installExtension(options))) {
     return 1;
   }
-  out.write(`Next: ${program.kind === "bundle" ? "npx foxleash doctor" : "npm run doctor"}\n`);
+  if (options.newestRelease !== undefined) {
+    reportRelease(options.version, await options.newestRelease(), out);
+  }
+  out.write(
+    `Next: ${program.kind === "bundle" ? pinnedCommand(options.version, "doctor") : "npm run doctor"}\n`,
+  );
   return 0;
+}
+
+function reportRelease(version: string, newest: NewestRelease, out: NodeJS.WritableStream): void {
+  if (!newest.ok) {
+    out.write(`could not ask npm for the newest release: ${newest.reason}\n`);
+  } else if (compareVersions(version, newest.version) === -1) {
+    for (const line of olderRelease(version, newest.version, ["setup"])) {
+      out.write(`${line}\n`);
+    }
+  }
 }
 
 /**

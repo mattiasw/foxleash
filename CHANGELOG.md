@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download folder while an agent's tab shows that site, as long as a tab of your own shows it too.
   Nor is a file built by a page with no origin of its own, such as a sandboxed frame or a page
   opened from a file on your computer.
+- Under an npm release-age limit, `npx foxleash setup` and `npx foxleash doctor` no longer run an
+  older release without a word: they say when a newer release exists and print the command that
+  gets it, and the commands doctor and setup print name an exact version.
 
 ## [0.7.0] - 2026-11-26
 

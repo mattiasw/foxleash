@@ -159,3 +159,32 @@ in the user config:
 The exclude list does not reach npx: in npm 11.21.2 it is read only by the install, update,
 audit, outdated, pack and query commands (`minReleaseAgeExclude` in `npm/lib/commands`), not by
 exec, pacote or npm-pick-manifest.
+
+## Asking npm for the newest release (2026-11-30)
+
+npm 11.16.0 on Node.js 24.18.1, set up as in the first section: an empty scratch directory,
+`--userconfig <scratch>/<file>` holding only the line shown, a fresh `--cache <scratch>/cache`,
+`npm notice` lines left out. 0.6.0 (2026-11-22) and 0.7.0 (2026-11-29) were listed, so
+`before=2026-11-25` makes 0.7.0 too young.
+
+| Command | User config | Result |
+|---|---|---|
+| `npm view foxleash dist-tags --json` | empty | `{"latest": "0.7.0"}`, exit 0 |
+| `npm view foxleash dist-tags --json` | `before=2026-11-25` | the same object, exit 0 |
+| `npm view foxleash dist-tags --json` | `min-release-age=7` | the same object, exit 0 |
+| `npm view foxleash dist-tags --json --fetch-retries=0` | `before=2026-11-25` | the same object, exit 0, 0.35 s |
+| `npm view foxleash time --json` | empty | `{"created": "2026-11-22T21:21:01.614Z", "modified": "2026-11-29T20:37:39.424Z", "0.0.0-stage": "2026-11-22T21:21:01.614Z", "0.6.0": "2026-11-22T21:23:09.515Z", "0.7.0": "2026-11-29T20:37:39.082Z"}`, exit 0 |
+| `npx --yes foxleash@0.7.0 --help` | `before=2026-11-25` | `npm error code ETARGET`, `npm error notarget No matching version found for foxleash@0.7.0 with a date before 11/25/2026, 1:00:00 AM.`, exit 1; the same with foxleash@0.7.0 already in the npx cache from the override run below |
+| `npx --yes foxleash@0.7.0 --help` | `min-release-age=7` | ETARGET, `No matching version found for foxleash@0.7.0 with a date before 11/23/2026, 12:18:40 AM.`, exit 1 |
+| `npx --yes --min-release-age=0 foxleash@0.7.0 --help` | `before=2026-11-25` | the help text (`Usage: foxleash <command>` ...), exit 0 |
+| `npm view foxleash dist-tags --json --registry http://foxleash-test.invalid/` | empty | `npm error code ENOTFOUND`, exit 1, after 70 s (npm retries) |
+| the same with `--fetch-retries=0` | empty | ENOTFOUND, exit 1, after 0.28 s |
+| `npm view foxleash dist-tags --json --offline` | empty, empty cache | `npm error code ENOTCACHED`, exit 1, 0.24 s; with `--json` npm also prints the error as a JSON `{"error": {...}}` object on stdout |
+
+The date in the ETARGET text is the cutoff in the local time zone of the computer running npm
+(CET in these runs).
+
+So `npm view ... dist-tags` ignores both limits, a pinned version younger than the limit fails
+with ETARGET instead of running an older release, also from a warm npx cache, the override right
+after `npx` gets it, and `--fetch-retries=0` bounds an unreachable registry to a fraction of a
+second instead of over a minute.

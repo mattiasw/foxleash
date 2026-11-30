@@ -165,7 +165,8 @@ describe("the bundled program", () => {
   it("sets up a copy of itself under HOME and removes it at uninstall", () => {
     const home = tempDir();
     const bundle = join(out, "foxleash.mjs");
-    const setup = run(["setup", "--no-claude", "--no-extension"], home);
+    // A PATH without npm: setup's release lookup must not reach the registry.
+    const setup = run(["setup", "--no-claude", "--no-extension"], home, tempDir());
     assert.equal(setup.status, 0, setup.stderr);
     const { launcher, manifest, program } = installPaths(home);
     assert.deepEqual(readFileSync(program), readFileSync(bundle));
@@ -181,7 +182,12 @@ describe("the bundled program", () => {
       ),
       setup.stdout,
     );
-    assert.ok(setup.stdout.endsWith("Next: npx foxleash doctor\n"), setup.stdout);
+    assert.ok(
+      setup.stdout.endsWith(
+        `could not ask npm for the newest release: npm is not on PATH\nNext: npx foxleash@${SERVER_VERSION} doctor\n`,
+      ),
+      setup.stdout,
+    );
 
     const uninstall = run(["uninstall", "--no-claude"], home);
     assert.equal(uninstall.status, 0, uninstall.stderr);
@@ -190,14 +196,21 @@ describe("the bundled program", () => {
     }
   });
 
-  const routes: [string, () => string, string][] = [
-    ["the bundle", () => join(out, "foxleash.mjs"), "npx foxleash setup"],
-    ["the source", () => join(import.meta.dirname, "main.ts"), "npm run setup"],
+  const RELEASE = "warn release: could not ask npm for the newest release: npm is not on PATH\n";
+  const routes: [string, () => string, string, string][] = [
+    [
+      "the bundle",
+      () => join(out, "foxleash.mjs"),
+      `npx foxleash@${SERVER_VERSION} setup`,
+      RELEASE,
+    ],
+    ["the source", () => join(import.meta.dirname, "main.ts"), "npm run setup", ""],
   ];
-  for (const [route, file, command] of routes) {
+  for (const [route, file, command, release] of routes) {
     it(`makes doctor run from ${route} name ${command}`, LIMIT, () => {
       const home = tempDir();
-      // An empty PATH: doctor's claude check must not reach a real claude.
+      // An empty PATH: doctor's claude check must not reach a real claude, nor its release
+      // lookup the registry.
       const result = spawnSync(process.execPath, [file(), "doctor"], {
         env: { ...env(home), PATH: tempDir() },
         encoding: "utf8",
@@ -206,8 +219,8 @@ describe("the bundled program", () => {
       assert.equal(result.status, 1, result.stderr);
       const { manifest } = installPaths(home);
       assert.ok(
-        result.stdout.includes(
-          `FAIL native manifest: ${manifest} does not exist; run ${command}\n`,
+        result.stdout.startsWith(
+          `${release}FAIL native manifest: ${manifest} does not exist; run ${command}\n`,
         ),
         result.stdout,
       );
@@ -409,9 +422,10 @@ describe("thirdPartyNotices", () => {
 function run(
   args: string[],
   home: string,
+  path = process.env.PATH,
 ): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(process.execPath, [join(out, "foxleash.mjs"), ...args], {
-    env: env(home),
+    env: { ...env(home), PATH: path },
     encoding: "utf8",
     timeout: CHILD_MS,
   });

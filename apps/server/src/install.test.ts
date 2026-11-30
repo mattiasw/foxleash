@@ -32,6 +32,7 @@ import {
   shellQuote,
   uninstall,
 } from "./install.ts";
+import type { NewestRelease } from "./newest-release.ts";
 import { type LaunchResult, type RunResult, runCommand } from "./run-command.ts";
 
 type Call = [string, string[], { timeoutMs: number }];
@@ -40,6 +41,7 @@ const NODE = "/opt/my node/it's/node";
 const MAIN = "/src/fox 'hand'/main.ts";
 const QUOTED_NODE = "'/opt/my node/it'\\''s/node'";
 const QUOTED_MAIN = "'/src/fox '\\''hand'\\''/main.ts'";
+const VERSION = "1.2.3";
 const REMOVE: Call = ["claude", ["mcp", "remove", "-s", "user", "foxleash"], { timeoutMs: 30000 }];
 const ADD: Call = [
   "claude",
@@ -450,11 +452,67 @@ describe("the bundle route", () => {
         "registered Foxleash with Claude Code",
         MCP_HEADER,
         JSON.stringify({ mcpServers: { foxleash: { command: NODE, args: [copy, "mcp"] } } }),
-        "Next: npx foxleash doctor",
+        "Next: npx foxleash@1.2.3 doctor",
         "",
       ].join("\n"),
     );
     assert.deepEqual(readdirSync(dirname(copy)).sort(), ["foxleash-host", "foxleash.mjs"]);
+  });
+
+  const releases: [string, NewestRelease, string[]][] = [
+    [
+      "is older than the newest release",
+      { ok: true, version: "1.3.0" },
+      [
+        "Foxleash 1.2.3 is older than the newest release, 1.3.0. npx runs an older release when your npm configuration has a release-age limit (min-release-age or before) and the newest release is younger than it. To get 1.3.0 now, which skips your limit for Foxleash, run:",
+        "npx --min-release-age=0 foxleash@1.3.0 setup",
+        "With before in your npm configuration, use --before=2099-01-01 in place of --min-release-age=0. With a limit of 14 days or less you can also wait: the release npx gives you works with the current add-on.",
+      ],
+    ],
+    ["is the newest release", { ok: true, version: "1.2.3" }, []],
+    ["is newer than the newest release", { ok: true, version: "1.2.2" }, []],
+    [
+      "cannot ask npm",
+      { ok: false, reason: "npm is not on PATH" },
+      ["could not ask npm for the newest release: npm is not on PATH"],
+    ],
+  ];
+  for (const [name, newest, lines] of releases) {
+    it(`says before its last line when it ${name}`, async () => {
+      const home = tempDir();
+      const t = setup(home, []);
+      const lookups: string[] = [];
+      const newestRelease = async (): Promise<NewestRelease> => {
+        lookups.push("lookup");
+        return newest;
+      };
+      const program: Program = { kind: "bundle", file: bundleFile("x") };
+      assert.equal(
+        await install({ ...t.options, claude: false, extension: PAGE, program, newestRelease }),
+        0,
+      );
+      assert.deepEqual(lookups, ["lookup"]);
+      assert.ok(
+        t
+          .output()
+          .endsWith([PAGE_LINE, ...lines, "Next: npx foxleash@1.2.3 doctor", ""].join("\n")),
+        t.output(),
+      );
+    });
+  }
+
+  it("asks npm nothing when setup fails before its end", async () => {
+    const failed = async (): Promise<NewestRelease> => assert.fail("asked npm after a failure");
+    const program: Program = { kind: "bundle", file: bundleFile("x") };
+    const claude = setup(tempDir(), [OK, { status: "failed", code: 1, stdout: "", stderr: "x" }]);
+    assert.equal(await install({ ...claude.options, program, newestRelease: failed }), 1);
+    const xpi = setup(tempDir(), []);
+    const extension: ExtensionSource = { kind: "file", path: join(tempDir(), "missing.xpi") };
+    assert.equal(
+      await install({ ...xpi.options, claude: false, extension, program, newestRelease: failed }),
+      1,
+    );
+    assert.ok(!xpi.output().includes("Next:"), xpi.output());
   });
 
   it("admits only the release add-on id, also over a setup from a checkout", async () => {
@@ -962,6 +1020,7 @@ function setup(home: string, results: Scripted[], launchResult: LaunchResult = {
       run,
       launch,
       out: collector(chunks),
+      version: VERSION,
     },
   };
 }

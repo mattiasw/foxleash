@@ -79,8 +79,10 @@ all websites. Firefox lists that access as optional, but Foxleash needs it to op
 pages: it is the switch "Access your data for all websites" on Foxleash's Permissions tab in
 about:addons.
 
-- **Update:** `npx foxleash@latest setup`, then restart Firefox and your MCP client. With an npm
-  release-age limit, see [With an npm release-age limit](#with-an-npm-release-age-limit).
+- **Update:** `npx foxleash@latest setup`, then restart Firefox and your MCP client. Setup and
+  doctor say when npx gave them an older release than the newest and print the command that gets
+  it. With an npm release-age limit, see
+  [With an npm release-age limit](#with-an-npm-release-age-limit).
 - **Remove:** `npx foxleash uninstall`, then remove the extension in Firefox.
 
 ### With an npm release-age limit
@@ -91,6 +93,12 @@ when there is none. To take the latest release anyway, override your setting rig
 a Foxleash command: `npx --min-release-age=0 foxleash@latest setup` for `min-release-age`, or
 `npx --before=2099-01-01 foxleash@latest setup` for `before`. Use the one that matches your
 setting: an npm older than 11.15 refuses or ignores the other.
+
+Setup and doctor run from npm ask npm for the newest release and, when npx gave them an older
+one, say so and print the override command for it. The commands they print name an exact
+version, such as `npx foxleash@0.7.0 doctor`: when that version is younger than your limit, npx
+fails with `No matching version found for foxleash@0.7.0` instead of running an older release,
+and the same override right after `npx` runs it.
 
 This is safe because the foxleash package has no dependencies, so only Foxleash skips your limit.
 `min-release-age-exclude` in `.npmrc` does not help, because npx ignores it. With a

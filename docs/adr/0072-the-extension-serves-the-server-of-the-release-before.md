@@ -18,6 +18,18 @@ npm-pick-manifest does (listed versions only, `<=latest` for the tag, deprecated
 the newest release published 14 days earlier is not always what npx installs
 ([measurements](../measurements/npm-release-age-limits.md#how-npx-picks-a-release-2026-11-24)).
 
+Amended 2026-11-30: setup and doctor from the npm package ask npm for the newest release and say
+when they are older, with an exact-version command and the override, and the commands doctor
+prints name an exact version, because under a limit npx otherwise hands out the release before
+without a word ([measurements](../measurements/npm-release-age-limits.md#asking-npm-for-the-newest-release-2026-11-30)).
+The override names a release younger than the user's limit, which is what a limit exists to hold
+back, so setup and doctor show it only when the program npx served is older than npm's `latest`,
+or inside a version-drift advice; the text says that it skips the limit and names waiting as the
+alternative for a limit of up to 14 days. Every other text that names an update (the add-on's
+settings, first-run and error texts, the host's and the MCP server's mismatch errors) keeps
+`npx foxleash@latest setup`: under a limit that runs the release before, whose setup now says
+that it is older and names the command for the newest.
+
 ## Context
 
 Firefox updates the add-on by itself, at a moment it chooses. The installed program (the
@@ -93,9 +105,11 @@ The rules for later changes:
   than itself, so its program waits for its add-on (the last rule above).
 - **Showing the npm override in the add-on's "program too old" text** (settings page, first-run
   page, tool errors). It would teach every user to bypass their limit, which the 14-day rule makes
-  needless up to 14 days; the README covers longer limits.
+  needless up to 14 days; the README covers longer limits, and the setup the add-on names says
+  when a newer release exists.
 - **`doctor` detecting a release-age limit.** `npx foxleash doctor` runs under the same limit,
-  and with the 14-day rule such a limit does not cause the refusal it would explain.
+  and with the 14-day rule such a limit does not cause the refusal it would explain. It compares
+  its version with npm's `latest` instead and never reads the npm configuration.
 
 ## Consequences
 

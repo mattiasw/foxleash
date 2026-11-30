@@ -9,6 +9,7 @@ import { isAbsolute, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import {
   ALL_WEBSITES_ACCESS_STEPS,
+  compareVersions,
   EXTENSION_ID,
   NATIVE_HOST_NAME,
   type PartInfo,
@@ -22,6 +23,13 @@ import {
 import { BridgeError, connectToHost } from "./bridge.ts";
 import { createFrameReader, encodeFrame, NATIVE_MESSAGE_LIMIT } from "./framing.ts";
 import { installPaths, launcherScript } from "./install.ts";
+import {
+  type NewestRelease,
+  newestOf,
+  olderRelease,
+  pinnedCommand,
+  withOverride,
+} from "./newest-release.ts";
 import type { Run } from "./run-command.ts";
 import { checkSocketDir, isAlive, listSockets } from "./socket-dir.ts";
 
@@ -39,12 +47,32 @@ export interface DoctorOptions {
   version: string;
   node: string;
   main: string;
-  /** The setup command of the route this runs from, which the hints name. */
+  /**
+   * The setup command of the route this runs from, which the hints name when `newestRelease` is
+   * absent.
+   */
   setupCommand: string;
   run: Run;
   spawn: Spawn;
   out: NodeJS.WritableStream;
   timeouts?: { welcomeMs?: number; exitMs?: number; killMs?: number };
+  /**
+   * Asks npm for the newest release. Set on the bundle route only; with it, doctor also names
+   * exact versions in the commands it prints.
+   */
+  newestRelease?: () => Promise<NewestRelease>;
+}
+
+/**
+ * The versions doctor has read besides its own: `programs` the installed program's, which the
+ * hints read (the launcher's host; every hint comes before the running hosts), `all` also npm's
+ * latest, each running host's and, when npm did not answer, each extension's: AMO can serve an
+ * add-on version before npm has its release. Absent without a release lookup.
+ */
+interface Seen {
+  programs: string[];
+  all: string[];
+  latest: string | undefined;
 }
 
 type Status = "ok" | "warn" | "FAIL";
@@ -88,13 +116,17 @@ const OTHER_LIMIT = 200;
 
 export async function doctor(options: DoctorOptions): Promise<number> {
   const report = createReport(options.out);
-  const launcher = checkManifest(options, report);
+  const seen =
+    options.newestRelease === undefined
+      ? undefined
+      : await checkRelease(options.version, options.newestRelease, report);
+  const launcher = checkManifest(options, report, seen);
   if (launcher !== undefined) {
-    await checkLauncher(launcher, options, report);
+    await checkLauncher(launcher, options, report, seen);
   }
-  await checkClaude(options, report);
+  await checkClaude(options, report, seen);
   if (checkSocketDirectory(options, report)) {
-    await checkHosts(options, report);
+    await checkHosts(options, report, seen);
   }
   return report.summary() > 0 ? 1 : 0;
 }
@@ -132,10 +164,45 @@ function escapeControls(text: string): string {
   );
 }
 
-function checkManifest(options: DoctorOptions, report: Report): string | undefined {
+async function checkRelease(
+  own: string,
+  lookup: () => Promise<NewestRelease>,
+  report: Report,
+): Promise<Seen> {
+  const newest = await lookup();
+  if (!newest.ok) {
+    report.line("warn", "release", `could not ask npm for the newest release: ${newest.reason}`);
+    return { programs: [], all: [], latest: undefined };
+  }
+  const latest = newest.version;
+  const seen: Seen = { programs: [], all: [latest], latest };
+  const order = compareVersions(own, latest);
+  if (order === -1) {
+    const [first = "", ...rest] = olderRelease(own, latest, ["setup", "doctor"]);
+    report.line("warn", "release", first);
+    for (const line of rest) {
+      report.continuation(line);
+    }
+  } else if (order === 0) {
+    report.line("ok", "release", `version ${own} is the newest release`);
+  } else {
+    report.line("ok", "release", `version ${own}; the newest release on npm is ${latest}`);
+  }
+  return seen;
+}
+
+function checkManifest(
+  options: DoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+): string | undefined {
   const { manifest } = installPaths(options.home);
   const fail = (detail: string): void =>
-    report.line("FAIL", "native manifest", `${manifest} ${detail}; run ${options.setupCommand}`);
+    report.line(
+      "FAIL",
+      "native manifest",
+      `${manifest} ${detail}; run ${setupHint(options, seen)}`,
+    );
   const read = readRegularFile(manifest);
   if (!read.ok) {
     fail(read.reason);
@@ -171,6 +238,15 @@ function checkManifest(options: DoctorOptions, report: Report): string | undefin
   return launcher;
 }
 
+// A repair, not an update: the newest program version seen (doctor's own until the launcher has
+// answered), so it never writes a program older than one doctor has read, and never npm's latest,
+// which a release-age limit may refuse.
+function setupHint(options: DoctorOptions, seen: Seen | undefined): string {
+  return seen === undefined
+    ? options.setupCommand
+    : pinnedCommand(newestOf(options.version, seen.programs), "setup");
+}
+
 // Stat first: opening a FIFO blocks with no timer to end it, and a device can read forever.
 function readRegularFile(path: string): FileRead {
   try {
@@ -200,9 +276,10 @@ async function checkLauncher(
   launcher: string,
   options: DoctorOptions,
   report: Report,
+  seen: Seen | undefined,
 ): Promise<void> {
   const fail = (detail: string): void =>
-    report.line("FAIL", "launcher", `${detail}; run ${options.setupCommand}`);
+    report.line("FAIL", "launcher", `${detail}; run ${setupHint(options, seen)}`);
   const read = readRegularFile(launcher);
   if (!read.ok) {
     fail(`${launcher} ${read.reason}`);
@@ -243,12 +320,19 @@ async function checkLauncher(
         "launcher",
         `${launcher} runs host version ${version}, protocol ${protocol}`,
       );
+      seen?.programs.push(version);
+      seen?.all.push(version);
       const mismatch = protocolMismatch(
         { part: "host", protocol, version },
         { part: "mcp", protocol: PROTOCOL_VERSION, version: options.version },
+        updateOf(options, seen),
       );
       if (mismatch !== null) {
-        report.line("FAIL", "launcher", mismatch);
+        report.line(
+          "FAIL",
+          "launcher",
+          olderDoctor(options, seen, outcome.welcome, "the installed program") ?? mismatch,
+        );
       }
       break;
     }
@@ -260,9 +344,33 @@ async function checkLauncher(
     report.line(
       "warn",
       "launcher",
-      `the launcher runs ${launcherCommand(read.text)}; run ${options.setupCommand} to switch`,
+      `the launcher runs ${launcherCommand(read.text)}; run ${setupHint(options, seen)} to switch`,
     );
   }
+}
+
+// The update names the newest version seen, so it never installs an older program.
+function updateOf(options: DoctorOptions, seen: Seen | undefined): string | undefined {
+  return seen === undefined
+    ? undefined
+    : withOverride(newestOf(options.version, seen.all), "setup");
+}
+
+// A doctor that npx served from an older release must not advise the setup that writes it back.
+function olderDoctor(
+  options: DoctorOptions,
+  seen: Seen | undefined,
+  host: WelcomeMessage,
+  name: string,
+): string | undefined {
+  if (
+    seen === undefined ||
+    PROTOCOL_VERSION >= host.protocol ||
+    compareVersions(options.version, host.version) !== -1
+  ) {
+    return undefined;
+  }
+  return `this doctor (version ${options.version}) is older than ${name} (version ${host.version}); run ${withOverride(newestOf(options.version, seen.all), "doctor")} instead`;
 }
 
 function runLauncher(launcher: string, options: DoctorOptions): Promise<LauncherRun> {
@@ -417,7 +525,11 @@ function launcherCommand(text: string): string {
   return command.length > OTHER_LIMIT ? `${command.slice(0, OTHER_LIMIT)}...` : command;
 }
 
-async function checkClaude(options: DoctorOptions, report: Report): Promise<void> {
+async function checkClaude(
+  options: DoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+): Promise<void> {
   const result = await options.run("claude", ["mcp", "get", "foxleash"], {
     timeoutMs: CLAUDE_TIMEOUT_MS,
   });
@@ -431,7 +543,7 @@ async function checkClaude(options: DoctorOptions, report: Report): Promise<void
         report.line(
           "warn",
           "claude code",
-          `registered as ${command} ${args}, expected ${expected}; run ${options.setupCommand}`,
+          `registered as ${command} ${args}, expected ${expected}; run ${setupHint(options, seen)}`,
         );
         return;
       }
@@ -445,7 +557,7 @@ async function checkClaude(options: DoctorOptions, report: Report): Promise<void
       return;
     }
     case "failed":
-      report.line("FAIL", "claude code", `not registered; run ${options.setupCommand}`);
+      report.line("FAIL", "claude code", `not registered; run ${setupHint(options, seen)}`);
       return;
     case "missing":
       report.line("warn", "claude code", "claude is not on PATH; skipped");
@@ -497,7 +609,11 @@ function checkSocketDirectory(options: DoctorOptions, report: Report): boolean {
   return false;
 }
 
-async function checkHosts(options: DoctorOptions, report: Report): Promise<void> {
+async function checkHosts(
+  options: DoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+): Promise<void> {
   const { socketDir, uid } = options;
   let entries: ReturnType<typeof listSockets>;
   try {
@@ -506,14 +622,26 @@ async function checkHosts(options: DoctorOptions, report: Report): Promise<void>
     report.line("FAIL", "hosts", errorMessage(error));
     return;
   }
-  let answered = 0;
+  // Every host first, so that each host's advice names the newest version of them all.
+  const probes: { entry: (typeof entries)[number]; probe: Probe | undefined }[] = [];
   for (const entry of entries) {
+    const probe = isAlive(entry.pid) ? await probeHost(entry.path, options.version) : undefined;
+    if (probe?.ok === true && seen !== undefined) {
+      seen.all.push(probe.welcome.version);
+      if (probe.welcome.extension?.connected === true && seen.latest === undefined) {
+        seen.all.push(probe.welcome.extension.version);
+      }
+    }
+    probes.push({ entry, probe });
+  }
+  const update = updateOf(options, seen);
+  let answered = 0;
+  for (const { entry, probe } of probes) {
     const host = `host ${entry.path}`;
-    if (!isAlive(entry.pid)) {
+    if (probe === undefined) {
       report.line("warn", host, `stale (no process ${entry.pid})`);
       continue;
     }
-    const probe = await probeHost(entry.path, options.version);
     if (probe.ok) {
       answered += 1;
       const { protocol, version } = probe.welcome;
@@ -521,11 +649,16 @@ async function checkHosts(options: DoctorOptions, report: Report): Promise<void>
       const mismatch = protocolMismatch(
         { part: "mcp", protocol: PROTOCOL_VERSION, version: options.version },
         { part: "host", protocol, version },
+        update,
       );
       if (mismatch !== null) {
-        report.line("FAIL", host, mismatch);
+        report.line(
+          "FAIL",
+          host,
+          olderDoctor(options, seen, probe.welcome, "this host") ?? mismatch,
+        );
       }
-      checkExtension(entry.path, probe.welcome, report);
+      checkExtension(entry.path, probe.welcome, report, update);
     } else {
       reportHostFailure(host, probe.code, probe.message, report);
     }
@@ -589,7 +722,12 @@ function reportHostFailure(
   }
 }
 
-function checkExtension(path: string, welcome: WelcomeMessage, report: Report): void {
+function checkExtension(
+  path: string,
+  welcome: WelcomeMessage,
+  report: Report,
+  update: string | undefined,
+): void {
   const extension = welcome.extension;
   if (extension === undefined || !extension.connected) {
     report.line(
@@ -608,11 +746,11 @@ function checkExtension(path: string, welcome: WelcomeMessage, report: Report): 
   };
   report.line("ok", "extension", versionsOf(part));
   const host: PartInfo = { part: "host", protocol: welcome.protocol, version: welcome.version };
-  const mismatch = protocolMismatch(part, host);
+  const mismatch = protocolMismatch(part, host, update);
   if (mismatch !== null) {
     report.line("FAIL", "extension", mismatch);
   }
-  const difference = versionDifference(part, host);
+  const difference = versionDifference(part, host, update);
   if (difference !== null) {
     report.line("warn", "extension", difference);
   }

@@ -597,17 +597,26 @@ program it points the launcher and Claude Code at depends on the file the comman
 The launcher names the absolute path of the Node that ran setup, so rerun setup after
 switching Node versions. Setup then prints the stdio server for other MCP clients as one line
 of JSON, `{"mcpServers":{"foxleash":{"command":"<node>","args":["<program>","mcp"]}}}`, unless
-the Claude Code registration failed, and ends with the doctor command of its route. It never
+the Claude Code registration failed, and ends with the doctor command of its route; on the
+bundle route that command names setup's own version (`npx foxleash@<version> doctor`). It never
 runs doctor itself. `--no-claude` on setup and on uninstall (`npm run teardown -- --no-claude`
 in a checkout) leaves Claude Code's user configuration unchanged. Uninstall removes the
 manifest, the launcher and the copy, then their folder when it is empty.
 
 Setup's last step names the add-on's page on Firefox Add-ons (`ADDON_PAGE_URL` in
-`packages/protocol`); setup makes no network request. `--xpi <path>` opens a local file in
-Firefox instead, which asks you to confirm the installation; under `npm run setup` a relative
-path resolves against the directory `npm run` was started from, otherwise against the current
-directory. `--no-extension` skips the step. Firefox is started detached, so setup neither waits
-for it nor stops it.
+`packages/protocol`). `--xpi <path>` opens a local file in Firefox instead, which asks you to
+confirm the installation; under `npm run setup` a relative path resolves against the directory
+`npm run` was started from, otherwise against the current directory. `--no-extension` skips the
+step. Firefox is started detached, so setup neither waits for it nor stops it.
+
+Run from the bundle, setup then asks npm for the newest release with
+`npm view foxleash dist-tags --json --fetch-retries=0` (at most 15 s), after the extension step
+and only when every step before it succeeded; that is its only network request, and from a
+checkout it makes none. `npm view` ignores release-age limits. When setup's own version is older
+than npm's `latest`, it prints that, the likely reason (an npm release-age limit) and the
+override command for the newest release before its `Next:` line; when npm cannot answer (no
+`npm` on PATH, offline, a timeout, an answer that is not digits and dots), one line saying it
+could not check. Neither changes setup's exit status.
 
 The host listens on `<socket directory>/<pid>.sock`. The socket directory is the first of
 `$XDG_RUNTIME_DIR/foxleash` and `/run/user/<uid>/foxleash` whose base directory (that is,
@@ -653,6 +662,16 @@ together, doctor warns and names the older part and its update; the host and the
 the same sentence, and nothing is refused for it. When the socket directory does not exist or
 no host answered, and `~/.var/app/org.mozilla.firefox` is a folder, doctor prints the
 `about:config` step for Firefox from Flatpak under that FAIL line.
+
+Run from the bundle, doctor's first line is the release line: it asks npm for the newest release
+as setup does, and warns, with the override commands for `setup` and `doctor`, when it is older
+than npm's `latest`; a failed lookup is a warning, never a FAIL. Its hints then name an exact
+version, `npx foxleash@<version> setup`, the newer of its own and the installed program's. Its
+update advice names the newest version it has seen (its own, npm's `latest` and the hosts'; the
+extensions' only when npm did not answer, since Firefox can update the add-on before npm has the
+release), with both override forms. A doctor older than a host on a newer protocol says that
+the doctor is the old part and names the doctor command of that newest version instead of a
+setup.
 
 ### npm package
 

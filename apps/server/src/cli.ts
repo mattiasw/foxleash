@@ -7,6 +7,7 @@ import { doctor } from "./doctor.ts";
 import { hostCommand } from "./host.ts";
 import { type ExtensionSource, install, type Program, programPath, uninstall } from "./install.ts";
 import { mcpCommand } from "./mcp.ts";
+import { newestRelease } from "./newest-release.ts";
 import { probeCommand } from "./probe.ts";
 import { launchDetached, runCommand } from "./run-command.ts";
 import { resolveSocketDir } from "./socket-dir.ts";
@@ -34,6 +35,8 @@ export interface CliDeps {
 }
 
 const PROGRAM = programOf(fileURLToPath(import.meta.url));
+// A checkout is not a release npx could have served, so only the bundle asks npm.
+const LOOKUP = PROGRAM.kind === "bundle" ? { newestRelease: () => newestRelease(runCommand) } : {};
 
 export const COMMANDS = new Map<string, Command>();
 COMMANDS.set("host", () => hostCommand(process));
@@ -48,6 +51,8 @@ const setup: Command = (options, deps) =>
     run: runCommand,
     launch: launchDetached,
     out: deps.stdout,
+    version: SERVER_VERSION,
+    ...LOOKUP,
   });
 COMMANDS.set("setup", setup);
 // The name before setup, which existing scripts still call.
@@ -74,6 +79,7 @@ COMMANDS.set("doctor", (_options, deps) => {
     run: runCommand,
     spawn,
     out: deps.stdout,
+    ...LOOKUP,
   });
 });
 
