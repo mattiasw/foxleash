@@ -20,6 +20,7 @@ import {
   type PageView,
   type ProbeResult,
   type RequestMessage,
+  type ResponseErrorData,
   type Result,
   type TabInfo,
 } from "@foxleash/protocol";
@@ -100,10 +101,12 @@ import { waitForLoad } from "./wait-for-load.ts";
 /** A failure the caller should see: `code` is a protocol token, `message` one plain sentence. */
 export class ToolError extends Error {
   readonly code: string;
+  readonly data: ResponseErrorData | undefined;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, data?: ResponseErrorData | undefined) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 

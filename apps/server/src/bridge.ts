@@ -5,6 +5,7 @@ import {
   PROTOCOL_VERSION,
   parseMessage,
   protocolMismatch,
+  type ResponseErrorData,
   type WelcomeMessage,
 } from "@foxleash/protocol";
 import {
@@ -30,11 +31,13 @@ export class BridgeError extends Error {
 
 export class HostError extends Error {
   readonly code: string;
+  readonly data: ResponseErrorData | undefined;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, data?: ResponseErrorData | undefined) {
     super(message);
     this.name = "HostError";
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -261,7 +264,7 @@ export class Bridge {
     if (message.ok) {
       entry.resolve(message.result);
     } else {
-      entry.reject(new HostError(message.error.code, message.error.message));
+      entry.reject(new HostError(message.error.code, message.error.message, message.error.data));
     }
   }
 

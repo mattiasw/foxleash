@@ -637,6 +637,38 @@ describe("parseMessage returns only validated fields", () => {
     assert.notEqual(message.error, failure.error);
   });
 
+  it("keeps a response error's join mark, as a fresh object with only that key", () => {
+    for (const data of [{ join: true }, { join: true, extra: 1 }]) {
+      const input = { ...failure, error: { ...failure.error, data } };
+      const message = parsed(input);
+      assert.ok(message.type === "response" && !message.ok);
+      assert.deepEqual(message.error, { ...failure.error, data: { join: true } });
+      assert.notEqual(message.error.data, data);
+      assert.equal(Object.getPrototypeOf(message.error.data), Object.prototype);
+    }
+  });
+
+  it("drops a response error's data that is not the join mark", () => {
+    const inherited: Fields = Object.create({ join: true });
+    const nullPrototype: Fields = Object.create(null);
+    nullPrototype.join = true;
+    for (const data of ["join", [true], null, {}, { join: "true" }, { join: 1 }, inherited]) {
+      const message = parsed({ ...failure, error: { ...failure.error, data } });
+      assert.ok(message.type === "response" && !message.ok);
+      assert.deepEqual(message.error, failure.error, inspect(data));
+      assert.equal(Object.hasOwn(message.error, "data"), false, inspect(data));
+    }
+    const kept = parsed({ ...failure, error: { ...failure.error, data: nullPrototype } });
+    assert.ok(kept.type === "response" && !kept.ok);
+    assert.deepEqual(kept.error.data, { join: true });
+  });
+
+  it("gives a response error without data no data key", () => {
+    const message = parsed(failure);
+    assert.ok(message.type === "response" && !message.ok);
+    assert.equal(Object.hasOwn(message.error, "data"), false);
+  });
+
   it("never reads a field from Object.prototype", () => {
     const missing: { key: string; value: unknown; input: Fields; expected: unknown }[] = [
       {

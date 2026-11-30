@@ -430,6 +430,40 @@ describe("runHost, socket side", () => {
     await finish(h, client);
   });
 
+  it("relays an extension error's join mark and drops any other data", LIMIT, async () => {
+    const h = start();
+    await greetExtension(h);
+    const client = await greet(h);
+    client.send(request("r1", { session: "s9", method: "navigate", params: { url: "x" } }));
+    const first = await h.out.next();
+    writeFrame(h.stdin, {
+      type: "response",
+      id: first.id,
+      ok: false,
+      error: { code: "approval_timeout", message: "Still asking.", data: { join: true } },
+    });
+    assert.deepEqual(await client.frames.next(), {
+      type: "response",
+      id: "r1",
+      ok: false,
+      error: { code: "approval_timeout", message: "Still asking.", data: { join: true } },
+    });
+
+    client.send(request("r2", { session: "s9", method: "navigate", params: { url: "x" } }));
+    const second = await h.out.next();
+    writeFrame(h.stdin, {
+      type: "response",
+      id: second.id,
+      ok: false,
+      error: { code: "approval_timeout", message: "Still asking.", data: { join: "yes" } },
+    });
+    assert.deepEqual(
+      await client.frames.next(),
+      errorResponse("r2", "approval_timeout", "Still asking."),
+    );
+    await finish(h, client);
+  });
+
   it("relays an id __proto__ and a session constructor", LIMIT, async () => {
     const h = start();
     await greetExtension(h);

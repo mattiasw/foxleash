@@ -441,6 +441,8 @@ export type KeyAction =
   | "closed_dialog"
   | "hid_popover";
 
+/** How long a call that joins an open question waits for the answer, in all its repeats; inside Claude Code's 30-minute idle window for a stdio tool call. */
+export const JOIN_WAIT_MS = 10 * 60 * 1000;
 /** How long the page must show no change after an act, with no request it began open, to settle. */
 export const ACT_QUIET_MS = 100;
 /** The longest an act's result waits for the page to go quiet, from the act's reply. */

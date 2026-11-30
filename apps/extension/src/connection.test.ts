@@ -122,6 +122,28 @@ describe("connection requests", { timeout: 10000 }, () => {
         error: { code: "tab_not_found", message: "Tab 4 does not exist." },
       },
     ]);
+    const response = host.posted[1];
+    assert.ok(typeof response === "object" && response !== null && "error" in response);
+    const { error } = response;
+    assert.ok(typeof error === "object" && error !== null);
+    assert.equal(Object.hasOwn(error, "data"), false);
+  });
+
+  it("posts a tool error's data", async (t) => {
+    const { openWelcomed } = setup(t, async () => {
+      throw new ToolError("approval_timeout", "Still asking.", { join: true });
+    });
+    const host = await openWelcomed();
+    host.deliver(request);
+    await flush();
+    assert.deepEqual(host.posted.slice(1), [
+      {
+        type: "response",
+        id: "r1",
+        ok: false,
+        error: { code: "approval_timeout", message: "Still asking.", data: { join: true } },
+      },
+    ]);
   });
 
   it("answers any other failure with browser_error, keeping Firefox's text in the log", async (t) => {

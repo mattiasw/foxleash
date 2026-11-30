@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (exit code 127).
 - The page asking you to allow a recipe's sites or the sites an agent asked for no longer stays
   behind as an extra tab once you answer it: the agent's next page opens in its tab.
+- When the agent's call returned before you answered a question in Firefox, the agent's next call
+  about it now waits for your answer for up to 10 minutes, so after you answer, the agent
+  continues on its own without being told.
 
 ## [0.8.0] - 2026-11-30
 

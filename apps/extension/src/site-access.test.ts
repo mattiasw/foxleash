@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { MAX_TAB_TITLE, MAX_TAB_URL, PROMPT_PAGE_TITLE } from "@foxleash/protocol";
+import {
+  MAX_TAB_TITLE,
+  MAX_TAB_URL,
+  PROMPT_PAGE_TITLE,
+  type ResponseErrorData,
+} from "@foxleash/protocol";
 import type { MessageSender, RuntimePort, Tab } from "./browser-api.ts";
 import {
   createFakeBrowser,
@@ -1422,7 +1427,7 @@ describe("waiting for the answer", () => {
     const joined = await ask("s1", "https://a.example/page");
     timers.advance(APPROVAL_WAIT_MS);
     await flush();
-    assertRejected(joined.answer, "approval_timeout");
+    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id), { join: true });
   });
 
   it("joins on the prompt's tab even when the site was approved meanwhile", async () => {
@@ -1750,7 +1755,7 @@ describe("a question whose window is not in front", () => {
     assert.equal(joined.answer.state, "pending");
     timers.advance(APPROVAL_WAIT_MS - FRONT_CHECK_MS);
     await flush();
-    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id));
+    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id), { join: true });
   });
 
   it("does not check for a session stopped while the prompt loaded", async () => {
@@ -1837,7 +1842,7 @@ describe("a question whose window is not in front", () => {
     assert.equal(access.openPrompt("s1")?.waiting, true);
     timers.advance(APPROVAL_WAIT_MS);
     await flush();
-    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id));
+    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id), { join: true });
   });
 
   it("stops a check not yet due when the wait ends first", async () => {
@@ -2790,11 +2795,18 @@ function connect(fake: FakeBrowser, tabId: number, url?: string): FakePort {
   });
 }
 
-function assertRejected(tracked: Tracked, code: string, message?: string): void {
+/** Checks the rejection's code, its message when given, and its data: none unless given. */
+function assertRejected(
+  tracked: Tracked,
+  code: string,
+  message?: string,
+  data?: ResponseErrorData,
+): void {
   assert.equal(tracked.state, "rejected");
   assert.ok(tracked.error instanceof ToolError);
   assert.equal(tracked.error.code, code);
   if (message !== undefined) assert.equal(tracked.error.message, message);
+  assert.deepEqual(tracked.error.data, data);
 }
 
 /** Replaces `storage.local.set` with one that waits for `release`. */
@@ -2846,7 +2858,7 @@ function timedOut(tabId: number, window: "user" | "own" | "unknown" = "user"): s
 }
 
 function retry(tabId: number): string {
-  return `Tell the user where the question is and to answer it there. Then call navigate with tab id ${tabId} and the page's URL: once the user has allowed the site, it loads the page in that tab. Only if the user closed that tab, call tab_open with the page's URL instead.`;
+  return `Write the user one line saying where the question is and to answer it there. Then, in the same turn, call navigate with tab id ${tabId} and the page's URL: that call waits up to 10 minutes for the answer and, once the user has allowed the site, loads the page in that tab. Do not end your turn to wait for the user. Only if the user closed that tab, call tab_open with the page's URL instead.`;
 }
 
 /** Counts `windows.get` calls from here on. */

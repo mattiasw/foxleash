@@ -1,5 +1,7 @@
+import { JOIN_WAIT_MS } from "@foxleash/protocol";
 import type { Platform } from "./platform.ts";
 
+const JOIN_WAIT = `${JOIN_WAIT_MS / 60_000} minutes`;
 const MAC_SHORTCUTS = " On macOS, send a page's shortcuts with Meta, not Control.";
 
 /** What the MCP server tells the client about its tools, at most 4,096 characters. */
@@ -10,7 +12,7 @@ Each tool call is a round trip that costs the user seconds, so use few. Do not r
 
 Each session has its own tab group named Foxleash. Tabs outside it are refused, so open the tabs you need with tab_open. Subagents and parallel agents on this MCP connection share the session, its tab group and the user's site approvals; tabs_list shows every agent's tabs. Keep track of your tabs (those you opened, those your actions opened and those the user points you to) and leave the others alone. A tab's "active" field means it is the active tab of its window, which changes whenever a tab in that window is opened or selected.
 
-The first time you open a page on a site the user has not approved, Foxleash asks the user in its tab, and the call waits up to 30 seconds. If the user has not answered by then, the call fails saying what to tell them and which call to make next. Do not retry a site the user did not allow unless they ask. tab_open on a site being asked about can return the tab that asks, which another agent may be using. A call refused because the user is being asked about a site you did not ask for is another agent's question: retry your own call after the user has answered, and do not reload the tab that asks. At the start of a task that needs several sites, call request_sites with all of them before opening any; for a saved recipe's sites, call start_recipe instead.
+The first time you open a page on a site the user has not approved, Foxleash asks the user in its tab, and the call waits up to 30 seconds, or 2 if that window is not in front, then fails saying what to tell the user and which call to make next: make it in the same turn, as it waits up to ${JOIN_WAIT}. Do not retry a site the user did not allow unless they ask. tab_open on a site being asked about can return the tab that asks, which another agent may be using. A call refused because the user is being asked about a site you did not ask for is another agent's question: retry your own call after the user has answered, and do not reload the tab that asks. At the start of a task that needs several sites, call request_sites with all of them before opening any.
 
 Sites on Foxleash's blocklist, by default common financial and health sites, are refused before anything is loaded; tell the user instead of trying another way.
 

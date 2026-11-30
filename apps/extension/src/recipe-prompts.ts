@@ -1,4 +1,5 @@
 import {
+  JOIN_WAIT_MS,
   MAX_RECIPES,
   PROMPT_PAGE_TITLE,
   type RecipeFields,
@@ -36,6 +37,7 @@ export const PROPOSE_PAGE = "propose.html";
 export const RUN_PAGE = "run.html";
 
 const PORT_NAME = "recipe";
+const JOIN_WAIT = `${JOIN_WAIT_MS / 60_000} minutes`;
 // Recipe pages and pages asking for sites discarded, refused or closed without an answer that a
 // session may have before Foxleash stops opening them.
 const RECIPE_PROMPT_BUDGET = 3;
@@ -130,6 +132,8 @@ interface RunWaiter<Handle> {
   reject(error: ToolError): void;
   timer: Handle;
   front: FrontCheck<Handle> | undefined;
+  /** Whether the request joined a page another request opened. */
+  join: boolean;
 }
 
 interface PageState {
@@ -348,7 +352,7 @@ export function createRecipePrompts<Handle>({
       detached: false,
     };
     open.set(session, prompt);
-    const { answer, waiter } = wait(prompt);
+    const { answer, waiter } = wait(prompt, false);
     let shown: Tab;
     try {
       await groups.ensureGroup(session, tab);
@@ -431,7 +435,7 @@ export function createRecipePrompts<Handle>({
     prompt: RunPrompt<Handle>,
     generation: number,
   ): Promise<Result<"recipe_run">> {
-    const { answer } = wait(prompt);
+    const { answer } = wait(prompt, true);
     // Only attention: activating the tab would move the page's buttons under the cursor.
     try {
       const tab = await browser.tabs.get(prompt.tabId);
@@ -442,7 +446,10 @@ export function createRecipePrompts<Handle>({
     return answer;
   }
 
-  function wait(prompt: RunPrompt<Handle>): {
+  function wait(
+    prompt: RunPrompt<Handle>,
+    join: boolean,
+  ): {
     answer: Promise<Result<"recipe_run">>;
     waiter: RunWaiter<Handle>;
   } {
@@ -454,6 +461,7 @@ export function createRecipePrompts<Handle>({
       reject,
       timer: timers.setTimeout(() => timeOut(prompt, waiter), APPROVAL_WAIT_MS),
       front: undefined,
+      join,
     };
     prompt.waiters.push(waiter);
     return { answer: promise, waiter };
@@ -486,8 +494,8 @@ export function createRecipePrompts<Handle>({
       new ToolError(
         "approval_timeout",
         prompt.recipe === undefined
-          ? `Foxleash is asking the user to allow the sites ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. Tell the user where the question is and to answer it there, then call request_sites with the same sites again.`
-          : `Foxleash is asking the user to allow the recipe's sites ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+          ? `Foxleash is asking the user to allow the sites ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${askAgain(prompt)}`
+          : `Foxleash is asking the user to allow the recipe's sites ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${askAgain(prompt)}`,
       ),
     );
   }
@@ -506,11 +514,22 @@ export function createRecipePrompts<Handle>({
         new ToolError(
           "approval_timeout",
           prompt.recipe === undefined
-            ? `Foxleash is still asking the user to allow the sites ${placeOf(prompt)}. Tell the user where the question is and to answer it there, then call request_sites with the same sites again.`
-            : `Foxleash is still asking the user to allow the recipe's sites ${placeOf(prompt)}. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+            ? `Foxleash is still asking the user to allow the sites ${placeOf(prompt)}. ${askAgain(prompt)}`
+            : `Foxleash is still asking the user to allow the recipe's sites ${placeOf(prompt)}. ${askAgain(prompt)}`,
+          // The MCP server repeats a join on a question still open until the user answers.
+          waiter.join ? { join: true } : undefined,
         ),
       );
     }
+  }
+
+  /** The instruction after a run page's wait ended unanswered: the same call joins the page. */
+  function askAgain(prompt: RunPrompt<Handle>): string {
+    const call =
+      prompt.recipe === undefined
+        ? "call request_sites with the same sites again"
+        : "call start_recipe with the same name again";
+    return `Write the user one line saying where the question is and to answer it there. Then, in the same turn, ${call}: that call waits up to ${JOIN_WAIT} for the answer. Do not end your turn to wait for the user.`;
   }
 
   /** Takes every waiter off the prompt, stops its clock and settles it. */

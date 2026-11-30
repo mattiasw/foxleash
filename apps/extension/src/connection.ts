@@ -222,7 +222,10 @@ export function createConnection<Handle>({
           type: "response",
           id: request.id,
           ok: false,
-          error: { code: error.code, message: error.message },
+          error:
+            error.data === undefined
+              ? { code: error.code, message: error.message }
+              : { code: error.code, message: error.message, data: error.data },
         };
       }
       // Firefox's error text can repeat a param, such as a URL, so it stays in the log.

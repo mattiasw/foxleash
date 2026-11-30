@@ -5,6 +5,7 @@ import {
   PROMPT_PAGE_TITLE,
   type Recipe,
   type RecipeFields,
+  type ResponseErrorData,
   type Result,
   RUN_PAGE_TITLE,
   SAVE_RECIPE_TITLE,
@@ -58,6 +59,10 @@ const BUDGET =
   "Foxleash opens no more recipe pages or pages asking for sites in this session after three that were discarded, refused or closed without an answer. Start a new session to be asked again.";
 const SITES = ["https://b.example", "https://a.example"];
 const ASKING_SITES = "whether to allow the sites the agent asked for";
+const ASK_SITES_AGAIN =
+  "Write the user one line saying where the question is and to answer it there. Then, in the same turn, call request_sites with the same sites again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.";
+const ASK_RECIPE_AGAIN =
+  "Write the user one line saying where the question is and to answer it there. Then, in the same turn, call start_recipe with the same name again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.";
 const SITES_REFUSED =
   "The user did not allow these sites in this session. Each still asks on its own when opened.";
 const SITES_UNREADABLE =
@@ -2108,7 +2113,7 @@ describe("waiting for a run page", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}. ${ASK_RECIPE_AGAIN}`,
     );
     assert.equal(joined.state, "pending");
     assert.deepEqual(recipes.openPrompt("s1"), {
@@ -2118,13 +2123,34 @@ describe("waiting for a run page", { timeout: 10000 }, () => {
     });
     timers.advance(10_000);
     await flush();
-    assertRejected(joined, "approval_timeout");
+    assertRejected(
+      joined,
+      "approval_timeout",
+      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}. ${ASK_RECIPE_AGAIN}`,
+      { join: true },
+    );
     const again = track(recipes.run("s1", "Trip"));
     await flush();
     page.deliver({ type: "answer", answer: "allow" });
     await flush();
     assert.equal(again.state, "resolved");
     assert.deepEqual(page.posted.at(-1), { type: "done", answer: "allow", late: false });
+  });
+
+  it("marks only the timeout of a request_sites call that joined the page", async () => {
+    const { fake, recipes, timers } = setup();
+    const { answer, tabId } = await shownRequest(fake, recipes);
+    timers.advance(10_000);
+    const joined = track(recipes.request("s1", SITES));
+    await flush();
+    timers.advance(APPROVAL_WAIT_MS - 10_000);
+    await flush();
+    const stillAsking = `Foxleash is still asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}. ${ASK_SITES_AGAIN}`;
+    assertRejected(answer, "approval_timeout", stillAsking);
+    assert.equal(joined.state, "pending");
+    timers.advance(10_000);
+    await flush();
+    assertRejected(joined, "approval_timeout", stillAsking, { join: true });
   });
 
   it("forgets a page that never connected at the first call's timeout, without charging", async () => {
@@ -2162,7 +2188,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}, but that tab's Firefox window is not in front, so the user may not have seen the question. Tell the user where the question is and to answer it there, then call request_sites with the same sites again.`,
+      `Foxleash is asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${ASK_SITES_AGAIN}`,
     );
     assert.deepEqual(recipes.openPrompt("s1"), {
       tabId,
@@ -2185,7 +2211,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}, but that tab's Firefox window is not in front, so the user may not have seen the question. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+      `Foxleash is asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${ASK_RECIPE_AGAIN}`,
     );
     assert.deepEqual(recipes.openPrompt("s1"), {
       tabId,
@@ -2211,7 +2237,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(tabId, RUN_PAGE_TITLE)}. ${ASK_RECIPE_AGAIN}`,
     );
   });
 
@@ -2254,7 +2280,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     assert.equal(joined.state, "pending");
     timers.advance(APPROVAL_WAIT_MS - FRONT_CHECK_MS);
     await flush();
-    assertRejected(joined, "approval_timeout");
+    assertRejected(joined, "approval_timeout", undefined, { join: true });
   });
 
   it("does not check while an Allow is handled", async () => {
@@ -2737,7 +2763,7 @@ describe("request", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is still asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}. Tell the user where the question is and to answer it there, then call request_sites with the same sites again.`,
+      `Foxleash is still asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}. ${ASK_SITES_AGAIN}`,
     );
     assert.deepEqual(recipes.openPrompt("s1"), {
       tabId,
@@ -2945,7 +2971,7 @@ describe("where a recipe page is", { timeout: 10000 }, () => {
     assertRejected(
       run.answer,
       "approval_timeout",
-      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(run.tabId, RUN_PAGE_TITLE, "own")}. Tell the user where the question is and to answer it there, then call start_recipe with the same name again.`,
+      `Foxleash is still asking the user to allow the recipe's sites ${pageIn(run.tabId, RUN_PAGE_TITLE, "own")}. ${ASK_RECIPE_AGAIN}`,
     );
   });
 
@@ -2962,7 +2988,7 @@ describe("where a recipe page is", { timeout: 10000 }, () => {
     assertRejected(
       answer,
       "approval_timeout",
-      `Foxleash is still asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE, "unknown")}. Tell the user where the question is and to answer it there, then call request_sites with the same sites again.`,
+      `Foxleash is still asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE, "unknown")}. ${ASK_SITES_AGAIN}`,
     );
   });
 
@@ -3295,16 +3321,21 @@ function track<T>(promise: Promise<T>): Tracked<T> {
   return tracked;
 }
 
-/** `code` undefined: the error is not a ToolError, only its message is checked. */
+/**
+ * Checks the rejection's code and its data (none unless given), and its message when given.
+ * `code` undefined: the error is not a ToolError, only its message is checked.
+ */
 function assertRejected(
   tracked: Tracked<unknown>,
   code: string | undefined,
   message?: string,
+  data?: ResponseErrorData,
 ): void {
   assert.equal(tracked.state, "rejected");
   if (code !== undefined) {
     assert.ok(tracked.error instanceof ToolError);
     assert.equal(tracked.error.code, code);
+    assert.deepEqual(tracked.error.data, data);
   }
   assert.ok(tracked.error instanceof Error);
   if (message !== undefined) assert.equal(tracked.error.message, message);

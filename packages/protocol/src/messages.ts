@@ -51,6 +51,12 @@ export interface RequestMessage {
 export interface ResponseError {
   code: string;
   message: string;
+  data?: ResponseErrorData;
+}
+
+/** Marks an `approval_timeout` of a call that joined a question still open. */
+export interface ResponseErrorData {
+  join: true;
 }
 
 export type ResponseMessage =
@@ -199,6 +205,14 @@ function parseResponse(fields: Fields): ParseResult {
   if (!isToken(code)) return fail("error.code");
   const message = own(error, "message");
   if (typeof message !== "string") return fail("error.message");
+  // Only the exact mark travels on; any other data is dropped without failing the answer.
+  const data = own(error, "data");
+  if (isPlainObject(data) && own(data, "join") === true) {
+    return {
+      ok: true,
+      message: { type: "response", id, ok, error: { code, message, data: { join: true } } },
+    };
+  }
   return { ok: true, message: { type: "response", id, ok, error: { code, message } } };
 }
 

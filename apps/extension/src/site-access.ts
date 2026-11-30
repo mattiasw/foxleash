@@ -1,4 +1,5 @@
 import {
+  JOIN_WAIT_MS,
   MAX_TAB_TITLE,
   MAX_TAB_URL,
   PROMPT_PAGE_TITLE,
@@ -34,6 +35,7 @@ export const PROMPT_PAGE = "approve.html";
 export const OPTIONS_PAGE = "options.html";
 
 const PORT_NAME = "approve";
+const JOIN_WAIT = `${JOIN_WAIT_MS / 60_000} minutes`;
 // Refused and closed prompts a session may have before Foxleash stops asking.
 const PROMPT_BUDGET = 3;
 
@@ -259,6 +261,8 @@ interface Waiter<Handle> {
   reject(error: ToolError): void;
   timer: Handle;
   front: FrontCheck<Handle> | undefined;
+  /** Whether the request joined a prompt another request showed. */
+  join: boolean;
 }
 
 export function createSiteAccess<Handle>({
@@ -673,7 +677,7 @@ export function createSiteAccess<Handle>({
     tabId: number,
     generation: number,
   ): Promise<Approval> {
-    const { answer } = wait(prompt, tabId);
+    const { answer } = wait(prompt, tabId, true);
     // Only attention: activating the tab would move the prompt's buttons under the cursor.
     try {
       const tab = await browser.tabs.get(prompt.tabId);
@@ -706,7 +710,7 @@ export function createSiteAccess<Handle>({
       waiter: undefined,
     };
     prompts.set(session, prompt);
-    const { answer, waiter } = wait(prompt, tabId);
+    const { answer, waiter } = wait(prompt, tabId, false);
     let tab: Tab;
     try {
       tab = await browser.tabs.update(
@@ -746,6 +750,7 @@ export function createSiteAccess<Handle>({
   function wait(
     prompt: Prompt<Handle>,
     tabId: number,
+    join: boolean,
   ): { answer: Promise<void>; waiter: Waiter<Handle> } {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     // A caller that stopped listening must not leave an unhandled rejection behind.
@@ -756,6 +761,7 @@ export function createSiteAccess<Handle>({
       reject,
       timer: timers.setTimeout(() => timeOut(prompt, waiter), APPROVAL_WAIT_MS),
       front: undefined,
+      join,
     };
     prompt.waiter = waiter;
     return { answer: promise, waiter };
@@ -807,6 +813,8 @@ export function createSiteAccess<Handle>({
         new ToolError(
           "approval_timeout",
           `Foxleash is still asking the user whether to allow ${prompt.site} ${placeOf(prompt)}. ${retryInPromptTab(prompt.tabId)}`,
+          // The MCP server repeats a join on a question still open until the user answers.
+          waiter.join ? { join: true } : undefined,
         ),
       );
     }
@@ -1042,10 +1050,10 @@ export function promptPlace(tabId: number, title: string, own: boolean | undefin
 
 /**
  * The instruction after a site question's wait ended unanswered: navigate on the question's tab
- * loads the page there once the user allowed the site, where tab_open would open a second tab.
+ * waits for the answer and loads the page there, where tab_open would open a second tab.
  */
 function retryInPromptTab(tabId: number): string {
-  return `Tell the user where the question is and to answer it there. Then call navigate with tab id ${tabId} and the page's URL: once the user has allowed the site, it loads the page in that tab. Only if the user closed that tab, call tab_open with the page's URL instead.`;
+  return `Write the user one line saying where the question is and to answer it there. Then, in the same turn, call navigate with tab id ${tabId} and the page's URL: that call waits up to ${JOIN_WAIT} for the answer and, once the user has allowed the site, loads the page in that tab. Do not end your turn to wait for the user. Only if the user closed that tab, call tab_open with the page's URL instead.`;
 }
 
 export function siteBlocked(site: string): ToolError {

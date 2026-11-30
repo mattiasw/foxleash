@@ -447,6 +447,26 @@ describe("Bridge, requests", () => {
     assert.equal(error.name, "HostError");
     assert.equal(error.code, "not_in_group");
     assert.equal(error.message, "Tab 9 is not in this session's tab group.");
+    assert.equal(error.data, undefined);
+  });
+
+  it("rejects with the extension's join mark", LIMIT, async () => {
+    const dir = privateDir();
+    await fakeHost({
+      dir,
+      pid: 102,
+      respond: (request) => ({
+        type: "response",
+        id: field(request, "id"),
+        ok: false,
+        error: { code: "approval_timeout", message: "Still asking.", data: { join: true } },
+      }),
+    });
+    const h = start(dir);
+    const error = await caught(h.bridge.call("navigate", { tabId: 9, url: "https://a.test/" }));
+    assert.ok(error instanceof HostError);
+    assert.equal(error.code, "approval_timeout");
+    assert.deepEqual(error.data, { join: true });
   });
 
   it("ignores a response with an unknown id and times out", LIMIT, async () => {

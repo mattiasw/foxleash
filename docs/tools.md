@@ -10,11 +10,17 @@ Foxleash asks you in that tab whether to allow it: this session, always, or not 
 agent's call waits up to 30 seconds for your answer. When the question's window is not in front
 about 2 seconds after Foxleash shows it (for example, your desktop kept it behind another window),
 the call returns then, so the agent can tell you where to answer. The question stays open, and the
-agent's next call about it waits the full 30 seconds. A call that returns before you answered
-names the question's tab by its title, such as "Allow Foxleash on https://example.com?", and its
-window (the session's own window or yours), so the agent can tell you where it is. After you
-answer, the agent's next try loads the page in the question's tab instead of opening another tab.
-After three refused or closed prompts, a session stops asking.
+agent's next call about it waits until you answer, for up to 10 minutes, so the agent continues on
+its own once you answer; after 10 minutes it returns, and the agent can call again. When you answer
+while no call of the agent waits, the question's page says to ask the agent to try again. A call
+that returns before you answered names the question's tab by its title, such as "Allow Foxleash on
+https://example.com?", and its window (the session's own window or yours), so the agent can tell
+you where it is. After you answer, the agent's next try loads the page in the question's tab
+instead of opening another tab. An MCP client that stops waiting for a call sooner than 10 minutes
+gives the agent its own timeout error, and the question stays open. Foxleash can go on waiting on
+that call for up to 30 seconds more; in that time the agent's next call about a site question is
+refused, and a call after that waits for the question again. After three refused or closed
+prompts, a session stops asking.
 
 For a tab on a site you have not approved, the agent sees only the site's address (scheme, host
 and port), with no path, query or title. A local file shows only as `file:`.
@@ -843,7 +849,8 @@ never always.
 - The call waits up to 30 seconds for your answer, or returns after about 2 seconds when the page's
   window is not in front, for example when your desktop kept it behind another window; the page
   stays open, and the result names its window and quotes its title, "Allow Foxleash on these sites
-  for this session?". It returns the sites now allowed, blocked and refused; when no site needs
+  for this session?". The agent's next `start_recipe` with the same name waits up to 10 minutes
+  for your answer. It returns the sites now allowed, blocked and refused; when no site needs
   asking, it returns at once without a page.
 - The page is a recipe page, so the rules under `propose_recipe` apply to it: one recipe page or
   page asking for sites at a time, and none after three discarded, refused or closed without an
@@ -870,7 +877,8 @@ always.
 - The call waits up to 30 seconds for your answer, or returns after about 2 seconds when the page's
   window is not in front, for example when your desktop kept it behind another window; the page
   stays open, and the result names its window and quotes its title, "Allow Foxleash on these sites
-  for this session?". It returns the sites now allowed, blocked and refused.
+  for this session?". The agent's next `request_sites` with the same sites waits up to 10 minutes
+  for your answer. It returns the sites now allowed, blocked and refused.
 - Don't allow, or closing the page, fails the call and refuses nothing: each site still asks on
   its own when the agent opens it.
 - The same limits as for recipe pages apply: one such page or recipe page at a time, none beside

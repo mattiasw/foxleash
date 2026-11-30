@@ -9,6 +9,7 @@ import {
   EXTENSION_DIST,
   type Harness,
   messageOf,
+  parseResult,
   type Session,
   stillPending,
   tabOf,
@@ -29,6 +30,10 @@ const UNARMED = "The buttons respond a moment after this window is focused.";
 const UNARMED_COUNT =
   "document.querySelectorAll('button[data-answer][aria-disabled=\"true\"]').length";
 const PENDING_MS = 1500;
+// Past the 30 s one request waits in the extension for a site prompt's answer.
+const JOIN_PENDING_MS = 35_000;
+// Longer than the harness's 45 s default, for a call that waits for the user's answer.
+const RETRY_TIMEOUT_MS = 120_000;
 // The page's REFOCUS text.
 const REFOCUS = "Not answered. Wait a second, then use Tab to move to the button and press it.";
 const FOCUSED_ANSWER = "document.activeElement?.dataset?.answer ?? null";
@@ -935,6 +940,45 @@ describe("the approval prompt, in real Firefox", () => {
     const joined = pending(harness.refused(session, "navigate", { tabId, url: site.url("/a") }));
     await stillPending(joined, PENDING_MS);
     assert.equal(site.hits("/a"), hits);
+  });
+
+  test("after an early end, the retry on the question's tab waits past 30 seconds for the answer and loads the page", {
+    timeout: 150_000,
+  }, async (t) => {
+    const session = await connected();
+    t.after(() => session.close());
+    // Opened in the window that has focus, before another window takes it.
+    const tabId = tabOf(await harness.ok(session, "tab_open")).id;
+    const front = await firefox.openWindow();
+    t.after(() => firefox.closeContext(front));
+    await firefox.activate(front);
+    const hits = site.hits("/a");
+    const existing = await promptContexts();
+    const navigating = pending(
+      harness.refused(session, "navigate", { tabId, url: site.url("/a") }),
+    );
+    const prompt = await harness.promptContext(existing);
+    await waitForQuestion(prompt, site.site);
+    const text = await navigating;
+    assert.ok(text.includes("window is not in front"), text);
+    assert.ok(text.includes(`tab id ${tabId}`), text);
+
+    // Past one 30 s wait in the extension: the server repeated the join.
+    const retry = pending(
+      harness.call(session, "navigate", { tabId, url: site.url("/a") }, RETRY_TIMEOUT_MS),
+    );
+    await stillPending(retry, JOIN_PENDING_MS);
+    assert.equal(site.hits("/a"), hits);
+
+    // The first click focuses the window and does not answer.
+    await firefox.click(prompt, ANSWER.once);
+    await waitForStatus(prompt, UNARMED);
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, ANSWER.once);
+    const result = await retry;
+    assert.equal(result.isError, false, result.text);
+    assert.equal(tabOf(parseResult(result.text)).url, site.url("/a"));
+    assert.equal(site.hits("/a"), hits + 1);
   });
 
   test("a resize of the prompt's window starts its arming second again, and the asking session cannot resize it", async (t) => {

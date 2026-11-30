@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import {
   MAX_PAGE_TEXT_CHARS,
   type MethodName,
@@ -55,7 +56,7 @@ const CLAUDE_CODE_DEFAULT = 50_000;
 const CLAUDE_CODE_CEILING = 500_000;
 const REDACTED_TABS = "A tab on a site the user has not approved shows only that site";
 const ASKS_FIRST =
-  "On a site the user has not approved, Foxleash first asks the user in the tab and waits for the answer. When the call stops waiting before the user has answered, its result names the question's tab by title and window, for the user, and by tab id; after the user answers, call navigate with that tab id and the page's URL, which loads the page in that tab, and call tab_open only if the user closed that tab.";
+  "On a site the user has not approved, Foxleash first asks the user in the tab and waits for the answer. When the call stops waiting before the user has answered, its result names the question's tab by title and window, for the user, and by tab id: write the user one line saying where the question is, then, in the same turn, call navigate with that tab id and the page's URL, which waits up to 10 minutes for the answer and loads the page in that tab; call tab_open only if the user closed that tab.";
 const EM_DASH = String.fromCodePoint(0x2014);
 const SETTLES =
   "After the act, Foxleash waits for the page to settle: a page the act loads until its document is ready, up to 10 seconds; otherwise until the page has not changed for 0.1 seconds and no request it began after the act is still open, at most 2 seconds; once a fetch or XMLHttpRequest the page began after the act has answered, Foxleash also waits until the page changes or 1.2 seconds have passed since that answer, within the same 2 seconds. The result's after gives element, the element that took the act (its role and name as read_page shows them), and page: loaded (the tab loaded another page; url is its address), loading (the tab was still loading another page when Foxleash stopped waiting; url once the page is known), changed (the page changed, then went quiet), unchanged (no change was seen within the wait), unsettled (the page was still changing, or waiting for a request it began after the act, at 2 seconds), closed (the tab closed) or unknown (Foxleash could not tell). openedTabs lists tabs that opened in this session's group, and requests counts the requests the page began after the act. refusedFiles lists the sites this session may not act on whose file Foxleash stopped the tab, a frame in it or a tab the act opened from loading: nothing of such a file was saved, and it loads only once its site is approved, which tab_open or navigate to that site asks the user for, unless the site is on the blocklist. Foxleash watches the elements, attributes and text of the page's own document and its shadow roots, and its fields' values; not frames, canvas drawing, or CSS animations and transitions. Since unchanged means only that no change was seen within the wait, read the page before repeating an act, also when requests shows that the page sent something.";
@@ -78,6 +79,7 @@ const ENDS_WITH_VIEW =
 const UNSEEN_PAGE =
   "is refused, and not sent, when the tab was loading another page, or loaded one, before it could be sent: read the page, then act again.";
 const LIMIT = { timeout: 10_000 };
+const JOIN_MARK = { join: true } as const;
 const clients: Client[] = [];
 
 after(async () => {
@@ -2618,8 +2620,8 @@ describe("start_recipe", () => {
       "for this session in one click, never always",
       "in this session's Foxleash tab group",
       "the blocklist and the user's earlier answers still win",
-      "waits up to 30 seconds",
-      "tell the user to answer in the named tab, then call start_recipe with the same name again",
+      "waits up to 30 seconds for the answer, or about 2 seconds when the page's window is not in front.",
+      "write the user one line saying to answer in the named tab, then, in the same turn, call start_recipe with the same name again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.",
       "(asked)",
       "(allowed)",
       "(blocked)",
@@ -2694,8 +2696,8 @@ describe("request_sites", () => {
       "in this session's Foxleash tab group",
       "shows nothing else from you",
       "the blocklist and the user's earlier answers still win",
-      "waits up to 30 seconds",
-      "tell the user to answer in the named tab, then call request_sites with the same sites again",
+      "waits up to 30 seconds for the answer, or about 2 seconds when the page's window is not in front.",
+      "write the user one line saying to answer in the named tab, then, in the same turn, call request_sites with the same sites again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.",
       "(asked)",
       "(allowed)",
       "(blocked)",
@@ -4096,6 +4098,228 @@ describe("upload_file", () => {
   }
 });
 
+describe("a call that joins a question still open", () => {
+  const STILL_ASKING = "Foxleash is still asking the user about https://a.example.";
+  const RESULT = { id: 3, url: "https://a.example/", title: "A" };
+  const URL = "https://a.example/";
+  const JOINS: {
+    label: string;
+    tool: string;
+    args: Record<string, unknown>;
+    method: MethodName;
+    params: Record<string, unknown>;
+  }[] = [
+    {
+      label: "tab_open with a url",
+      tool: "tab_open",
+      args: { url: URL, view: false },
+      method: "tab_open",
+      params: { url: URL, view: false },
+    },
+    {
+      label: "navigate with a url",
+      tool: "navigate",
+      args: { tabId: 3, url: URL, view: false },
+      method: "navigate",
+      params: { tabId: 3, url: URL, view: false },
+    },
+    {
+      label: "navigate with an action",
+      tool: "navigate",
+      args: { tabId: 3, action: "reload" },
+      method: "navigate",
+      params: { tabId: 3, action: "reload" },
+    },
+    {
+      label: "start_recipe",
+      tool: "start_recipe",
+      args: { name: "Trip" },
+      method: "recipe_run",
+      params: { name: "Trip" },
+    },
+    {
+      label: "request_sites",
+      tool: "request_sites",
+      args: { sites: [URL] },
+      method: "sites_request",
+      params: { sites: [URL] },
+    },
+  ];
+
+  for (const join of JOINS) {
+    it(`repeats a joining ${join.label} until the answer comes`, LIMIT, async () => {
+      const { client, calls } = await start(
+        markedTimeoutsThen(
+          3,
+          () => RESULT,
+          () => {},
+        ),
+      );
+      const output = await client.callTool({ name: join.tool, arguments: join.args });
+      assert.equal(output.isError, undefined, join.label);
+      assert.equal(unframed(output), pretty(RESULT));
+      const call = { method: join.method, params: join.params };
+      assert.deepEqual(calls, [call, call, call, call]);
+    });
+  }
+
+  it("repeats a batched navigate and returns its answer as the step's result", LIMIT, async () => {
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        2,
+        () => RESULT,
+        () => {},
+      ),
+    );
+    const output = await client.callTool({
+      name: "batch",
+      arguments: { steps: [{ tool: "navigate", args: { tabId: 3, url: URL } }] },
+    });
+    assert.equal(output.isError, undefined);
+    const call = { method: "navigate", params: { tabId: 3, url: URL } };
+    assert.deepEqual(calls, [call, call, call]);
+    const content = texts(output);
+    assert.equal(content[0], "Step 1 of 1, navigate: ok");
+    assert.equal(framedIn(content[1]), pretty(RESULT));
+  });
+
+  it("returns a marked error of another code after one call", LIMIT, async () => {
+    const { client, calls } = await start(() => {
+      if (calls.length === 1) throw new HostError("approval_pending", STILL_ASKING, JOIN_MARK);
+      return RESULT;
+    });
+    const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
+    assert.equal(output.isError, true);
+    assert.equal(unframed(output), STILL_ASKING);
+    assert.equal(calls.length, 1);
+  });
+
+  it("returns an approval_timeout without the mark after one call", LIMIT, async () => {
+    const { client, calls } = await start(() => {
+      if (calls.length === 1) throw new HostError("approval_timeout", STILL_ASKING);
+      return RESULT;
+    });
+    const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
+    assert.equal(output.isError, true);
+    assert.equal(unframed(output), STILL_ASKING);
+    assert.equal(calls.length, 1);
+  });
+
+  it("does not repeat a marked approval_timeout of any other tool", LIMIT, async () => {
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        1,
+        () => ({ tabs: [] }),
+        () => {},
+      ),
+    );
+    const output = await client.callTool({ name: "tabs_list", arguments: {} });
+    assert.equal(output.isError, true);
+    assert.equal(unframed(output), STILL_ASKING);
+    assert.equal(calls.length, 1);
+  });
+
+  it("stops after 60 calls when the marked answers come back at once", LIMIT, async () => {
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        60,
+        () => RESULT,
+        () => {},
+      ),
+    );
+    const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
+    assert.equal(output.isError, true);
+    assert.equal(unframed(output), STILL_ASKING);
+    assert.equal(calls.length, 60);
+  });
+
+  it("stops once 10 minutes have passed and returns the approval_timeout", LIMIT, async (t) => {
+    let now = 0;
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        5,
+        () => RESULT,
+        () => {
+          now += 5 * 60_000;
+        },
+      ),
+    );
+    t.mock.method(performance, "now", () => now);
+    const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
+    assert.equal(output.isError, true);
+    assert.equal(unframed(output), STILL_ASKING);
+    // Calls at 0 and 5 minutes; the second ends at exactly 10, where no repeat starts.
+    assert.equal(calls.length, 2);
+  });
+
+  it("stops repeating once the client cancels the call", LIMIT, async () => {
+    const controller = new AbortController();
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        2,
+        () => RESULT,
+        async () => {
+          if (calls.length !== 2) return;
+          controller.abort();
+          await settled();
+        },
+      ),
+    );
+    await assert.rejects(
+      client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } }, undefined, {
+        signal: controller.signal,
+      }),
+    );
+    await settled();
+    assert.equal(calls.length, 2);
+  });
+
+  it("stops repeating a batched navigate once the client cancels the batch", LIMIT, async () => {
+    const controller = new AbortController();
+    const { client, calls } = await start(
+      markedTimeoutsThen(
+        2,
+        () => RESULT,
+        async () => {
+          if (calls.length !== 2) return;
+          controller.abort();
+          await settled();
+        },
+      ),
+    );
+    await assert.rejects(
+      client.callTool(
+        {
+          name: "batch",
+          arguments: { steps: [{ tool: "navigate", args: { tabId: 3, url: URL } }] },
+        },
+        undefined,
+        { signal: controller.signal },
+      ),
+    );
+    await settled();
+    assert.equal(calls.length, 2);
+  });
+
+  /**
+   * An answer that waits for `before`, then throws the marked approval_timeout for the first
+   * `count` calls and returns `result()` after them.
+   */
+  function markedTimeoutsThen(
+    count: number,
+    result: () => unknown,
+    before: () => void | Promise<void>,
+  ): Answer {
+    let made = 0;
+    return async () => {
+      made += 1;
+      await before();
+      if (made > count) return result();
+      throw new HostError("approval_timeout", STILL_ASKING, JOIN_MARK);
+    };
+  }
+});
+
 describe("the view of the page that results end with", () => {
   const TREE = 'main\n heading "Shop" [a1]\n button "Add" [a2]';
   const CLICKED = { ref: "a2", x: 1, y: 2, after: { page: "changed" } };
@@ -5304,6 +5528,11 @@ function unframed(output: unknown): string {
     untrusted(inner, () => id),
   );
   return inner;
+}
+
+/** Lets messages between the client and the server, and what they start, go through. */
+async function settled(): Promise<void> {
+  for (let turn = 0; turn < 5; turn++) await setImmediate();
 }
 
 function record(value: unknown): Record<string, unknown> {

@@ -17,6 +17,24 @@ these rules, so you add them yourself.
 - A rule that denies or asks for one tool does not cover that tool inside `batch`, which can
   run every Foxleash tool: deny or ask for `batch` too to keep it.
 
+## A question that waits for you
+
+When a Foxleash question in Firefox is not answered within 30 seconds, or its window is not in
+front, the agent's call returns so the agent can tell you where the question is. Its next call
+about the question waits up to 10 minutes for your answer, so once you answer, the agent continues
+on its own.
+
+Claude Code's [MCP documentation](https://code.claude.com/docs/en/mcp) says:
+
+- Stdio servers, such as Foxleash, have no per-request timer, and a call that sends no response
+  and no progress notification for the idle window is ended; for stdio servers the idle window
+  defaults to 30 minutes.
+- An MCP tool call in the main conversation that is still running after two minutes moves to a
+  background task instead of blocking the session. Claude receives the task ID at once and keeps
+  working, and the result arrives as a task notification when the call settles.
+- The `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` environment variable sets that threshold in
+  milliseconds; `0` turns automatic backgrounding off.
+
 ## A lower effort level
 
 In a timed shopping task on a local test page (search, pick a product, fill a checkout form),

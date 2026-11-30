@@ -51,6 +51,10 @@ own, and Foxleash selects it only while no site prompt or recipe page of any ses
 most once a minute. Why: the user is to see a removed download, and the notice belongs to no
 session, so it must hide no session's question.
 
+Amended 2026-11-30: the early end stays; the call after it waits up to 10 minutes, the MCP server
+repeating it while the extension marks its `approval_timeout` as a join on a question still open.
+Why: the agent ended its turn after 30 s, and the user had to tell it the question was answered.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
@@ -78,7 +82,10 @@ work against each.
   read still focuses); otherwise `drawAttention`. Never both, and neither for a session stopped or
   ended while the page loaded; it never rejects.
 - A request that joins an open question (`join`) only draws attention and selects no tab: nothing
-  limits joins.
+  limits joins. Its `approval_timeout` while the question is still open carries
+  `data: { join: true }`, and the MCP server repeats such a call of `tab_open`, `navigate`,
+  `start_recipe` or `request_sites` for up to `JOIN_WAIT_MS` (10 minutes, at most 60 calls). A
+  call the client cancels keeps a site prompt's one waiter until its current 30 s wait ends.
 - After `showPromptWindow`, for a live session and a question still waiting on that call, `show` and
   `askForSites` arm one check `FRONT_CHECK_MS` (2 s) later, run once the page has connected.
   `SessionGroups.windowInFront` answers `focused !== false` from `windows.get`, true when the read
@@ -209,6 +216,12 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
 - **An early end for joins**: agents would loop, and `foxleash probe`'s 25 retries, which join,
   would last about a minute.
 - **A new error code**: agents already read `approval_timeout` as "still open, call again".
+- **Claude Code channels**: a research preview; a server outside the allowlist needs
+  `--dangerously-load-development-channels`.
+- **The MCP tasks extension**: only recent Claude Code, more protocol, and a plain long call gets
+  the same result there.
+- **Dropping the early end so the first call waits long**: the agent could not tell the user where
+  the question is, and in Claude Code the call blocks 2 minutes before it moves to the background.
 - **Ignoring keys on the buttons**: breaks keyboard operation (WCAG 2.1.1).
 - **A longer delay**: misses a Tab made before arming and slows every answer.
 - **A delay per button from its focus**: every keyboard answer waits a second.
@@ -266,8 +279,8 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
 - A desktop reporting a refused window as focused keeps the 30 s wait; a window that comes forward
   and goes behind within 2 s is not noticed; a tab dragged to another window within 2 s may end the
   wait. With the setting off and a terminal in front, every new question ends the call at about 2 s;
-  a user who allows before the agent calls again is told to ask the agent to retry, whose `tab_open`
-  leaves the answered question's tab behind.
+  a user who allows while no call of the agent waits is told to ask the agent to retry, whose
+  `tab_open` leaves the answered question's tab behind.
 - A keyboard user who Tabs during the second, or after a resize, is refused once and starts again
   from the question (on the propose page with no current version, from the top of the page); Save
   answers a second after the last key typed. A screen reader's own activation answers when armed;

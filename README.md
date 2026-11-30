@@ -165,7 +165,9 @@ Ask your agent to do something in the browser, for example:
 
 Before the agent opens a page on a site you have not approved, Foxleash asks you in that tab
 whether to allow it: this session, always, or not at all. The agent's call waits up to 30
-seconds for your answer. After three refused or closed prompts, a session stops asking.
+seconds for your answer. When it returns first, so the agent can tell you where the question is,
+the agent's next call waits up to 10 minutes, and the agent continues on its own once you answer.
+After three refused or closed prompts, a session stops asking.
 
 At the start of a task, the agent can also ask you on one page to allow the sites the task
 needs, for that session only. After three such pages or recipe pages that you discarded,

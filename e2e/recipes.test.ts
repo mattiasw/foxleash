@@ -56,6 +56,10 @@ const FOCUSED_ANSWER = "document.activeElement?.dataset?.answer ?? null";
 const FOCUS_IN_PAGE = 'document.hasFocus() ? (document.activeElement?.id ?? null) : "outside"';
 // Past the 30 s a request waits for a site prompt's answer.
 const DETACHED_WAIT_MS = 35_000;
+// Past the 30 s one request waits in the extension for a run page's answer.
+const JOIN_PENDING_MS = 35_000;
+// Longer than the harness's 45 s default, for a call that waits for the user's answer.
+const RETRY_TIMEOUT_MS = 120_000;
 const GONE_TIMEOUT_MS = 15_000;
 
 const STORED_RECIPES = `browser.storage.local.get(null).then((items) => JSON.stringify(
@@ -1187,6 +1191,40 @@ describe("recipes the agent proposes, in real Firefox", () => {
     assert.deepEqual(await runContexts(), before);
   });
 
+  test("after an early end, request_sites called again waits past 30 seconds for the answer", {
+    timeout: 150_000,
+  }, async (t) => {
+    const session = await connected(t);
+    const result = await answeredAfterEarlyEnd(t, session, "request_sites", {
+      sites: [fixtures.site],
+    });
+    assert.deepEqual(parseResult(result), {
+      asked: true,
+      allowed: [fixtures.site],
+      blocked: [],
+      refused: [],
+    });
+  });
+
+  test("after an early end, start_recipe called again waits past 30 seconds for the answer", {
+    timeout: 150_000,
+  }, async (t) => {
+    await harness.seedSettings({
+      "recipe:Waited trip": { ...storedRecipe("Waited trip", "Open it."), sites: [fixtures.site] },
+    });
+    t.after(() => removeStored(["recipe:Waited trip"]));
+    const session = await connected(t);
+    const result = await answeredAfterEarlyEnd(t, session, "start_recipe", {
+      name: "Waited trip",
+    });
+    assert.deepEqual(parseResult(result), {
+      asked: true,
+      allowed: [fixtures.site],
+      blocked: [],
+      refused: [],
+    });
+  });
+
   test("while a request page is open the session opens no other page; the same sites share it", async (t) => {
     await harness.seedSettings({
       "recipe:Busy trip": { ...storedRecipe("Busy trip", "Open it."), sites: [fixtures.site] },
@@ -1330,6 +1368,43 @@ describe("recipes the agent proposes, in real Firefox", () => {
     t.after(() => session.close());
     await harness.waitUntilReady(session);
     return session;
+  }
+
+  /**
+   * Opens the run page with its window behind another, so the call ends early, then calls again
+   * and checks that the call is still waiting past one 30 s wait in the extension; then the user
+   * allows, and the call's successful result text is returned.
+   */
+  async function answeredAfterEarlyEnd(
+    t: TestContext,
+    session: Session,
+    name: "request_sites" | "start_recipe",
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    // The session's group in the user's window, which another window then covers: Foxleash only
+    // draws attention to it, so the page stays behind.
+    await harness.ok(session, "tab_open");
+    const front = await firefox.openWindow();
+    t.after(() => firefox.closeContext(front));
+    await firefox.activate(front);
+    const existing = await runContexts();
+    const first = pending(harness.call(session, name, args));
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    const early = await first;
+    assert.equal(early.isError, true, early.text);
+    assert.ok(early.text.includes("window is not in front"), early.text);
+
+    const retry = pending(harness.call(session, name, args, RETRY_TIMEOUT_MS));
+    await stillPending(retry, JOIN_PENDING_MS);
+
+    // The first click focuses the window and does not answer.
+    await firefox.click(page, ALLOW);
+    await waitForStatus(page, UNARMED);
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await retry;
+    assert.equal(result.isError, false, result.text);
+    return result.text;
   }
 
   /** Proposes and waits until the new page shows the proposal. */
