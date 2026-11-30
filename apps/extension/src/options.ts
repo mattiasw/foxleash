@@ -32,11 +32,13 @@ import {
 } from "./settings.ts";
 import { parseBlocklist } from "./site.ts";
 import type { SessionAnswers } from "./site-access.ts";
+import { showTemporaryRelease } from "./temporary-release.ts";
 import { watchWebsiteAccess } from "./website-access.ts";
 
 declare const browser: SettingsBrowser & {
   runtime: Pick<BrowserApi["runtime"], "sendMessage">;
   permissions: Pick<BrowserApi["permissions"], "contains" | "request" | "onAdded" | "onRemoved">;
+  management: Pick<BrowserApi["management"], "getSelf">;
 };
 
 const READ_FAILED = "Could not read Foxleash's settings.";
@@ -155,6 +157,13 @@ watchWebsiteAccess({
   beforeChange: (hiding) => {
     if (hiding && websiteAccess.contains(document.activeElement)) websiteAccessStatus.focus();
   },
+});
+void showTemporaryRelease({
+  elements: {
+    warning: element("temporary-release"),
+    steps: element("temporary-release-steps"),
+  },
+  browser,
 });
 // The background has no event for changed answers; coming back to the page reads them again.
 window.addEventListener("focus", refreshAnswers);

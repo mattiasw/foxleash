@@ -99,6 +99,10 @@ export interface BrowserApi {
     };
     onChanged: BrowserEvent<(changes: Record<string, StorageChange>, areaName: string) => void>;
   };
+  management: {
+    /** Needs no `management` permission. `installType` is "development" for a temporary add-on. */
+    getSelf(): Promise<{ id: string; installType: string }>;
+  };
   scripting: {
     executeScript<Args extends unknown[], Result>(injection: {
       target: { tabId: number; frameIds?: number[] };

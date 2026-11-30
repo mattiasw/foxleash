@@ -2,6 +2,9 @@
 
 **Status:** Accepted, 2026-11-29.
 
+Amended 2026-11-30: the release build warns when it runs as a temporary add-on, since `dist/`
+still gets loaded by mistake and nothing told the user.
+
 ## Context
 
 A developer or tester tries a build of the checkout by loading it as a temporary add-on, with
@@ -30,6 +33,10 @@ checkout (`program.kind === "source"`, `npm run setup`). A setup from the npm pa
 (`npx foxleash setup`) admits only `foxleash@mattiasw.com`, and since it writes the native
 manifest whole, it drops a dev id an earlier checkout setup wrote.
 
+Run as a temporary add-on (`management.getSelf()`), the release build warns on its welcome and
+settings pages and opens the welcome page once per temporary load, not on its reloads, guarded by
+a stored flag it removes when installed normally.
+
 ## Alternatives rejected
 
 - Loading `dist/` under the release id: removing it deletes the installed add-on's data, as
@@ -39,6 +46,9 @@ manifest whole, it drops a dev id an earlier checkout setup wrote.
   in that profile.
 - Admitting the dev id from the npm package's setup too: the id is not held on AMO, so any add-on
   could be signed under it and reach the host of every user.
+- Deciding by `runtime.onInstalled`'s reason: every temporary reload fires "update", and an older
+  version loaded over the installed one fires nothing (Firefox 160, `ext-runtime.js`).
+- A toolbar badge: per-tab badges fall back to the indicator's global one.
 
 ## Consequences
 

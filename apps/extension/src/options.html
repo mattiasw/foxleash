@@ -9,6 +9,22 @@
   <body>
     <main>
       <h1>Foxleash settings</h1>
+      <section id="temporary-release" aria-labelledby="temporary-release-heading" hidden>
+        <h2 id="temporary-release-heading">This is a temporary Foxleash with the installed Foxleash's
+          add-on id</h2>
+        <p>It was loaded as a temporary add-on, for example from about:debugging, and has the same
+          add-on id as Foxleash from Firefox Add-ons. If that Foxleash is also installed in this
+          Firefox, this copy uses its storage, and when you remove this copy in about:debugging,
+          Firefox deletes the installed Foxleash's recipes and settings and turns off its access to
+          all websites. This happens however briefly this copy ran. Firefox also removes this copy
+          when it quits.</p>
+        <p>Before you remove it or quit Firefox, copy down your recipes and settings from
+          this page. If they are gone afterwards, add them again, and if Foxleash no longer has
+          access to all websites, <span id="temporary-release-steps"></span>.</p>
+        <p>To try a build of Foxleash next to the installed one, run <code>npm run build:dev</code>
+          and load <code>apps/extension/dist-dev/manifest.json</code> instead. It shows as Foxleash
+          (dev) and has storage of its own.</p>
+      </section>
       <section id="website-access" aria-labelledby="website-access-heading" hidden>
         <h2 id="website-access-heading">Access to websites</h2>
         <p>Firefox is not giving Foxleash access to all websites. On a site Firefox withholds,

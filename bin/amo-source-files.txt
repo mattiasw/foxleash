@@ -77,6 +77,7 @@ apps/extension/src/settings.ts
 apps/extension/src/site-access.ts
 apps/extension/src/site.ts
 apps/extension/src/tab-navigations.ts
+apps/extension/src/temporary-release.ts
 apps/extension/src/uploads.ts
 apps/extension/src/url-credentials.ts
 apps/extension/src/wait-for-load.ts

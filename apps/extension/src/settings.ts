@@ -18,6 +18,9 @@ export const TAG_MARK_KEY = "tagMark";
 /** The agent tab groups session-groups.ts remembers across restarts; not a setting. */
 export const SESSION_GROUPS_KEY = "sessionGroups";
 
+/** Set once the release build, loaded as a temporary add-on, opened its welcome page; not a setting. */
+export const TEMPORARY_WARNING_KEY = "temporaryWarning";
+
 const BLOCKLIST_KEY = "blocklist";
 const SESSION_WINDOW_KEY = "sessionWindow";
 
@@ -51,7 +54,12 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
       if (!sessionWindow) warn({ event: "ignored_setting", key });
       continue;
     }
-    if (key.startsWith(RECIPE_KEY_PREFIX) || key === TAG_MARK_KEY || key === SESSION_GROUPS_KEY) {
+    if (
+      key.startsWith(RECIPE_KEY_PREFIX) ||
+      key === TAG_MARK_KEY ||
+      key === SESSION_GROUPS_KEY ||
+      key === TEMPORARY_WARNING_KEY
+    ) {
       continue;
     }
     const site = grantedSite(key, items[key]);

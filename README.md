@@ -118,6 +118,12 @@ This runs the program from the checkout instead of a copy, with the same options
 (`npm run setup -- --no-claude`). Check with `npm run doctor`, update with
 `git pull && npm ci && npm run setup`, and remove with `npm run teardown`.
 
+To try changes to the add-on next to the installed one, run `npm run build:dev` and load
+`apps/extension/dist-dev/manifest.json`, which shows as Foxleash (dev). Never load
+`apps/extension/dist/`: that build has the installed add-on's id, and removing it deletes that
+add-on's recipes and settings. See
+[Loading a build next to the installed add-on](docs/development.md#loading-a-build-next-to-the-installed-add-on).
+
 ### Firefox from Snap or Flatpak
 
 Both builds ask your desktop to start the Foxleash program for them. Ubuntu adds this to its

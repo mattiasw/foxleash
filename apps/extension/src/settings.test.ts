@@ -13,6 +13,7 @@ import {
   saveBlocklist,
   saveSessionWindow,
   TAG_MARK_KEY,
+  TEMPORARY_WARNING_KEY,
 } from "./settings.ts";
 
 const GRANT = { grantedAt: "2026-01-02T03:04:05.000Z" };
@@ -144,6 +145,21 @@ describe("readSettings", () => {
     });
     assert.deepEqual(warnings(), []);
     assert.equal(TAG_MARK_KEY, "tagMark");
+  });
+
+  it("skips the temporary-load warning flag without a warning", async (t) => {
+    const { fake, warnings } = setup(t);
+    await fake.browser.storage.local.set({
+      [TEMPORARY_WARNING_KEY]: true,
+      "site:https://a.example": GRANT,
+    });
+    assert.deepEqual(await readSettings(fake.browser), {
+      sites: ["https://a.example"],
+      blocklist: undefined,
+      sessionWindow: false,
+    });
+    assert.deepEqual(warnings(), []);
+    assert.equal(TEMPORARY_WARNING_KEY, "temporaryWarning");
   });
 
   it("skips the remembered tab groups without a warning", async (t) => {

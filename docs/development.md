@@ -248,6 +248,11 @@ installed add-on's id uses that id's storage, and removing it with Remove in `ab
 deletes that id's storage, with its recipes and settings, and revokes its optional permissions.
 Firefox also removes a temporary add-on when it quits.
 
+A `dist/` build loaded as a temporary add-on warns about this on its welcome and settings pages,
+and opens its welcome page by itself once when loaded, not on a reload. The end-to-end tests and
+`npm run dev` load `dist/` the same way, in profiles of their own, so they show the warning too,
+harmlessly.
+
 With both add-ons running, each one's host listens on a socket of its own. An MCP server that
 has no host yet tries the sockets newest first, by the socket file's modification time, and
 keeps the first host that answers its hello with a welcome within 2 seconds. It keeps that host

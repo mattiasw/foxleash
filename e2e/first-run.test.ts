@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { NODE_REQUIREMENT, SETUP_COMMAND } from "@foxleash/protocol";
+import { ALL_WEBSITES_ACCESS_STEPS, NODE_REQUIREMENT, SETUP_COMMAND } from "@foxleash/protocol";
 import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { createHarness, EXTENSION_DIST, type Harness } from "./harness.ts";
 
@@ -21,6 +21,12 @@ const PROGRAM_STATE = `JSON.stringify({
   requirement: document.getElementById("program-requirement").textContent,
   marked: window.firstRunMark === true,
 })`;
+
+// The warning's text once it shows, else null.
+const TEMPORARY_WARNING = `(() => {
+  const warning = document.getElementById("temporary-release");
+  return warning.hidden ? null : warning.textContent;
+})()`;
 
 interface ProgramState {
   status: string;
@@ -71,6 +77,28 @@ describe("the first-run page, in real Firefox", () => {
     assertConnected(await waitForStatus(welcome, CONNECTED, PAGE_TIMEOUT_MS));
   });
 
+  // The harness loads dist/, the release build, as a temporary add-on: the case the warning is for.
+  test("the release build loaded as a temporary add-on warns on both pages", {
+    timeout: 60_000,
+  }, async () => {
+    const welcome = await harness.pageContext("welcome.html");
+    assertTemporaryWarning(await waitForTemporaryWarning(welcome));
+    const settings = await harness.settingsPage();
+    assertTemporaryWarning(await waitForTemporaryWarning(settings));
+  });
+
+  async function waitForTemporaryWarning(context: string): Promise<string> {
+    return pollUntil(
+      async () => {
+        const text = await firefox.evaluate(context, TEMPORARY_WARNING);
+        if (typeof text === "string") return text;
+        throw new Error("the temporary add-on warning is hidden");
+      },
+      PAGE_TIMEOUT_MS,
+      "the page to show the temporary add-on warning",
+    );
+  }
+
   async function waitForStatus(context: string, start: string, ms: number): Promise<ProgramState> {
     return pollUntil(
       async () => {
@@ -115,4 +143,9 @@ function assertMissing(state: ProgramState): void {
 function assertConnected(state: ProgramState): void {
   assert.equal(state.marked, true, "the page was reloaded");
   assert.equal(state.setupHidden, true);
+}
+
+function assertTemporaryWarning(text: string): void {
+  assert.ok(text.includes("apps/extension/dist-dev/manifest.json"), text);
+  assert.ok(text.includes(ALL_WEBSITES_ACCESS_STEPS), text);
 }

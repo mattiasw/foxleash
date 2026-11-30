@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A Foxleash build loaded as a temporary add-on under the installed add-on's id, for example from
+  about:debugging, now warns on its welcome and settings pages that removing it deletes the
+  installed Foxleash's recipes and settings and turns off its access to all websites, and points
+  to the dev build to load instead. It opens its welcome page by itself when loaded.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added

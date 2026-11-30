@@ -58,6 +58,8 @@ const SETTINGS_SHOWN = JSON.stringify({
   addonUpdateHidden: true,
   answersHidden: false,
 });
+const TEMPORARY_RELEASE_HIDDEN = 'document.getElementById("temporary-release").hidden';
+const HIDE_TEMPORARY_RELEASE = 'document.getElementById("temporary-release").hidden = true';
 
 // biome-ignore lint/suspicious/noUndeclaredEnvVars: npm runs this script, not a turbo task
 const display = process.env.DISPLAY;
@@ -117,6 +119,16 @@ try {
     PAGE_TIMEOUT_MS,
     "the settings page to show the connected program and the running session",
   );
+  // This run loads dist/ as a temporary add-on; the listing shows the page as an install shows it.
+  await pollUntil(
+    async () => {
+      if ((await firefox.evaluate(settings, TEMPORARY_RELEASE_HIDDEN)) === false) return true;
+      throw new Error("the temporary add-on warning is hidden");
+    },
+    PAGE_TIMEOUT_MS,
+    "the settings page to show the temporary add-on warning",
+  );
+  await firefox.evaluate(settings, HIDE_TEMPORARY_RELEASE);
   await drawn(firefox, settings);
   capture(display, harness.root, SETTINGS_SHOT);
 

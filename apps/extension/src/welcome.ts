@@ -1,8 +1,12 @@
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { element } from "./page-ui.ts";
 import { watchProgram } from "./program-status.ts";
+import { showTemporaryRelease } from "./temporary-release.ts";
 
-declare const browser: { runtime: Pick<BrowserApi["runtime"], "sendMessage"> };
+declare const browser: {
+  runtime: Pick<BrowserApi["runtime"], "sendMessage">;
+  management: Pick<BrowserApi["management"], "getSelf">;
+};
 
 // Wrapped: Firefox's setTimeout throws when called on anything but the window.
 const timers: Timers<ReturnType<typeof setTimeout>> = {
@@ -24,4 +28,11 @@ watchProgram({
   browser,
   page: document,
   timers,
+});
+void showTemporaryRelease({
+  elements: {
+    warning: element("temporary-release", "welcome page"),
+    steps: element("temporary-release-steps", "welcome page"),
+  },
+  browser,
 });

@@ -51,6 +51,8 @@ export interface FakeBrowser {
    * `<all_urls>` as `setAllUrls(true)` does when the request names it.
    */
   requestAnswer: boolean | Error;
+  /** What `management.getSelf` resolves to, or rejects with when an Error. */
+  self: { id: string; installType: string } | Error;
   version: string;
   /** How many times `runtime.openOptionsPage` ran. */
   optionsPageOpened: number;
@@ -698,6 +700,13 @@ export function createFakeBrowser(): FakeBrowser {
       },
       onChanged: onStorageChanged,
     },
+    management: {
+      getSelf: () => {
+        const self = fake.self;
+        if (self instanceof Error) return Promise.reject(self);
+        return Promise.resolve({ ...self });
+      },
+    },
     scripting: {
       executeScript,
       insertCSS,
@@ -790,6 +799,7 @@ export function createFakeBrowser(): FakeBrowser {
     permissionChecks: [],
     permissionRequests: [],
     requestAnswer: true,
+    self: { id: FAKE_EXTENSION_ID, installType: "normal" },
     version: "0.1.0",
     optionsPageOpened: 0,
     badgeText: new Map(),
