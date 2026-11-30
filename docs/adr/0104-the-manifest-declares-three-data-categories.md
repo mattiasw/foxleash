@@ -11,6 +11,11 @@ program, which printed it in the probe report. Mozilla's page puts "Device and b
 `technicalAndInteraction`, which none of the three declared categories covers, and a test in
 `apps/extension/lint.test.ts` now fails when the extension's source reads such details.
 
+Amended 2026-11-30: records why what the connection and the tools need to work adds no category,
+and that a result can name the site of a user's own download. The listing's data section now says
+both, and the test covers every `navigator` and `screen` property, the pixel ratio, the interface
+language and the time zone.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
@@ -71,9 +76,12 @@ response text and console messages.
   `healthInfo` and `financialAndPaymentInfo`. Any page can show any kind of data, so the same
   reasoning would add every category, and the declaration would say nothing.
 - Declaring `websiteActivity` or `searchTerms`. Foxleash sends no record of the user's own
-  scrolling, clicks or typing: the clicks and typing in its results are the agent's. A search the
-  user made reaches the agent only as a tab's address or what its page shows, which
-  `browsingActivity` and `websiteContent` cover.
+  scrolling, clicks or typing: the clicks and typing in its results are the agent's. The file
+  guard cannot tell a user's own download from a page's, so an action's result can list, by its
+  site, a file the user saved from a site that an agent's tab shows
+  ([0081](0081-session-tabs-cancel-files-from-sites-the-session-may-not-act-on.md)); that site is
+  `browsingActivity`. A search the user made reaches the agent only as a tab's address or what its
+  page shows, which `browsingActivity` and `websiteContent` cover.
 - Declaring `none`. Foxleash does send website content, browsing activity and data that can carry
   sign-in details to the local program.
 - Making a category optional. Nothing Foxleash sends is optional per category, and its tools need
@@ -82,6 +90,13 @@ response text and console messages.
   "cannot be required", so it would add a choice to Firefox's install prompt, and code that asks
   for it, for one line of a diagnostic report. The `User-Agent` header among a page's network
   requests is request information, which `websiteContent` covers.
+- Declaring `technicalAndInteraction` for what the connection and the tools need to work: the
+  extension's version, protocol numbers and whether it may access all websites, sent at each
+  connect; the user's answers about sites and whether a site is on the blocklist, in the results
+  and errors of the calls that asked; the window's size after `resize_window`; and when a recipe
+  was saved. Mozilla's Add-on Policies say of this category that "The add-on functionality must
+  not be restricted if the user declines transmission of this data", so it cannot mean data a
+  function does not work without. The sites in those answers are `browsingActivity`.
 
 ## Consequences
 

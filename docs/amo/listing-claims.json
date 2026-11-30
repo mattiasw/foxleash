@@ -651,6 +651,31 @@
           "contains": "error.code === \"sign_in_needed\""
         }
       ]
+    },
+    {
+      "listing": "The only network connections it makes itself are the agent's downloads, and a lookup of Foxleash's newest version in the npm registry when you run the program's setup or doctor command",
+      "evidence": [
+        {
+          "file": "apps/extension/src/downloads.ts",
+          "contains": "await fetch(url, { credentials: \"include\""
+        },
+        {
+          "file": "apps/extension/lint.test.ts",
+          "contains": "opens a network connection only for a download"
+        },
+        {
+          "file": "apps/server/src/newest-release.ts",
+          "contains": "run(\"npm\", [\"view\", \"foxleash\", \"dist-tags\""
+        },
+        {
+          "file": "apps/server/src/connections.test.ts",
+          "contains": "runs no other command than claude, firefox and npm view"
+        },
+        {
+          "file": "apps/server/src/connections.test.ts",
+          "contains": "opens no network connection of its own"
+        }
+      ]
     }
   ]
 }

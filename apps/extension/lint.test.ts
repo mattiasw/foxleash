@@ -301,18 +301,36 @@ describe("manifest.json", () => {
 
 describe("the extension's source", () => {
   // Technical data, which none of the data categories the manifest declares covers.
-  const BROWSER_DETAILS = /\bnavigator\.(userAgent|platform|oscpu)|\bget(Browser|Platform)Info\b/;
+  const BROWSER_DETAILS =
+    /\bnavigator\.|\bscreen\.[a-zA-Z]|\bdevicePixelRatio\b|\bgetUILanguage\b|\bresolvedOptions\(|\bget(Browser|Platform)Info\b/;
+  // docs/amo/listing.md says which network connections Foxleash makes itself: another one
+  // changes that sentence too.
+  const CONNECTION = /\bfetch\(|\b(XMLHttpRequest|WebSocket|EventSource)\(|\bsendBeacon\b/;
 
   test("reads no browser or device details", async () => {
-    const dir = join(import.meta.dirname, "src");
-    const found: string[] = [];
-    for (const name of await readdir(dir, { recursive: true })) {
-      if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
-      if (BROWSER_DETAILS.test(await readFile(join(dir, name), "utf8"))) found.push(name);
-    }
-    assert.deepEqual(found, []);
+    assert.deepEqual(await sourceLines(BROWSER_DETAILS), []);
+  });
+
+  test("opens a network connection only for a download", async () => {
+    assert.deepEqual(await sourceLines(CONNECTION), [
+      "background.ts: fetch: (url, init) => fetch(url, init),",
+      'downloads.ts: response = await fetch(url, { credentials: "include", cache: "no-store", signal });',
+    ]);
   });
 });
+
+/** The lines of the extension's own source, tests left out, that match, each after its file. */
+async function sourceLines(pattern: RegExp): Promise<string[]> {
+  const dir = join(import.meta.dirname, "src");
+  const found: string[] = [];
+  for (const name of (await readdir(dir, { recursive: true })).sort()) {
+    if (!name.endsWith(".ts") || name.endsWith(".test.ts")) continue;
+    for (const line of (await readFile(join(dir, name), "utf8")).split("\n")) {
+      if (pattern.test(line)) found.push(`${name}: ${line.trim()}`);
+    }
+  }
+  return found;
+}
 
 async function geckoSettings(): Promise<object> {
   const settings = await browserSpecificSettings();

@@ -2,6 +2,9 @@
 
 **Status:** Accepted, 2026-10-30.
 
+Amended 2026-11-30: recipes add no data category because Mozilla's taxonomy has none for them,
+not because they stay on the computer: Mozilla's policies count data sent to a native application.
+
 ## Context
 
 A recipe is text the user keeps in Foxleash: a name, a one-line description, the sites it uses
@@ -57,9 +60,12 @@ U+E012F, a published way to hide bytes, passed it, as did runs of zero width joi
 - A save checks that the stored recipe's `savedAt` is still the one the editor opened, instead
   of a lock: a recipe changed or deleted meanwhile is refused with a message. The save itself
   runs `checkRecipe` and stores its result, so no caller can write a recipe the rules refuse.
-- No `data_collection_permissions` category is added: recipes are the user's own notes, which
-  the user writes or approves for the user's own local program; the extension collects nothing
-  on its own, and the listing's data section describes them.
+- No `data_collection_permissions` category is added. Mozilla's Add-on Policies "apply to any
+  data sent to the native application as well", so that recipes go only to the user's own local
+  program is no reason. The reason is the taxonomy
+  ([0104](0104-the-manifest-declares-three-data-categories.md)): it has no category for
+  instructions the user writes or approves, and the sites a recipe names are `browsingActivity`,
+  which the manifest declares. The listing's data section describes them.
 
 ## Alternatives rejected
 

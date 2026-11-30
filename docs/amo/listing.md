@@ -110,7 +110,7 @@ Foxleash does not work on Firefox for Android. It does not run in Firefox's priv
 
 If your agent can also run programs on your computer, it can talk to the Foxleash program directly, and then some of Foxleash's checks do not apply to it, as the privacy policy describes. Your agent's own permission settings still apply on top of this, but do not rely on them alone. Avoid using Foxleash on sites where a mistake is costly (banking, health records, admin panels with destructive actions), and stay nearby while it works.
 
-What the agent asks for goes from the extension to the Foxleash program on your computer and from there to the agent, which may send it on to its model provider. Apart from what the agent opens, downloads, types, uploads and submits in web pages on your behalf, Foxleash itself sends nothing anywhere else. The privacy policy on this add-on's page has the details.
+What the agent asks for goes from the extension to the Foxleash program on your computer and from there to the agent, which may send it on to its model provider. Apart from what the agent opens, downloads, types, uploads and submits in web pages on your behalf, Foxleash itself sends nothing anywhere else, except that the program's setup and doctor commands ask the npm registry which Foxleash version is the newest. The privacy policy on this add-on's page has the details.
 
 For developers: Foxleash works with Claude Code or any other MCP client.
 
@@ -144,7 +144,7 @@ To test: Linux, Node.js 24 or later and an MCP client such as Claude Code; npx f
 
 When your AI agent asks, the extension sends page content and browsing activity to the Foxleash program on your computer, which passes it to the agent. The agent may send it on to its model provider (for a cloud model, the company that runs it), under that provider's terms, which Foxleash does not control.
 
-Foxleash uses this data to answer the agent's requests and for its own checks. It has no servers, accounts, analytics or telemetry, and no AI model. The only network connections it makes itself are the agent's downloads.
+Foxleash uses this data to answer the agent's requests and for its own checks. It has no servers, accounts, analytics or telemetry, and no AI model. The only network connections it makes itself are the agent's downloads, and a lookup of Foxleash's newest version in the npm registry when you run the program's setup or doctor command.
 
 The extension declares these kinds of data to Firefox:
 
@@ -152,17 +152,19 @@ The extension declares these kinds of data to Firefox:
 - Browsing activity (browsingActivity): the addresses and titles of the agent's tabs on approved sites, and the site address of its other tabs. Its tabs are those in its tab group: tabs it opens, tabs you move into the group and tabs its pages open.
 - Authentication information (authenticationInfo): declared because the data above can carry account details, passwords or sign-in tokens. Foxleash hides or redacts some of these, not all.
 
+Each time it connects, the extension also tells the program its own version and whether you let it access all websites. The agent also learns which of the sites it asked for you allowed or refused, whether a site is on the blocklist, and the size of its window after it resizes it.
+
 The agent's actions also send and save data:
 
 - What the agent puts in an address, types, submits or uploads in a page goes to that website, and wherever that page sends it. Uploads come from folders on your computer, by default the agent's working folder and your desktop's download folder.
 - When an address the agent opens redirects to another site, Firefox sends that site your cookies for it. A page on an approved site can also load an address the agent gave it on another site, which gets that address with whatever the agent put in it, without Foxleash asking you.
 - A download requests the file's address and those it redirects to, with your cookies for their sites, and an http:// address over plain http, so the file and your cookies not marked Secure travel unencrypted. The file is saved in your Firefox download folder as the site sent it, nothing hidden or redacted, and the agent gets its path and size and can read it with its own tools.
 - A screenshot the agent saves becomes a PNG file in its working folder.
-- A page in the agent's tabs can load a file from another site. Foxleash stops some such loads, but the request still reaches that site, with the cookies Firefox sends for it. Sometimes Foxleash also cancels and removes a download of your own, in any tab.
+- A page in the agent's tabs can load a file from another site. Foxleash stops some such loads, but the request still reaches that site, with the cookies Firefox sends for it. Sometimes Foxleash also cancels and removes a download of your own, in any tab, and the agent can then learn which site the file came from.
 
-The extension keeps your settings, the sites you allowed always, the blocklist, your saved recipes (name, description, sites, steps) and a list of the agent's tab groups in local storage in your Firefox profile, which Firefox does not sync. Sites you allowed or refused for one session stay in memory only, at most until Firefox restarts or Foxleash is updated or reloaded. On the extension's settings page you can revoke a site you allowed always, edit the blocklist, edit and delete recipes, and stop a running session.
+The extension keeps your settings, the sites you allowed always, the blocklist, your saved recipes (name, description, sites, steps and when you saved each), a list of the agent's tab groups and a counter it numbers pages with in local storage in your Firefox profile, which Firefox does not sync. Sites you allowed or refused for one session stay in memory only, at most until Firefox restarts or Foxleash is updated or reloaded. Your unsaved changes to a recipe the agent proposed are kept with that tab until you save or discard the recipe. On the extension's settings page you can revoke a site you allowed always, edit the blocklist, edit and delete recipes, and stop a running session.
 
-When the agent asks, it gets your saved recipes: text you wrote or approved, kept on this computer and handed only to your own agent program, so the add-on declares no further data collection category for them.
+When the agent asks, it gets your saved recipes: text you wrote or approved, and when you saved each. The sites a recipe names are browsing activity, declared above. Firefox's list of data kinds has none for instructions you write yourself, so the add-on declares no further kind for them.
 
 If your agent can also run programs on your computer, it can talk to the Foxleash program directly. It then gets its own session, which can use every site you allowed always without asking you, and some checks, such as the upload folders and the refusal of key files, do not apply to it. More in https://github.com/mattiasw/foxleash/blob/main/docs/security.md#the-risk
 
