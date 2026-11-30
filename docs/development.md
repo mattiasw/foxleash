@@ -603,6 +603,19 @@ program it points the launcher and Claude Code at depends on the file the comman
   `foxleash.mjs`, so a host Firefox starts meanwhile runs the old file or the new one. A
   failed copy leaves the launcher, the manifest and the registration as they were.
 
+On macOS, setup writes the native manifest to
+`<account home>/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json`, where
+the account's home folder is the one `os.userInfo()` gives: Firefox finds that `Library` folder
+through the system, not through `HOME`. The launcher and the copy go to
+`Library/Application Support/foxleash/` in the folder `HOME` names, by its real path with
+symlinks resolved, so they follow `HOME` as on Linux. When `HOME` is not the account's home
+folder, setup says so after writing the manifest, and doctor warns about it; since every Firefox
+of the account then runs a launcher under `HOME`, setup first refuses, before writing anything,
+when a folder above `HOME` belongs to neither you nor root or can be written by others without
+being sticky (as `/tmp` is), or when `HOME` or an existing folder on the way to the launcher
+(`Library`, `Application Support`, `foxleash`) is not yours or can be written by others, or such
+a folder is a symlink.
+
 The launcher names the absolute path of the Node that ran setup, so rerun setup after
 switching Node versions. Setup then prints the stdio server for other MCP clients as one line
 of JSON, `{"mcpServers":{"foxleash":{"command":"<node>","args":["<program>","mcp"]}}}`, unless
@@ -610,13 +623,16 @@ the Claude Code registration failed, and ends with the doctor command of its rou
 bundle route that command names setup's own version (`npx foxleash@<version> doctor`). It never
 runs doctor itself. `--no-claude` on setup and on uninstall (`npm run teardown -- --no-claude`
 in a checkout) leaves Claude Code's user configuration unchanged. Uninstall removes the
-manifest, the launcher and the copy, then their folder when it is empty.
+manifest, the launcher and the copy, then their folder when it is empty; on macOS it also
+removes the host's `run` folder and the `foxleash` folder above it, each only when empty.
 
 Setup's last step names the add-on's page on Firefox Add-ons (`ADDON_PAGE_URL` in
 `packages/protocol`). `--xpi <path>` opens a local file in Firefox instead, which asks you to
 confirm the installation; under `npm run setup` a relative path resolves against the directory
 `npm run` was started from, otherwise against the current directory. `--no-extension` skips the
-step. Firefox is started detached, so setup neither waits for it nor stops it.
+step. Firefox is started detached, so setup neither waits for it nor stops it. On macOS, where
+`firefox` is not on PATH, `--xpi` starts nothing and prints `Open <path> in Firefox to install
+the extension` instead.
 
 Run from the bundle, setup then asks npm for the newest release with
 `npm view foxleash dist-tags --json --fetch-retries=0` (at most 15 s), after the extension step
@@ -631,6 +647,17 @@ The host listens on `<socket directory>/<pid>.sock`. The socket directory is the
 `$XDG_RUNTIME_DIR/foxleash` and `/run/user/<uid>/foxleash` whose base directory (that is,
 `$XDG_RUNTIME_DIR` or `/run/user/<uid>`) is a real directory owned by you with no group or
 other permission bits, else `/tmp/foxleash-<uid>`.
+
+On macOS the order is `$XDG_RUNTIME_DIR/foxleash` (the same rules), then
+`<account home>/Library/Application Support/foxleash/run`, then `/tmp/foxleash-<uid>`; there is
+no `/run/user`. The `Application Support` candidate is skipped when the longest socket path in
+it, `<dir>/2147483647.sock`, would be over 103 bytes (macOS's `sun_path` holds 104 with the
+terminating NUL), when the account's home folder, its `Library` or `Application Support` exists
+and is not yours, can be written by others or (below the home folder) is a symlink, or when its
+`foxleash` or `run` folder exists and is not a private folder of yours. The host creates
+`foxleash`, then `run`, one level at a time with mode 0700 and checks each; it never creates
+`Application Support` itself. The MCP server and doctor check the `foxleash` folder too before
+they trust anything in `run`.
 
 Foxleash creates the socket directory with mode 0700. It refuses one that is a symlink, belongs
 to another user, or has group or other permission bits, and it never changes an existing
@@ -670,7 +697,10 @@ current state. When the extension's version differs from its host's on protocols
 together, doctor warns and names the older part and its update; the host and the extension log
 the same sentence, and nothing is refused for it. When the socket directory does not exist or
 no host answered, and `~/.var/app/org.mozilla.firefox` is a folder, doctor prints the
-`about:config` step for Firefox from Flatpak under that FAIL line.
+`about:config` step for Firefox from Flatpak under that FAIL line; that step is Linux only. On
+macOS, when the socket directory came from `XDG_RUNTIME_DIR` and no host is there, doctor warns
+that a Firefox started from the Dock does not get a variable set in a shell profile, so its host
+listens elsewhere.
 
 Run from the bundle, doctor's first line is the release line: it asks npm for the newest release
 as setup does, and warns, with the override commands for `setup` and `doctor`, when it is older

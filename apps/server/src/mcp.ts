@@ -4,8 +4,9 @@ import type { Readable, Writable } from "node:stream";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Bridge } from "./bridge.ts";
-import { INSTRUCTIONS } from "./instructions.ts";
+import { instructions } from "./instructions.ts";
 import { createLog, type Log } from "./log.ts";
+import { type Platform, SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
 import { registerPrompts } from "./prompts.ts";
 import { resolveSocketDir } from "./socket-dir.ts";
 import { registerTools, startingFolder, type ToolBridge, type UploadContext } from "./tools.ts";
@@ -17,6 +18,7 @@ export interface McpProcess {
   stdout: Writable;
   stderr: Writable;
   env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
   cwd(): string;
   getuid?: () => number;
 }
@@ -25,6 +27,7 @@ export interface McpOptions {
   stdin: Readable;
   stdout: Writable;
   env: NodeJS.ProcessEnv;
+  system: System;
   uid: number;
   log: Log;
   /** The folder the process started in, undefined when it was removed before then. */
@@ -32,7 +35,7 @@ export interface McpOptions {
   home: string;
 }
 
-export async function mcpCommand(proc: McpProcess): Promise<number> {
+export async function mcpCommand(proc: McpProcess, readOsHome?: () => string): Promise<number> {
   let stderrBroken = false;
   // A client that closed our stderr must not turn the next log line into an uncaught EPIPE.
   proc.stderr.on("error", () => {
@@ -44,15 +47,17 @@ export async function mcpCommand(proc: McpProcess): Promise<number> {
       write(message, detail);
     }
   };
-  if (proc.getuid === undefined) {
-    log("The Foxleash MCP server runs on Linux only.");
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    log(`The Foxleash MCP server runs on ${SUPPORTED_SYSTEMS}.`);
     return 1;
   }
   return runMcp({
     stdin: proc.stdin,
     stdout: proc.stdout,
     env: proc.env,
-    uid: proc.getuid(),
+    system: supported.system,
+    uid: supported.uid,
     log,
     cwd: startingFolder(() => proc.cwd()),
     home: homedir(),
@@ -60,9 +65,11 @@ export async function mcpCommand(proc: McpProcess): Promise<number> {
 }
 
 export async function runMcp(options: McpOptions): Promise<number> {
-  const { stdin, stdout, env, uid, log, cwd, home } = options;
+  const { stdin, stdout, env, system, uid, log, cwd, home } = options;
+  const socket = resolveSocketDir(env, uid, system);
   const bridge = new Bridge({
-    socketDir: resolveSocketDir(env, uid).dir,
+    socketDir: socket.dir,
+    socketParent: socket.parent,
     uid,
     version: SERVER_VERSION,
     session: randomUUID(),
@@ -90,6 +97,7 @@ export async function runMcp(options: McpOptions): Promise<number> {
   server = createMcpServer({
     bridge,
     version: SERVER_VERSION,
+    platform: system.platform,
     upload: { folders, cwd, home, log },
   });
   // Also fires when the transport closes itself, e.g. on a line over its 10 MiB buffer.
@@ -120,12 +128,13 @@ export async function runMcp(options: McpOptions): Promise<number> {
 export function createMcpServer(options: {
   bridge: ToolBridge;
   version: string;
+  platform: Platform;
   upload: UploadContext;
   saveFolder?: string;
 }): McpServer {
   const server = new McpServer(
     { name: "foxleash", version: options.version },
-    { instructions: INSTRUCTIONS },
+    { instructions: instructions(options.platform) },
   );
   registerTools(server, options.bridge, options.upload, options.saveFolder);
   registerPrompts(server, options.bridge);

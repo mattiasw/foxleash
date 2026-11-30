@@ -201,6 +201,7 @@ async function start(
   const server = createMcpServer({
     bridge,
     version: "1.2.3",
+    platform: "linux",
     upload: { folders: [], cwd: undefined, home: "/nonexistent", log: () => {} },
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

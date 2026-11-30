@@ -22,6 +22,7 @@ import {
   NATIVE_MESSAGE_LIMIT,
 } from "./framing.ts";
 import { createLog, type Log } from "./log.ts";
+import { SUPPORTED_SYSTEMS, supportedSystem } from "./platform.ts";
 import {
   ensureSocketDir,
   isAlive,
@@ -39,6 +40,7 @@ export interface HostProcess {
   stderr: Writable;
   pid: number;
   env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
   getuid?: () => number;
   on(event: HostSignal | "exit", listener: () => void): unknown;
   off(event: HostSignal | "exit", listener: () => void): unknown;
@@ -49,6 +51,8 @@ export interface HostOptions {
   stdin: Readable;
   stdout: Writable;
   socketDir: string;
+  /** A folder above `socketDir` that the host makes first, as privately. */
+  socketParent?: string | undefined;
   pid: number;
   uid: number;
   version: string;
@@ -97,7 +101,7 @@ const SIGNALS: readonly HostSignal[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 const FORCE_CLOSE_MS = 1000;
 const STDIN_CLOSED = "Firefox closed the native messaging port";
 
-export async function hostCommand(proc: HostProcess): Promise<number> {
+export async function hostCommand(proc: HostProcess, readOsHome?: () => string): Promise<number> {
   let stderrBroken = false;
   // A closed stderr (Firefox gone) must not turn the next log line into an uncaught EPIPE.
   proc.stderr.on("error", () => {
@@ -109,13 +113,14 @@ export async function hostCommand(proc: HostProcess): Promise<number> {
       write(message, detail);
     }
   };
-  if (proc.getuid === undefined) {
-    log("The Foxleash native host runs on Linux only.");
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    log(`The Foxleash native host runs on ${SUPPORTED_SYSTEMS}.`);
     proc.exit(1);
     return 1;
   }
-  const uid = proc.getuid();
-  const { dir, skipped } = resolveSocketDir(proc.env, uid);
+  const { system, uid } = supported;
+  const { dir, parent, skipped } = resolveSocketDir(proc.env, uid, system);
   for (const reason of skipped) {
     log("skipped socket directory", reason);
   }
@@ -123,6 +128,7 @@ export async function hostCommand(proc: HostProcess): Promise<number> {
     stdin: proc.stdin,
     stdout: proc.stdout,
     socketDir: dir,
+    socketParent: parent,
     pid: proc.pid,
     uid,
     version: SERVER_VERSION,
@@ -150,7 +156,7 @@ export async function hostCommand(proc: HostProcess): Promise<number> {
 }
 
 export function runHost(options: HostOptions): Host {
-  const { stdin, stdout, socketDir, pid, uid, version, log } = options;
+  const { stdin, stdout, socketDir, socketParent, pid, uid, version, log } = options;
   const requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
   const path = socketPathIn(socketDir, pid);
   const { promise: done, resolve: settle } = Promise.withResolvers<number>();
@@ -172,6 +178,9 @@ export function runHost(options: HostOptions): Host {
 
   function start(): void {
     try {
+      if (socketParent !== undefined) {
+        ensureSocketDir(socketParent, uid);
+      }
       ensureSocketDir(socketDir, uid);
       sweep();
     } catch (error: unknown) {
@@ -193,7 +202,7 @@ export function runHost(options: HostOptions): Host {
   }
 
   function sweep(): void {
-    for (const entry of listSockets(socketDir, uid)) {
+    for (const entry of listSockets(socketDir, uid, socketParent)) {
       if (!isAlive(entry.pid)) {
         removeFile(entry.path, "cannot remove stale socket");
       }

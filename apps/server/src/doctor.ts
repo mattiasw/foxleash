@@ -30,8 +30,9 @@ import {
   pinnedCommand,
   withOverride,
 } from "./newest-release.ts";
+import { homesDiffer, type System } from "./platform.ts";
 import type { Run } from "./run-command.ts";
-import { checkSocketDir, isAlive, listSockets } from "./socket-dir.ts";
+import { checkSocketDir, isAlive, listSockets, type SocketDirSource } from "./socket-dir.ts";
 
 export type Spawn = (
   command: string,
@@ -41,7 +42,12 @@ export type Spawn = (
 
 export interface DoctorOptions {
   home: string;
+  system: System;
   socketDir: string;
+  /** Which candidate `socketDir` is. */
+  socketSource: SocketDirSource;
+  /** A folder above `socketDir` that must be private too. */
+  socketParent?: string | undefined;
   skipped: readonly string[];
   uid: number;
   version: string;
@@ -203,7 +209,11 @@ function checkManifest(
   report: Report,
   seen: Seen | undefined,
 ): string | undefined {
-  const { manifest } = installPaths(options.home);
+  const homes = homesDiffer(options.home, options.system);
+  if (homes !== undefined) {
+    report.line("warn", "home", homes);
+  }
+  const { manifest } = installPaths(options.home, options.system);
   const fail = (detail: string): void =>
     report.line(
       "FAIL",
@@ -590,30 +600,34 @@ function field(lines: readonly string[], pattern: RegExp): string | undefined {
 }
 
 function checkSocketDirectory(options: DoctorOptions, report: Report): boolean {
-  const { socketDir, skipped, uid } = options;
+  const { socketDir, socketParent, skipped, uid } = options;
   for (const reason of skipped) {
     report.line("warn", "socket directory", `skipped ${reason}`);
   }
-  const check = checkSocketDir(socketDir, uid);
-  if (check.ok) {
-    report.line("ok", "socket directory", socketDir);
-    return true;
+  // The parent first: a folder another user can rename makes everything below it theirs.
+  for (const dir of socketParent === undefined ? [socketDir] : [socketParent, socketDir]) {
+    const check = checkSocketDir(dir, uid);
+    if (check.ok) {
+      continue;
+    }
+    if (check.reason === "does not exist") {
+      report.line(
+        "FAIL",
+        "socket directory",
+        `no host has started yet in ${socketDir}; ${NO_FIREFOX}`,
+      );
+      noHostSteps(options, report);
+    } else {
+      report.line(
+        "FAIL",
+        "socket directory",
+        `${dir} ${check.reason}; remove it and restart Firefox`,
+      );
+    }
+    return false;
   }
-  if (check.reason === "does not exist") {
-    report.line(
-      "FAIL",
-      "socket directory",
-      `no host has started yet in ${socketDir}; ${NO_FIREFOX}`,
-    );
-    flatpakStep(options.home, report);
-  } else {
-    report.line(
-      "FAIL",
-      "socket directory",
-      `${socketDir} ${check.reason}; remove it and restart Firefox`,
-    );
-  }
-  return false;
+  report.line("ok", "socket directory", socketDir);
+  return true;
 }
 
 async function checkHosts(
@@ -621,10 +635,10 @@ async function checkHosts(
   report: Report,
   seen: Seen | undefined,
 ): Promise<void> {
-  const { socketDir, uid } = options;
+  const { socketDir, socketParent, uid } = options;
   let entries: ReturnType<typeof listSockets>;
   try {
-    entries = listSockets(socketDir, uid);
+    entries = listSockets(socketDir, uid, socketParent);
   } catch (error: unknown) {
     report.line("FAIL", "hosts", errorMessage(error));
     return;
@@ -672,7 +686,20 @@ async function checkHosts(
   }
   if (answered === 0) {
     report.line("FAIL", "hosts", `no running host answered in ${socketDir}; ${NO_FIREFOX}`);
+    noHostSteps(options, report);
+  }
+}
+
+/** What may keep Firefox's host away, after a FAIL line saying no host is there. */
+function noHostSteps(options: DoctorOptions, report: Report): void {
+  if (options.system.platform === "linux") {
     flatpakStep(options.home, report);
+  } else if (options.socketSource === "XDG_RUNTIME_DIR") {
+    report.line(
+      "warn",
+      "XDG_RUNTIME_DIR",
+      `${options.socketDir} comes from XDG_RUNTIME_DIR, and a Firefox started from the Dock does not get a variable set in a shell profile, so its host listens elsewhere; unset XDG_RUNTIME_DIR where your MCP client starts, or set it for Firefox too`,
+    );
   }
 }
 

@@ -6,10 +6,13 @@ import {
   COMMANDS,
   type Command,
   type CommandOptions,
+  doctorCommand,
   programOf,
   realDeps,
   runCli,
+  setupCommand,
   USAGE,
+  uninstallCommand,
 } from "./cli.ts";
 
 describe("runCli usage", () => {
@@ -309,6 +312,47 @@ describe("runCli subcommands", () => {
   });
 });
 
+describe("the commands on a system Foxleash does not run on", () => {
+  const systems = [
+    ["Windows", { platform: "win32", env: {} }],
+    ["FreeBSD, which has getuid", { platform: "freebsd", env: {}, getuid: () => 1001 }],
+  ] as const;
+  for (const [name, proc] of systems) {
+    it(`makes doctor fail on ${name}`, async () => {
+      const { deps, stdout, stderr } = setup();
+      assert.equal(await doctorCommand({ noClaude: false }, deps, proc, unread), 1);
+      assert.equal(stdout(), "FAIL platform: Foxleash runs on Linux and macOS\n");
+      assert.equal(stderr(), "");
+    });
+
+    for (const [command, run] of [
+      ["setup", setupCommand],
+      ["uninstall", uninstallCommand],
+    ] as const) {
+      it(`makes ${command} refuse ${name}`, async () => {
+        const { deps, stdout, stderr } = setup();
+        assert.equal(await run({ noClaude: true }, deps, proc, unread), 1);
+        assert.equal(stderr(), "Foxleash runs on Linux and macOS.\n");
+        assert.equal(stdout(), "");
+      });
+    }
+  }
+
+  for (const [command, run] of [
+    ["doctor", doctorCommand],
+    ["setup", setupCommand],
+    ["uninstall", uninstallCommand],
+  ] as const) {
+    it(`makes ${command} read the OS home it is given on macOS`, async () => {
+      const { deps } = setup();
+      const proc = { platform: "darwin", env: {}, getuid: () => 501 } as const;
+      await assert.rejects(async () => run({ noClaude: true }, deps, proc, () => "relative"), {
+        message: 'your account\'s home folder "relative" is not an absolute path',
+      });
+    });
+  }
+});
+
 describe("realDeps", () => {
   it("returns the process streams and the command map", () => {
     const deps = realDeps();
@@ -329,7 +373,7 @@ describe("COMMANDS", () => {
   });
 
   it("registers the doctor command", () => {
-    assert.equal(typeof COMMANDS.get("doctor"), "function");
+    assert.equal(COMMANDS.get("doctor"), doctorCommand);
   });
 
   it("registers the probe command", () => {
@@ -337,8 +381,12 @@ describe("COMMANDS", () => {
   });
 
   it("registers setup, and install as another name for it", () => {
-    assert.equal(typeof COMMANDS.get("setup"), "function");
-    assert.equal(COMMANDS.get("install"), COMMANDS.get("setup"));
+    assert.equal(COMMANDS.get("setup"), setupCommand);
+    assert.equal(COMMANDS.get("install"), setupCommand);
+  });
+
+  it("registers the uninstall command", () => {
+    assert.equal(COMMANDS.get("uninstall"), uninstallCommand);
   });
 });
 
@@ -357,6 +405,10 @@ describe("programOf", () => {
     });
   });
 });
+
+function unread(): string {
+  throw new Error("the OS home was read");
+}
 
 interface Call {
   name: string;

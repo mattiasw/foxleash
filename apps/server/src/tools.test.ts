@@ -5261,8 +5261,8 @@ async function start(
   };
   const server = createMcpServer(
     saveFolder === undefined
-      ? { bridge, version: "1.2.3", upload }
-      : { bridge, version: "1.2.3", upload, saveFolder },
+      ? { bridge, version: "1.2.3", platform: "linux", upload }
+      : { bridge, version: "1.2.3", platform: "linux", upload, saveFolder },
   );
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1.0.0" });

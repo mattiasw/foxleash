@@ -2,6 +2,8 @@
 
 **Status:** Accepted, 2026-10-17. Its exact protocol check is superseded by [0072](0072-the-extension-serves-the-server-of-the-release-before.md), 2026-11-17.
 
+Amended 2026-11-30: the socket directory on macOS, which has no `/run/user`.
+
 ## Context
 
 Foxleash connects an MCP client to a Firefox extension:
@@ -28,6 +30,15 @@ versions.
 The host listens on a Unix socket in `$XDG_RUNTIME_DIR/foxleash/`. It creates that
 directory with mode 0700, and refuses to use it if it belongs to another user or if other
 users can open it. This limits connections to the same user.
+
+On macOS it is `$XDG_RUNTIME_DIR/foxleash` when private, else `foxleash/run` in
+`Library/Application Support` under the account's home folder (not `HOME`, which a Firefox started
+from the Dock may not share), each level made at 0700 and checked, the folders above them
+writable by no one else, else `/tmp/foxleash-<uid>`.
+`/tmp` comes last: any local user can create `/tmp/foxleash-501` first and so keep the host from
+starting, and advice to set `XDG_RUNTIME_DIR` does not reach a Firefox started from the Dock. The
+mode bits do not show macOS ACLs; only the owner or root can add one, to the folder or to one
+above it that passes it down.
 
 Each Firefox instance starts its own host, with its own socket. The MCP server uses the
 most recently started host that answers. `foxleash doctor` lists all of them. When no host
@@ -61,7 +72,7 @@ tab group and acts only on the tabs in it.
 
 ## Consequences
 
-The socket path follows Linux conventions, so only Linux is supported for now.
+The socket path follows Linux and macOS conventions, so other systems are not supported.
 
 Firefox's native messaging limits cap a message from the host to the extension at 1 MB.
 Large payloads in that direction, such as file uploads, are sent in chunks. Messages the

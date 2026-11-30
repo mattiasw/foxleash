@@ -14,6 +14,7 @@ import path from "node:path";
 import { Writable } from "node:stream";
 import { after, describe, it } from "node:test";
 import type { ProbeCheck, ProbeResult } from "@foxleash/protocol";
+import type { System } from "./platform.ts";
 import { parseProbeResult, probeCommand, runProbe } from "./probe.ts";
 import { type ProbeReport, renderMarkdown } from "./probe-report.ts";
 import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
@@ -39,6 +40,7 @@ interface Run {
   stderr: string;
 }
 
+const LINUX: System = { platform: "linux" };
 const uid = currentUid();
 const root = mkdtempSync("/tmp/foxleash-test-");
 const LIMIT = { timeout: 5000 };
@@ -462,21 +464,48 @@ describe("runProbe", () => {
 });
 
 describe("probeCommand", () => {
-  it("refuses to run without process.getuid", LIMIT, async () => {
+  for (const [name, getuid, platform] of [
+    ["Windows", undefined, "win32"],
+    ["FreeBSD, which has getuid", () => uid, "freebsd"],
+    ["Linux without getuid", undefined, "linux"],
+  ] as const) {
+    it(`refuses to run on ${name}`, LIMIT, async () => {
+      const stderr = collector();
+      const stdout = collector();
+      const code = await probeCommand(
+        {
+          urls: ["https://a.example/"],
+          out: undefined,
+          stdout: stdout.stream,
+          stderr: stderr.stream,
+        },
+        getuid === undefined
+          ? { env: {}, platform, cwd: () => root }
+          : { env: {}, platform, cwd: () => root, getuid },
+        unreadOsHome,
+      );
+      assert.equal(code, 1);
+      assert.equal(stderr.text(), "foxleash probe runs on Linux and macOS.\n");
+      assert.equal(stdout.text(), "");
+    });
+  }
+
+  it("finds the host in Application Support under the OS home on macOS", LIMIT, async () => {
+    const base = privateBase();
+    const osHome = path.join(base.dir, "home");
+    const parent = path.join(osHome, "Library", "Application Support", "foxleash");
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    await fakeHost(path.join(parent, "run"), standard());
     const stderr = collector();
     const stdout = collector();
     const code = await probeCommand(
-      {
-        urls: ["https://a.example/"],
-        out: undefined,
-        stdout: stdout.stream,
-        stderr: stderr.stream,
-      },
-      { env: {}, cwd: () => root },
+      { urls: ["https://a.example/"], out: "mac", stdout: stdout.stream, stderr: stderr.stream },
+      { env: {}, platform: "darwin", cwd: () => base.dir, getuid: () => uid },
+      () => osHome,
     );
-    assert.equal(code, 1);
-    assert.equal(stderr.text(), "foxleash probe runs on Linux only.\n");
-    assert.equal(stdout.text(), "");
+    assert.equal(code, 0, stderr.text());
+    const name = path.join(base.dir, "mac");
+    assert.equal(stdout.text(), `${name}.json\n${name}.md\n`);
   });
 
   it("runs the probe with the process's environment and working directory", LIMIT, async () => {
@@ -486,7 +515,7 @@ describe("probeCommand", () => {
     const stdout = collector();
     const code = await probeCommand(
       { urls: ["https://a.example/"], out: "named", stdout: stdout.stream, stderr: stderr.stream },
-      { env: base.env, cwd: () => base.dir, getuid: () => uid },
+      { env: base.env, platform: "linux", cwd: () => base.dir, getuid: () => uid },
     );
     assert.equal(code, 0, stderr.text());
     const name = path.join(base.dir, "named");
@@ -652,6 +681,7 @@ async function probe(
     urls,
     out: options.out,
     env: base.env,
+    system: LINUX,
     uid,
     cwd: base.dir,
     now: options.now ?? (() => START),
@@ -699,6 +729,10 @@ async function fakeHost(
   const host = await startFakeHost({ dir: socketDir, pid: 1000 + counter, respond });
   hosts.push(host);
   return host;
+}
+
+function unreadOsHome(): string {
+  throw new Error("the OS home was read");
 }
 
 function collector(): { stream: Writable; text(): string } {

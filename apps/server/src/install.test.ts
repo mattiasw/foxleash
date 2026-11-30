@@ -20,8 +20,16 @@ import { afterEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ADDON_PAGE_URL } from "@foxleash/protocol";
-import { type CliDeps, COMMANDS, type CommandOptions } from "./cli.ts";
 import {
+  type CliDeps,
+  type CliProcess,
+  COMMANDS,
+  type CommandOptions,
+  setupCommand,
+  uninstallCommand,
+} from "./cli.ts";
+import {
+  aboveHomeProblem,
   claudeAddArgs,
   type ExtensionSource,
   install,
@@ -34,10 +42,14 @@ import {
   uninstall,
 } from "./install.ts";
 import type { NewestRelease } from "./newest-release.ts";
+import type { System } from "./platform.ts";
 import { type LaunchResult, type RunResult, runCommand } from "./run-command.ts";
 
 type Call = [string, string[], { timeoutMs: number }];
 
+const LINUX: System = { platform: "linux" };
+// This process as on Linux, so that no test writes the real macOS account's Library.
+const LINUX_PROCESS: CliProcess = { platform: "linux", env: process.env, getuid: processUid };
 const NODE = "/opt/my node/it's/node";
 const MAIN = "/src/fox 'hand'/main.ts";
 const QUOTED_NODE = "'/opt/my node/it'\\''s/node'";
@@ -110,7 +122,7 @@ describe("install", () => {
     assert.deepEqual(JSON.parse(text), expected);
     assert.equal(text, `${JSON.stringify(expected, null, 2)}\n`);
     assert.equal(mode(t.manifest), 0o600);
-    assert.deepEqual(installPaths(home), {
+    assert.deepEqual(installPaths(home, LINUX), {
       launcher: t.launcher,
       manifest: t.manifest,
       program: join(home, ".local", "share", "foxleash", "foxleash.mjs"),
@@ -418,7 +430,7 @@ describe("the MCP configuration", () => {
         const home = tempDir();
         const program: Program =
           given.kind === "bundle" ? { kind: "bundle", file: bundleFile("x") } : given;
-        const main = expectedMain === "" ? installPaths(home).program : expectedMain;
+        const main = expectedMain === "" ? installPaths(home, LINUX).program : expectedMain;
         const t = setup(home, [...results]);
         assert.equal(await install({ ...t.options, claude: results.length > 0, program }), 0);
         const lines = t.output().split("\n");
@@ -438,7 +450,7 @@ describe("the bundle route", () => {
     const file = bundleFile("#!/usr/bin/env node\nconsole.log(1);\n");
     const t = setup(home, [OK, OK]);
     assert.equal(await install({ ...t.options, program: { kind: "bundle", file } }), 0);
-    const copy = installPaths(home).program;
+    const copy = installPaths(home, LINUX).program;
     assert.deepEqual(readFileSync(copy), readFileSync(file));
     assert.equal(mode(copy), 0o600);
     assert.equal(readFileSync(t.launcher, "utf8"), launcherScript(NODE, copy));
@@ -549,7 +561,7 @@ describe("the bundle route", () => {
     } finally {
       process.umask(previous);
     }
-    assert.equal(mode(installPaths(home).program), 0o600);
+    assert.equal(mode(installPaths(home, LINUX).program), 0o600);
   });
 
   it("closes the copy it wrote", async () => {
@@ -567,17 +579,17 @@ describe("the bundle route", () => {
     const first: Program = { kind: "bundle", file: bundleFile("old") };
     const second: Program = { kind: "bundle", file: bundleFile("new") };
     assert.equal(await install({ ...setup(home, []).options, claude: false, program: first }), 0);
-    chmodSync(installPaths(home).program, 0o644);
+    chmodSync(installPaths(home, LINUX).program, 0o644);
     assert.equal(await install({ ...setup(home, []).options, claude: false, program: second }), 0);
-    assert.equal(readFileSync(installPaths(home).program, "utf8"), "new");
-    assert.equal(mode(installPaths(home).program), 0o600);
+    assert.equal(readFileSync(installPaths(home, LINUX).program, "utf8"), "new");
+    assert.equal(mode(installPaths(home, LINUX).program), 0o600);
   });
 
   it("works when run from the installed copy itself", async () => {
     const home = tempDir();
     const first: Program = { kind: "bundle", file: bundleFile("same") };
     assert.equal(await install({ ...setup(home, []).options, claude: false, program: first }), 0);
-    const copy = installPaths(home).program;
+    const copy = installPaths(home, LINUX).program;
     const self: Program = { kind: "bundle", file: copy };
     assert.equal(await install({ ...setup(home, []).options, claude: false, program: self }), 0);
     assert.equal(readFileSync(copy, "utf8"), "same");
@@ -588,7 +600,7 @@ describe("the bundle route", () => {
     const home = tempDir();
     const target = join(tempDir(), "target");
     writeFileSync(target, "theirs");
-    const copy = installPaths(home).program;
+    const copy = installPaths(home, LINUX).program;
     mkdirSync(dirname(copy), { recursive: true });
     symlinkSync(target, copy);
     const program: Program = { kind: "bundle", file: bundleFile("ours") };
@@ -600,7 +612,7 @@ describe("the bundle route", () => {
 
   it("fails before the launcher when a directory holds the copy's name", async () => {
     const home = tempDir();
-    const copy = installPaths(home).program;
+    const copy = installPaths(home, LINUX).program;
     mkdirSync(copy, { recursive: true });
     const t = setup(home, []);
     const program: Program = { kind: "bundle", file: bundleFile("x") };
@@ -614,8 +626,8 @@ describe("the bundle route", () => {
     const home = tempDir();
     const t = setup(home, []);
     assert.equal(await install({ ...t.options, claude: false }), 0);
-    assert.equal(existsSync(installPaths(home).program), false);
-    assert.equal(programPath({ kind: "source", main: MAIN }, home), MAIN);
+    assert.equal(existsSync(installPaths(home, LINUX).program), false);
+    assert.equal(programPath({ kind: "source", main: MAIN }, home, LINUX), MAIN);
   });
 
   it("removes the copy at uninstall", async () => {
@@ -624,7 +636,7 @@ describe("the bundle route", () => {
     assert.equal(await install({ ...setup(home, []).options, claude: false, program }), 0);
     const t = setup(home, []);
     assert.equal(await uninstall({ ...t.options, claude: false }), 0);
-    const copy = installPaths(home).program;
+    const copy = installPaths(home, LINUX).program;
     assert.equal(t.output(), `removed ${t.manifest}\nremoved ${t.launcher}\nremoved ${copy}\n`);
     assert.equal(existsSync(dirname(copy)), false);
   });
@@ -773,6 +785,255 @@ describe("uninstall", () => {
   });
 });
 
+describe("on macOS", () => {
+  it("puts the manifest under the account's home and Foxleash's files under HOME", () => {
+    const own = "/Users/b/Library/Application Support/foxleash";
+    for (const osHome of ["/Users/b", "/Users/a"]) {
+      assert.deepEqual(installPaths("/Users/b", { platform: "darwin", osHome }), {
+        launcher: `${own}/foxleash-host`,
+        manifest: `${osHome}/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json`,
+        program: `${own}/foxleash.mjs`,
+      });
+    }
+  });
+
+  it("writes there with one home folder, and says nothing about homes", async () => {
+    const home = tempDir();
+    const t = macSetup(home, home);
+    assert.equal(await install(t.options), 0);
+    assert.equal(readFileSync(t.launcher, "utf8"), launcherScript(NODE, MAIN));
+    assert.deepEqual(JSON.parse(readFileSync(t.manifest, "utf8")).path, t.launcher);
+    assert.equal(mode(dirname(t.launcher)), 0o700);
+    assert.equal(mode(t.manifest), 0o600);
+    assert.equal(
+      t.output(),
+      [
+        `wrote ${t.launcher}`,
+        `wrote ${t.manifest}`,
+        MCP_HEADER,
+        MCP_CONFIG,
+        "Next: npm run doctor",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("names both folders when HOME is not the account's home folder", async () => {
+    const home = tempDir();
+    const osHome = tempDir();
+    const t = macSetup(home, osHome);
+    assert.equal(await install(t.options), 0);
+    assert.ok(t.manifest.startsWith(`${osHome}/Library/`));
+    assert.ok(t.launcher.startsWith(`${home}/Library/`));
+    assert.ok(existsSync(t.manifest) && existsSync(t.launcher));
+    assert.equal(
+      t.output(),
+      [
+        `wrote ${t.launcher}`,
+        `wrote ${t.manifest}`,
+        `HOME is ${home}, but your account's home folder is ${osHome}: Firefox reads the native manifest from ${osHome}, and Foxleash keeps its own files in ${home}`,
+        MCP_HEADER,
+        MCP_CONFIG,
+        "Next: npm run doctor",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("accepts a HOME and Library that others can read but not write", async () => {
+    const home = tempDir();
+    mkdirSync(join(home, "Library"), { mode: 0o755 });
+    chmodSync(join(home, "Library"), 0o755);
+    chmodSync(home, 0o755);
+    const t = macSetup(home, tempDir());
+    assert.equal(await install(t.options), 0);
+    assert.ok(existsSync(t.launcher));
+  });
+
+  it("names the launcher by its real path when HOME is a symlink", async () => {
+    const osHome = tempDir();
+    const shared = tempDir();
+    chmodSync(shared, 0o777);
+    const home = join(shared, "home");
+    symlinkSync(osHome, home);
+    const own = join(osHome, "Library", "Application Support", "foxleash");
+    assert.deepEqual(installPaths(home, { platform: "darwin", osHome }), {
+      launcher: join(own, "foxleash-host"),
+      manifest: join(
+        osHome,
+        "Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json",
+      ),
+      program: join(own, "foxleash.mjs"),
+    });
+    const t = macSetup(home, osHome);
+    assert.equal(await install(t.options), 0);
+    assert.equal(JSON.parse(readFileSync(t.manifest, "utf8")).path, join(own, "foxleash-host"));
+    assert.ok(existsSync(join(own, "foxleash-host")));
+  });
+
+  it("refuses a folder above HOME that others can write", async () => {
+    const shared = tempDir();
+    chmodSync(shared, 0o757);
+    const home = join(shared, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const osHome = tempDir();
+    const t = macSetup(home, osHome);
+    assert.equal(await install(t.options), 1);
+    assert.equal(
+      t.output(),
+      `${shared} can be written by other users (mode 0757), and every Firefox of this account would run the launcher below it\n`,
+    );
+    assert.equal(existsSync(join(home, "Library")), false);
+    assert.deepEqual(readdirSync(osHome), []);
+  });
+
+  it("accepts a folder above HOME that everyone can write when it is sticky", async () => {
+    const shared = tempDir();
+    chmodSync(shared, 0o1777);
+    const home = join(shared, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const t = macSetup(home, tempDir());
+    assert.equal(await install(t.options), 0);
+    assert.ok(existsSync(t.launcher));
+  });
+
+  it("trusts a folder above HOME only when it is root's or yours", () => {
+    const uid = processUid();
+    assert.equal(aboveHomeProblem({ uid: 0, mode: 0o40755 }, uid), undefined);
+    assert.equal(aboveHomeProblem({ uid, mode: 0o40700 }, uid), undefined);
+    assert.equal(
+      aboveHomeProblem({ uid: uid + 1, mode: 0o40755 }, uid),
+      `belongs to uid ${uid + 1}, not you (uid ${uid}) or root`,
+    );
+  });
+
+  for (const [name, level, prepare, reason] of [
+    [
+      "HOME writable by others",
+      "",
+      (path: string) => chmodSync(path, 0o777),
+      "can be written by other users (mode 0777)",
+    ],
+    [
+      "a Library writable by others",
+      "Library",
+      (path: string) => {
+        mkdirSync(path);
+        chmodSync(path, 0o777);
+      },
+      "can be written by other users (mode 0777)",
+    ],
+    [
+      "an Application Support writable by its group",
+      "Library/Application Support",
+      (path: string) => {
+        mkdirSync(path, { recursive: true });
+        chmodSync(path, 0o775);
+      },
+      "can be written by other users (mode 0775)",
+    ],
+    [
+      "a foxleash folder writable by others",
+      "Library/Application Support/foxleash",
+      (path: string) => {
+        mkdirSync(path, { recursive: true });
+        chmodSync(path, 0o702);
+      },
+      "can be written by other users (mode 0702)",
+    ],
+    [
+      "an Application Support that is a symlink",
+      "Library/Application Support",
+      (path: string) => {
+        mkdirSync(dirname(path), { recursive: true });
+        symlinkSync(tempDir(), path);
+      },
+      "is not a directory",
+    ],
+  ] as const) {
+    it(`refuses ${name} when HOME is not the account's home folder`, async () => {
+      const home = tempDir();
+      const osHome = tempDir();
+      const folder = level === "" ? home : join(home, level);
+      prepare(folder);
+      const t = macSetup(home, osHome);
+      assert.equal(await install({ ...t.options, claude: true }), 1);
+      assert.equal(
+        t.output(),
+        `${folder} ${reason}, and every Firefox of this account would run the launcher below it\n`,
+      );
+      assert.deepEqual(t.calls, []);
+      assert.equal(existsSync(t.launcher), false);
+      assert.deepEqual(readdirSync(osHome), []);
+    });
+  }
+
+  it("checks no folder below HOME when HOME is the account's home folder", async () => {
+    const home = tempDir();
+    mkdirSync(join(home, "Library"));
+    chmodSync(join(home, "Library"), 0o777);
+    const t = macSetup(home, home);
+    assert.equal(await install(t.options), 0);
+  });
+
+  it("prints how to install a local .xpi instead of starting Firefox", async () => {
+    const xpi = localXpi();
+    const home = tempDir();
+    const t = macSetup(home, home);
+    const extension: ExtensionSource = { kind: "file", path: xpi };
+    assert.equal(await install({ ...t.options, extension }), 0);
+    assert.deepEqual(t.launches, []);
+    assert.ok(
+      t
+        .output()
+        .endsWith(`Open ${xpi} in Firefox to install the extension\nNext: npm run doctor\n`),
+      t.output(),
+    );
+  });
+
+  it("still refuses a missing .xpi", async () => {
+    const xpi = join(tempDir(), "missing.xpi");
+    const home = tempDir();
+    const t = macSetup(home, home);
+    assert.equal(await install({ ...t.options, extension: { kind: "file", path: xpi } }), 1);
+    assert.deepEqual(t.launches, []);
+    assert.ok(t.output().endsWith(`no file at ${xpi}\n`), t.output());
+  });
+
+  for (const homes of ["one home folder", "two home folders"]) {
+    it(`removes the files and the empty runtime folders at uninstall, with ${homes}`, async () => {
+      const home = tempDir();
+      const osHome = homes === "one home folder" ? home : tempDir();
+      const program: Program = { kind: "bundle", file: bundleFile("x") };
+      const t = macSetup(home, osHome);
+      assert.equal(await install({ ...t.options, program }), 0);
+      const support = join(osHome, "Library", "Application Support");
+      mkdirSync(join(support, "foxleash", "run"), { recursive: true, mode: 0o700 });
+      const u = macSetup(home, osHome);
+      assert.equal(await uninstall(u.options), 0);
+      const copy = join(dirname(t.launcher), "foxleash.mjs");
+      assert.equal(u.output(), `removed ${t.manifest}\nremoved ${t.launcher}\nremoved ${copy}\n`);
+      assert.equal(existsSync(join(support, "foxleash")), false);
+      assert.equal(existsSync(dirname(t.launcher)), false);
+      assert.ok(existsSync(dirname(t.manifest)));
+    });
+  }
+
+  it("keeps a runtime folder that still holds a socket", async () => {
+    const home = tempDir();
+    const osHome = tempDir();
+    const t = macSetup(home, osHome);
+    assert.equal(await install(t.options), 0);
+    const run = join(osHome, "Library", "Application Support", "foxleash", "run");
+    mkdirSync(run, { recursive: true, mode: 0o700 });
+    writeFileSync(join(run, "123.sock"), "");
+    assert.equal(await uninstall(macSetup(home, osHome).options), 0);
+    assert.ok(existsSync(join(run, "123.sock")));
+    assert.equal(existsSync(t.launcher), false);
+    assert.equal(existsSync(dirname(t.launcher)), false);
+  });
+});
+
 describe("claudeAddArgs", () => {
   it("passes the node and main paths after --", () => {
     assert.deepEqual(claudeAddArgs(NODE, MAIN), ADD[1]);
@@ -786,9 +1047,6 @@ describe("the setup and uninstall commands", () => {
     process.env.HOME = home;
     process.env.PATH = tempDir();
     try {
-      const installCommand = COMMANDS.get("setup");
-      const uninstallCommand = COMMANDS.get("uninstall");
-      assert.ok(installCommand !== undefined && uninstallCommand !== undefined);
       const out: string[] = [];
       const deps: CliDeps = {
         stdout: collector(out),
@@ -798,10 +1056,13 @@ describe("the setup and uninstall commands", () => {
       };
       const launcher = join(home, ".local", "share", "foxleash", "foxleash-host");
       const manifest = join(home, ".mozilla", "native-messaging-hosts", "foxleash.json");
-      assert.equal(await installCommand({ noClaude: true, noExtension: true }, deps), 0);
+      assert.equal(
+        await setupCommand({ noClaude: true, noExtension: true }, deps, LINUX_PROCESS),
+        0,
+      );
       const main = fileURLToPath(new URL("./main.ts", import.meta.url));
       assert.equal(readFileSync(launcher, "utf8"), launcherScript(process.execPath, main));
-      assert.equal(await uninstallCommand({ noClaude: true }, deps), 0);
+      assert.equal(await uninstallCommand({ noClaude: true }, deps, LINUX_PROCESS), 0);
       assert.equal(existsSync(launcher), false);
       assert.equal(existsSync(manifest), false);
       assert.equal(
@@ -940,8 +1201,6 @@ describe("the setup and uninstall commands", () => {
 async function runInstallCommand(
   options: CommandOptions,
 ): Promise<{ code: number; output: string }> {
-  const installCommand = COMMANDS.get("install");
-  assert.ok(installCommand !== undefined);
   const out: string[] = [];
   const deps: CliDeps = {
     stdout: collector(out),
@@ -949,7 +1208,7 @@ async function runInstallCommand(
     commands: COMMANDS,
     nodeVersion: process.versions.node,
   };
-  const code = await installCommand(options, deps);
+  const code = await setupCommand(options, deps, LINUX_PROCESS);
   return { code, output: out.join("") };
 }
 
@@ -974,8 +1233,15 @@ function restoreEnv(saved: SavedEnv): void {
   }
 }
 
+function processUid(): number {
+  const uid = process.getuid?.();
+  assert.ok(uid !== undefined, "process.getuid is unavailable");
+  return uid;
+}
+
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "foxleash-install-"));
+  // Real, as setup names Foxleash's folder on macOS: tmpdir() there is below a symlink.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "foxleash-install-")));
   temps.push(dir);
   return dir;
 }
@@ -1020,6 +1286,7 @@ function setup(home: string, results: Scripted[], launchResult: LaunchResult = {
     output: () => chunks.join(""),
     options: {
       home,
+      system: LINUX,
       node: NODE,
       program,
       claude: true,
@@ -1030,6 +1297,14 @@ function setup(home: string, results: Scripted[], launchResult: LaunchResult = {
       version: VERSION,
     },
   };
+}
+
+/** setup with claude false and no extension, as on macOS with the account's home `osHome`. */
+function macSetup(home: string, osHome: string) {
+  const system: System = { platform: "darwin", osHome };
+  const t = setup(home, []);
+  const { launcher, manifest } = installPaths(home, system);
+  return { ...t, launcher, manifest, options: { ...t.options, system, claude: false } };
 }
 
 function localXpi(): string {

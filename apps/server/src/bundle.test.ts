@@ -20,9 +20,15 @@ import type { Metafile } from "esbuild";
 import { build, bundledPackageDirs, thirdPartyNotices } from "../build.ts";
 import { USAGE } from "./cli.ts";
 import { installPaths, launcherScript, nativeManifest } from "./install.ts";
+import type { System } from "./platform.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 const CHILD_MS = 15_000;
+const LINUX: System = { platform: "linux" };
+const REAL_LIBRARY =
+  process.platform === "darwin"
+    ? "the native manifest on macOS is under the real account's Library, not HOME"
+    : false;
 const LIMIT = { timeout: 30_000 };
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const dirs: string[] = [];
@@ -162,13 +168,15 @@ describe("the bundled program", () => {
     assert.deepEqual(await exited, [0, null]);
   });
 
-  it("sets up a copy of itself under HOME and removes it at uninstall", () => {
+  it("sets up a copy of itself under HOME and removes it at uninstall", {
+    skip: REAL_LIBRARY,
+  }, () => {
     const home = tempDir();
     const bundle = join(out, "foxleash.mjs");
     // A PATH without npm: setup's release lookup must not reach the registry.
     const setup = run(["setup", "--no-claude", "--no-extension"], home, tempDir());
     assert.equal(setup.status, 0, setup.stderr);
-    const { launcher, manifest, program } = installPaths(home);
+    const { launcher, manifest, program } = installPaths(home, LINUX);
     assert.deepEqual(readFileSync(program), readFileSync(bundle));
     assert.equal(statSync(program).mode & 0o777, 0o600);
     assert.equal(readFileSync(launcher, "utf8"), launcherScript(process.execPath, program));
@@ -207,7 +215,7 @@ describe("the bundled program", () => {
     ["the source", () => join(import.meta.dirname, "main.ts"), "npm run setup", ""],
   ];
   for (const [route, file, command, release] of routes) {
-    it(`makes doctor run from ${route} name ${command}`, LIMIT, () => {
+    it(`makes doctor run from ${route} name ${command}`, { ...LIMIT, skip: REAL_LIBRARY }, () => {
       const home = tempDir();
       // An empty PATH: doctor's claude check must not reach a real claude, nor its release
       // lookup the registry.
@@ -217,7 +225,7 @@ describe("the bundled program", () => {
         timeout: CHILD_MS,
       });
       assert.equal(result.status, 1, result.stderr);
-      const { manifest } = installPaths(home);
+      const { manifest } = installPaths(home, LINUX);
       assert.ok(
         result.stdout.startsWith(
           `${release}FAIL native manifest: ${manifest} does not exist; run ${command}\n`,

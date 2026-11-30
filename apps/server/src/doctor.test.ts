@@ -30,6 +30,7 @@ import { type DoctorOptions, doctor, type Spawn } from "./doctor.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT } from "./framing.ts";
 import { type ExtensionSource, install, installPaths } from "./install.ts";
 import { type NewestRelease, withOverride } from "./newest-release.ts";
+import type { System } from "./platform.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
 import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
 import { SERVER_VERSION } from "./version.ts";
@@ -65,6 +66,7 @@ interface SpawnRecorder {
   calls: SpawnCall[];
 }
 
+const LINUX: System = { platform: "linux" };
 const uid = currentUid();
 const root = mkdtempSync("/tmp/foxleash-test-");
 const VERSION = "1.2.3";
@@ -646,7 +648,7 @@ describe("doctor, the setup command it names", () => {
       program: { kind: "bundle", file: bundle },
       ...quiet(),
     });
-    const copy = installPaths(f.home).program;
+    const copy = installPaths(f.home, LINUX).program;
     const result = await runDoctor(f, {
       main: copy,
       setupCommand: SETUP_COMMAND,
@@ -810,6 +812,132 @@ describe("doctor, the socket directory", () => {
       `ok socket directory: ${f.socketDir}`,
     ]);
     assert.equal(result.code, 0);
+  });
+});
+
+describe("doctor, a socket directory with a parent", () => {
+  it("fails a missing parent as no host yet", LIMIT, async () => {
+    const f = await fixture();
+    const socketParent = path.join(root, "no-such-parent");
+    const socketDir = path.join(socketParent, "run");
+    const result = await runDoctor(f, { socketDir, socketParent });
+    assert.deepEqual(section(result, ["socket directory", "hosts"]), [
+      `FAIL socket directory: no host has started yet in ${socketDir}; is Firefox running with the Foxleash extension?`,
+    ]);
+  });
+
+  it("fails a parent open to others, naming it", LIMIT, async () => {
+    const f = await fixture();
+    const socketParent = privateDir();
+    const socketDir = path.join(socketParent, "run");
+    mkdirSync(socketDir, { mode: 0o700 });
+    await fakeHost(socketDir, process.pid);
+    chmodSync(socketParent, 0o755);
+    const result = await runDoctor(f, { socketDir, socketParent });
+    assert.deepEqual(section(result, ["socket directory", "hosts", "extension"]), [
+      `FAIL socket directory: ${socketParent} is open to other users (mode 0755); remove it and restart Firefox`,
+    ]);
+  });
+
+  it("checks the hosts below a private parent", LIMIT, async () => {
+    const f = await fixture();
+    const socketParent = privateDir();
+    const socketDir = path.join(socketParent, "run");
+    mkdirSync(socketDir, { mode: 0o700 });
+    const host = await fakeHost(socketDir, process.pid);
+    const result = await runDoctor(f, { socketDir, socketParent });
+    assert.deepEqual(section(result, ["socket directory", "hosts"]), [
+      `ok socket directory: ${socketDir}`,
+      hostOk(host, process.pid),
+    ]);
+    assert.equal(result.code, 0);
+  });
+});
+
+describe("doctor on macOS", () => {
+  it("reads the native manifest from the account's Library", LIMIT, async () => {
+    const f = await macFixture();
+    const host = await fakeHost(f.socketDir, process.pid);
+    const result = await runDoctor(f, { system: f.system, socketSource: "Application Support" });
+    assert.equal(
+      f.manifest,
+      path.join(f.home, "Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json"),
+    );
+    assert.deepEqual(result.lines, [...allOk(f, host), "7 checks, 0 failed"]);
+  });
+
+  it("warns first when HOME is not the account's home folder", LIMIT, async () => {
+    const osHome = privateDir();
+    const f = await macFixture(osHome);
+    await fakeHost(f.socketDir, process.pid);
+    const result = await runDoctor(f, { system: f.system, socketSource: "Application Support" });
+    assert.deepEqual(result.lines.slice(0, 2), [
+      `warn home: HOME is ${f.home}, but your account's home folder is ${osHome}: Firefox reads the native manifest from ${osHome}, and Foxleash keeps its own files in ${f.home}`,
+      `ok native manifest: ${path.join(osHome, "Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json")}`,
+    ]);
+    assert.equal(result.code, 0);
+  });
+
+  it("leaves the Flatpak step out of both no-host failures", LIMIT, async () => {
+    const f = await macFixture();
+    addFlatpakFirefox(f);
+    const missing = path.join(root, "no-such-dir-mac");
+    const options = { system: f.system, socketSource: "/tmp" } as const;
+    const noDir = await runDoctor(f, { ...options, socketDir: missing });
+    assert.deepEqual(noDir.lines.slice(-2), [
+      `FAIL socket directory: no host has started yet in ${missing}; is Firefox running with the Foxleash extension?`,
+      "4 checks, 1 failed",
+    ]);
+    const empty = await runDoctor(f, options);
+    assert.deepEqual(empty.lines.slice(-2), [noHost(f), "5 checks, 1 failed"]);
+  });
+
+  it(
+    "warns that a Firefox from the Dock misses XDG_RUNTIME_DIR when no host is there",
+    LIMIT,
+    async () => {
+      const f = await macFixture();
+      const missing = path.join(root, "no-such-dir-xdg");
+      const options = { system: f.system, socketSource: "XDG_RUNTIME_DIR" } as const;
+      const noDir = await runDoctor(f, { ...options, socketDir: missing });
+      assert.deepEqual(noDir.lines.slice(-3), [
+        `FAIL socket directory: no host has started yet in ${missing}; is Firefox running with the Foxleash extension?`,
+        xdgWarning(missing),
+        "5 checks, 1 failed",
+      ]);
+      const empty = await runDoctor(f, options);
+      assert.deepEqual(empty.lines.slice(-3), [
+        noHost(f),
+        xdgWarning(f.socketDir),
+        "6 checks, 1 failed",
+      ]);
+    },
+  );
+
+  it("leaves the XDG_RUNTIME_DIR warning out when a host answers", LIMIT, async () => {
+    const f = await macFixture();
+    const host = await fakeHost(f.socketDir, process.pid);
+    const result = await runDoctor(f, { system: f.system, socketSource: "XDG_RUNTIME_DIR" });
+    assert.deepEqual(result.lines, [...allOk(f, host), "7 checks, 0 failed"]);
+  });
+
+  it("leaves the XDG_RUNTIME_DIR warning out for another socket directory", LIMIT, async () => {
+    const f = await macFixture();
+    for (const socketSource of ["Application Support", "/tmp"] as const) {
+      const result = await runDoctor(f, { system: f.system, socketSource });
+      assert.deepEqual(result.lines.slice(-2), [noHost(f), "5 checks, 1 failed"], socketSource);
+    }
+  });
+
+  it("leaves the XDG_RUNTIME_DIR warning out of a directory open to others", LIMIT, async () => {
+    const f = await macFixture();
+    chmodSync(f.socketDir, 0o755);
+    const result = await runDoctor(f, { system: f.system, socketSource: "XDG_RUNTIME_DIR" });
+    chmodSync(f.socketDir, 0o700);
+    assert.deepEqual(result.lines.slice(-2), [
+      `FAIL socket directory: ${f.socketDir} is open to other users (mode 0755); remove it and restart Firefox`,
+      "4 checks, 1 failed",
+    ]);
   });
 });
 
@@ -1460,7 +1588,10 @@ async function runDoctor(f: Fixture, overrides: Partial<DoctorOptions> = {}): Pr
   const before = leftovers();
   const code = await doctor({
     home: f.home,
+    system: LINUX,
     socketDir: f.socketDir,
+    // So that every Linux test also shows that only macOS warns about it.
+    socketSource: "XDG_RUNTIME_DIR",
     skipped: [],
     uid,
     version: VERSION,
@@ -1529,11 +1660,27 @@ async function fixture(script = answering(launcherWelcome())): Promise<Fixture> 
   const main = path.join(home, "fake-main.sh");
   writeFileSync(main, script);
   await install({ home, node: SH, program: { kind: "source", main }, ...quiet() });
-  const { launcher, manifest } = installPaths(home);
+  const { launcher, manifest } = installPaths(home, LINUX);
   return { home, main, manifest, launcher, socketDir: privateDir() };
 }
 
+/** Set up as on macOS, with the account's home folder `osHome`: HOME's own by default. */
+async function macFixture(osHome?: string): Promise<Fixture & { system: System }> {
+  const f = await fixture();
+  const system: System = { platform: "darwin", osHome: osHome ?? f.home };
+  await install({
+    home: f.home,
+    node: SH,
+    program: { kind: "source", main: f.main },
+    ...quiet(),
+    system,
+  });
+  const { launcher, manifest } = installPaths(f.home, system);
+  return { ...f, launcher, manifest, system };
+}
+
 function quiet(): {
+  system: System;
   claude: false;
   extension: ExtensionSource;
   run: Run;
@@ -1543,6 +1690,7 @@ function quiet(): {
   version: string;
 } {
   return {
+    system: LINUX,
     claude: false,
     extension: { kind: "none" },
     run: fakeRun({ status: "missing" }).run,
@@ -1672,6 +1820,10 @@ function hostOk(host: FakeHost, pid: number, protocol = PROTOCOL_VERSION): strin
 
 function extensionOk(): string {
   return `ok extension: version ${EXTENSION_VERSION}, protocol ${PROTOCOL_VERSION}`;
+}
+
+function xdgWarning(socketDir: string): string {
+  return `warn XDG_RUNTIME_DIR: ${socketDir} comes from XDG_RUNTIME_DIR, and a Firefox started from the Dock does not get a variable set in a shell profile, so its host listens elsewhere; unset XDG_RUNTIME_DIR where your MCP client starts, or set it for Firefox too`;
 }
 
 function noHost(f: Fixture): string {

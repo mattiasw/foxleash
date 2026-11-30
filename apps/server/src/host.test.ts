@@ -42,6 +42,7 @@ interface Harness {
 
 interface StartOptions {
   socketDir?: string;
+  socketParent?: string;
   uid?: number;
   pid?: number;
 }
@@ -1195,12 +1196,38 @@ describe("runHost, startup", () => {
 });
 
 describe("hostCommand", () => {
-  it("exits 1 without getuid", LIMIT, async () => {
-    const proc = fakeProcess({}, false);
-    assert.equal(await hostCommand(proc), 1);
-    assert.deepEqual(proc.exitCodes, [1]);
-    assert.equal(proc.text(), "foxleash host: The Foxleash native host runs on Linux only.\n");
-    assert.equal(proc.listeners.size, 0);
+  for (const [name, withUid, platform] of [
+    ["Windows", false, "win32"],
+    ["FreeBSD, which has getuid", true, "freebsd"],
+    ["Linux without getuid", false, "linux"],
+  ] as const) {
+    it(`exits 1 on ${name}`, LIMIT, async () => {
+      const proc = fakeProcess({}, withUid, platform);
+      assert.equal(await hostCommand(proc, unreadOsHome), 1);
+      assert.deepEqual(proc.exitCodes, [1]);
+      assert.equal(
+        proc.text(),
+        "foxleash host: The Foxleash native host runs on Linux and macOS.\n",
+      );
+      assert.equal(proc.listeners.size, 0);
+    });
+  }
+
+  it("makes Application Support's two levels on macOS and listens in run", LIMIT, async () => {
+    const osHome = privateDir(`mac-home-${nextId()}`);
+    const support = path.join(osHome, "Library", "Application Support");
+    mkdirSync(support, { recursive: true, mode: 0o700 });
+    const proc = fakeProcess({}, true, "darwin");
+    const result = hostCommand(proc, () => osHome);
+    await until(() => proc.text().includes("listening on"));
+    const parent = path.join(support, "foxleash");
+    const run = path.join(parent, "run");
+    for (const dir of [parent, run]) {
+      assert.equal(statSync(dir).mode & 0o777, 0o700, dir);
+    }
+    assert.ok(statSync(path.join(run, `${proc.pid}.sock`)).isSocket());
+    proc.emit("SIGTERM");
+    assert.equal(await within(result), 0);
   });
 
   it("closes on SIGTERM while stdin is open and exits 0", LIMIT, async () => {
@@ -1278,6 +1305,63 @@ describe("hostCommand", () => {
   });
 });
 
+describe("runHost with a socket parent", () => {
+  it("makes the parent, then the socket directory, each at 0700", LIMIT, async () => {
+    const socketParent = path.join(privateDir(`base-${nextId()}`), "foxleash");
+    const socketDir = path.join(socketParent, "run");
+    const h = start({ socketDir, socketParent });
+    for (const dir of [socketParent, socketDir]) {
+      assert.equal(statSync(dir).mode & 0o777, 0o700, dir);
+    }
+    assert.ok(statSync(h.host.socketPath).isSocket());
+    await finish(h);
+  });
+
+  it("never creates the folder above the parent", LIMIT, async () => {
+    const above = path.join(root, `above-${nextId()}`);
+    const socketParent = path.join(above, "foxleash");
+    await assertStartFails(
+      start({ socketDir: path.join(socketParent, "run"), socketParent }),
+      "cannot start",
+      dirSentence(socketParent, "cannot be created: ENOENT"),
+    );
+    assert.equal(existsSync(above), false);
+  });
+
+  it("refuses a parent open to other users before making the socket directory", LIMIT, async () => {
+    const socketParent = privateDir(`open-parent-${nextId()}`);
+    chmodSync(socketParent, 0o755);
+    const socketDir = path.join(socketParent, "run");
+    await assertStartFails(
+      start({ socketDir, socketParent }),
+      "cannot start",
+      dirSentence(socketParent, "is open to other users (mode 0755)"),
+    );
+    assert.equal(existsSync(socketDir), false);
+  });
+
+  it("refuses a parent that is a symlink", LIMIT, async () => {
+    const socketParent = path.join(root, `link-parent-${nextId()}`);
+    symlinkSync(privateDir(`link-parent-target-${nextId()}`), socketParent);
+    await assertStartFails(
+      start({ socketDir: path.join(socketParent, "run"), socketParent }),
+      "cannot start",
+      dirSentence(socketParent, "is not a directory"),
+    );
+  });
+
+  it("refuses a socket directory open to other users below a private parent", LIMIT, async () => {
+    const socketParent = privateDir(`good-parent-${nextId()}`);
+    const socketDir = privateDir(path.join(path.basename(socketParent), "run"));
+    chmodSync(socketDir, 0o755);
+    await assertStartFails(
+      start({ socketDir, socketParent }),
+      "cannot start",
+      dirSentence(socketDir, "is open to other users (mode 0755)"),
+    );
+  });
+});
+
 describe("foxleash host as a child process", () => {
   it("welcomes the extension, listens, and exits 0 when stdin ends", CHILD_LIMIT, async () => {
     const xdg = privateDir(`child-${nextId()}`);
@@ -1320,6 +1404,7 @@ function start(options: StartOptions = {}): Harness {
     stdin,
     stdout,
     socketDir,
+    socketParent: options.socketParent,
     pid: options.pid ?? 100_000 + id,
     uid: options.uid ?? uid,
     version: VERSION,
@@ -1536,7 +1621,11 @@ function listenOn(server: net.Server, socket: string): Promise<void> {
   });
 }
 
-function fakeProcess(env: NodeJS.ProcessEnv, withUid = true): FakeProcess {
+function fakeProcess(
+  env: NodeJS.ProcessEnv,
+  withUid = true,
+  platform: NodeJS.Platform = "linux",
+): FakeProcess {
   const stderr = new PassThrough();
   const chunks: Buffer[] = [];
   stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -1548,6 +1637,7 @@ function fakeProcess(env: NodeJS.ProcessEnv, withUid = true): FakeProcess {
     stderr,
     pid: 200_000 + nextId(),
     env,
+    platform,
     listeners,
     exitCodes,
     on(event, listener) {
@@ -1609,6 +1699,10 @@ function splitFrames(bytes: Buffer): unknown[] {
     offset += 4 + length;
   }
   return frames;
+}
+
+function unreadOsHome(): string {
+  throw new Error("the OS home was read");
 }
 
 function currentUid(): number {

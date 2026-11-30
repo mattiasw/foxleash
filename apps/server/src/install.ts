@@ -3,16 +3,18 @@ import {
   chmodSync,
   closeSync,
   fchmodSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
   rmdirSync,
+  type Stats,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   ADDON_PAGE_URL,
   compareVersions,
@@ -21,7 +23,10 @@ import {
   NATIVE_HOST_NAME,
 } from "@foxleash/protocol";
 import { type NewestRelease, olderRelease, pinnedCommand } from "./newest-release.ts";
+import { applicationSupport, homesDiffer, realFolder, type System } from "./platform.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
+import { pathFlavour } from "./save-file.ts";
+import { applicationSupportSocketDir, writableFolderReason } from "./socket-dir.ts";
 
 const CLAUDE_SERVER_NAME = "foxleash";
 const CLAUDE_TIMEOUT_MS = 30_000;
@@ -34,6 +39,7 @@ export type ExtensionSource = { kind: "page" } | { kind: "file"; path: string } 
 
 export interface InstallOptions {
   home: string;
+  system: System;
   node: string;
   program: Program;
   claude: boolean;
@@ -50,6 +56,7 @@ export interface InstallOptions {
 
 export interface UninstallOptions {
   home: string;
+  system: System;
   claude: boolean;
   run: Run;
   out: NodeJS.WritableStream;
@@ -57,14 +64,19 @@ export interface UninstallOptions {
 }
 
 export async function install(options: InstallOptions): Promise<number> {
-  const { home, node, program, claude, run, out, uid = process.getuid?.() } = options;
-  const refusal = homeRefusal(home, uid);
+  const { home, system, node, program, claude, run, out, uid = process.getuid?.() } = options;
+  const paths = installPaths(home, system);
+  const { launcher, manifest } = paths;
+  const homes = homesDiffer(home, system);
+  const refusal =
+    homeRefusal(home, uid) ??
+    (homes === undefined
+      ? undefined
+      : launcherFolderRefusal(realFolder(home), dirname(launcher), uid));
   if (refusal !== undefined) {
     out.write(refusal);
     return 1;
   }
-  const paths = installPaths(home);
-  const { launcher, manifest } = paths;
   mkdirSync(dirname(launcher), { recursive: true, mode: 0o700 });
   // Only Foxleash uses this directory; the shared native-messaging-hosts one keeps its mode.
   chmodSync(dirname(launcher), 0o700);
@@ -73,7 +85,7 @@ export async function install(options: InstallOptions): Promise<number> {
     copyProgram(program.file, paths.program);
     out.write(`wrote ${paths.program}\n`);
   }
-  const main = programPath(program, home);
+  const main = programPath(program, home, system);
   writeFileSync(launcher, launcherScript(node, main), { mode: 0o700 });
   // writeFileSync's mode applies only when it creates the file; this repairs an existing one.
   chmodSync(launcher, 0o700);
@@ -82,6 +94,9 @@ export async function install(options: InstallOptions): Promise<number> {
   chmodSync(manifest, 0o600);
   out.write(`wrote ${launcher}\n`);
   out.write(`wrote ${manifest}\n`);
+  if (homes !== undefined) {
+    out.write(`${homes}\n`);
+  }
   if (claude) {
     const removed = await run("claude", REMOVE_ARGS, { timeoutMs: CLAUDE_TIMEOUT_MS });
     if (removed.status === "timeout") {
@@ -175,6 +190,11 @@ async function installExtension(options: InstallOptions): Promise<boolean> {
   if (path === undefined) {
     return false;
   }
+  if (options.system.platform === "darwin") {
+    // Not `open -a Firefox`: it would pick one of the installed Firefox channels.
+    out.write(`Open ${path} in Firefox to install the extension\n`);
+    return true;
+  }
   // The file stays: Firefox reads it again when the user confirms the installation.
   const launched = await launch("firefox", [path]);
   if (launched.status === "ok") {
@@ -206,7 +226,7 @@ function isFile(path: string): boolean {
 }
 
 export async function uninstall(options: UninstallOptions): Promise<number> {
-  const { home, claude, run, out, uid = process.getuid?.() } = options;
+  const { home, system, claude, run, out, uid = process.getuid?.() } = options;
   const refusal = homeRefusal(home, uid);
   if (refusal !== undefined) {
     out.write(refusal);
@@ -216,10 +236,16 @@ export async function uninstall(options: UninstallOptions): Promise<number> {
     const result = await run("claude", REMOVE_ARGS, { timeoutMs: CLAUDE_TIMEOUT_MS });
     out.write(`${removeMessage(result)}\n`);
   }
-  const { launcher, manifest, program } = installPaths(home);
+  const { launcher, manifest, program } = installPaths(home, system);
   const removed = [manifest, launcher, program].filter((path) => removeFile(path));
   for (const path of removed) {
     out.write(`removed ${path}\n`);
+  }
+  if (system.platform === "darwin") {
+    // The host's runtime folder; one that still holds a socket stays.
+    const runtime = applicationSupportSocketDir(system.osHome);
+    removeEmptyDir(runtime);
+    removeEmptyDir(dirname(runtime));
   }
   removeEmptyDir(dirname(launcher));
   if (removed.length === 0) {
@@ -238,21 +264,100 @@ function homeRefusal(home: string, uid: number | undefined): string | undefined 
   return undefined;
 }
 
-export function installPaths(home: string): {
+/**
+ * Why the launcher's folder cannot be trusted when HOME is not the account's home folder: the
+ * manifest Firefox reads from the account's home names that launcher, so no other user may be
+ * able to rename or write any folder on its path. `home` is HOME's real path, which `folder`
+ * starts with. A missing level is fine: setup creates it at 0700.
+ */
+function launcherFolderRefusal(
+  home: string,
+  folder: string,
+  uid: number | undefined,
+): string | undefined {
+  const refusal = (path: string, reason: string): string =>
+    `${path} ${reason}, and every Firefox of this account would run the launcher below it\n`;
+  for (const path of foldersAbove(home)) {
+    const reason = aboveHomeProblem(lstatSync(path), uid);
+    if (reason !== undefined) {
+      return refusal(path, reason);
+    }
+  }
+  let path = home;
+  for (const name of ["", ...relative(home, folder).split("/")]) {
+    path = join(path, name);
+    const stats = lstatSync(path, { throwIfNoEntry: false });
+    if (stats === undefined) {
+      break;
+    }
+    const reason = writableFolderReason(stats, uid);
+    if (reason !== undefined) {
+      return refusal(path, reason);
+    }
+  }
+  return undefined;
+}
+
+/** The folders above `folder`, from the root down. */
+function foldersAbove(folder: string): string[] {
+  const above: string[] = [];
+  for (let path = folder; path !== dirname(path); ) {
+    path = dirname(path);
+    above.unshift(path);
+  }
+  return above;
+}
+
+// Writable by everyone is fine when sticky, as /tmp is: only an entry's owner or root can then
+// rename it, and the next level is checked to be root's or the user's.
+export function aboveHomeProblem(
+  stats: Pick<Stats, "uid" | "mode">,
+  uid: number | undefined,
+): string | undefined {
+  if (stats.uid !== 0 && stats.uid !== uid) {
+    return `belongs to uid ${stats.uid}, not you (uid ${uid}) or root`;
+  }
+  if ((stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0) {
+    const mode = (stats.mode & 0o777).toString(8).padStart(3, "0");
+    return `can be written by other users (mode 0${mode})`;
+  }
+  return undefined;
+}
+
+export function installPaths(
+  home: string,
+  system: System,
+): {
   launcher: string;
   manifest: string;
   program: string;
 } {
+  const flavour = pathFlavour(system.platform);
+  if (system.platform === "darwin") {
+    // The real folder: the manifest outside HOME names this launcher, and a symlink on its way
+    // could be changed by whoever can write the folder that holds the link.
+    const own = flavour.join(applicationSupport(realFolder(home)), "foxleash");
+    return {
+      launcher: flavour.join(own, "foxleash-host"),
+      manifest: flavour.join(
+        applicationSupport(system.osHome),
+        "Mozilla",
+        "NativeMessagingHosts",
+        `${NATIVE_HOST_NAME}.json`,
+      ),
+      program: flavour.join(own, "foxleash.mjs"),
+    };
+  }
   return {
-    launcher: join(home, ".local", "share", "foxleash", "foxleash-host"),
-    manifest: join(home, ".mozilla", "native-messaging-hosts", `${NATIVE_HOST_NAME}.json`),
-    program: join(home, ".local", "share", "foxleash", "foxleash.mjs"),
+    launcher: flavour.join(home, ".local", "share", "foxleash", "foxleash-host"),
+    manifest: flavour.join(home, ".mozilla", "native-messaging-hosts", `${NATIVE_HOST_NAME}.json`),
+    program: flavour.join(home, ".local", "share", "foxleash", "foxleash.mjs"),
   };
 }
 
 /** The file Firefox and Claude Code run: the checkout's main.ts, or the installed copy. */
-export function programPath(program: Program, home: string): string {
-  return program.kind === "source" ? program.main : installPaths(home).program;
+export function programPath(program: Program, home: string, system: System): string {
+  return program.kind === "source" ? program.main : installPaths(home, system).program;
 }
 
 export function launcherScript(node: string, main: string): string {

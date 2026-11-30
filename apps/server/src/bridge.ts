@@ -52,6 +52,8 @@ export interface ConnectOptions {
 
 export interface BridgeOptions {
   socketDir: string;
+  /** A folder above `socketDir` that must be private too. */
+  socketParent?: string | undefined;
   uid: number;
   version: string;
   session: string;
@@ -84,6 +86,7 @@ const READER_LIMIT = FRAME_LIMIT + 1024;
 
 export class Bridge {
   readonly #socketDir: string;
+  readonly #socketParent: string | undefined;
   readonly #uid: number;
   readonly #version: string;
   readonly #session: string;
@@ -98,6 +101,7 @@ export class Bridge {
 
   constructor(options: BridgeOptions) {
     this.#socketDir = options.socketDir;
+    this.#socketParent = options.socketParent;
     this.#uid = options.uid;
     this.#version = options.version;
     this.#session = options.session;
@@ -181,7 +185,7 @@ export class Bridge {
 
   #list(): SocketEntry[] {
     try {
-      return listSockets(this.#socketDir, this.#uid);
+      return listSockets(this.#socketDir, this.#uid, this.#socketParent);
     } catch (error: unknown) {
       if (error instanceof SocketDirError) {
         throw new BridgeError(error.message);

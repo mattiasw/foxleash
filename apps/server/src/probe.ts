@@ -10,6 +10,7 @@ import type {
 } from "@foxleash/protocol";
 import { Bridge, BridgeError, HostError } from "./bridge.ts";
 import { createLog, type Log } from "./log.ts";
+import { SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
 import { type PageReport, type ProbeReport, renderJson, renderMarkdown } from "./probe-report.ts";
 import { resolveSocketDir } from "./socket-dir.ts";
 import { SERVER_VERSION } from "./version.ts";
@@ -20,6 +21,7 @@ export interface ProbeOptions {
   /** The report path without its extension. */
   out: string | undefined;
   env: NodeJS.ProcessEnv;
+  system: System;
   uid: number;
   cwd: string;
   now: () => Date;
@@ -29,6 +31,7 @@ export interface ProbeOptions {
 
 export interface ProbeProcess {
   env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
   cwd(): string;
   getuid?: () => number;
 }
@@ -72,17 +75,25 @@ const DESCRIPTOR =
 export async function probeCommand(
   options: Pick<ProbeOptions, "urls" | "out" | "stdout" | "stderr">,
   proc: ProbeProcess = process,
+  readOsHome?: () => string,
 ): Promise<number> {
-  const uid = proc.getuid?.();
-  if (uid === undefined) {
-    options.stderr.write("foxleash probe runs on Linux only.\n");
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    options.stderr.write(`foxleash probe runs on ${SUPPORTED_SYSTEMS}.\n`);
     return 1;
   }
-  return runProbe({ ...options, env: proc.env, uid, cwd: proc.cwd(), now: () => new Date() });
+  return runProbe({
+    ...options,
+    env: proc.env,
+    system: supported.system,
+    uid: supported.uid,
+    cwd: proc.cwd(),
+    now: () => new Date(),
+  });
 }
 
 export async function runProbe(options: ProbeOptions): Promise<number> {
-  const { urls, out, env, uid, cwd, now, stdout, stderr } = options;
+  const { urls, out, env, system, uid, cwd, now, stdout, stderr } = options;
   const date = now();
   const log = createLog("foxleash probe:", stderr);
   const base = path.resolve(cwd, out ?? defaultName(date));
@@ -92,8 +103,10 @@ export async function runProbe(options: ProbeOptions): Promise<number> {
     log(`cannot write the report to ${base}: ${unusable}`);
     return 1;
   }
+  const socket = resolveSocketDir(env, uid, system);
   const bridge = new Bridge({
-    socketDir: resolveSocketDir(env, uid).dir,
+    socketDir: socket.dir,
+    socketParent: socket.parent,
     uid,
     version: SERVER_VERSION,
     session: randomUUID(),

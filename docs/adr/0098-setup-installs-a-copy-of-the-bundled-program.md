@@ -2,6 +2,8 @@
 
 **Status:** Accepted, 2026-11-19.
 
+Amended 2026-11-30: where setup writes on macOS, and the two home folders there.
+
 ## Context
 
 Foxleash is to be installed with `npx foxleash setup`, from an npm package named `foxleash`. The
@@ -33,6 +35,13 @@ end-to-end harness, which install from the source, have to keep working.
   new one, never a partial one, and a symlink at either name is never followed. The launcher
   runs `exec '<node>' '<copy>' host` and Claude Code is registered with `<node> <copy> mcp`;
   uninstall removes the copy.
+- On macOS the native manifest goes to `Library/Application Support/Mozilla/NativeMessagingHosts/`
+  under the account's home folder as `os.userInfo()` gives it, since Firefox finds that `Library`
+  through the system, not through `HOME`. The launcher and the copy go to
+  `Library/Application Support/foxleash/` under the real path of `os.homedir()`, so they follow
+  `HOME` as on Linux and the end-to-end tests can move them. When the two folders differ, setup
+  says so, and it refuses a launcher path that another user could change, from the root down,
+  since every Firefox of the account would run that launcher.
 
 ## Alternatives rejected
 
@@ -41,6 +50,9 @@ end-to-end harness, which install from the source, have to keep working.
   anything, out of step with the host Firefox runs and with what doctor checks.
 - Publishing the workspace `@foxleash/server` with its dependencies: the TypeScript source cannot
   run under `node_modules`, and the tests and the workspace dependencies would ship with it.
+
+- The manifest under `HOME` on macOS: Firefox does not look there, so a `HOME` other than the
+  account's would leave Firefox without a manifest.
 
 ## Consequences
 

@@ -8,6 +8,7 @@ import { hostCommand } from "./host.ts";
 import { type ExtensionSource, install, type Program, programPath, uninstall } from "./install.ts";
 import { mcpCommand } from "./mcp.ts";
 import { newestRelease } from "./newest-release.ts";
+import { SUPPORTED_SYSTEMS, type SystemProcess, supportedSystem } from "./platform.ts";
 import { probeCommand } from "./probe.ts";
 import { launchDetached, runCommand } from "./run-command.ts";
 import { resolveSocketDir } from "./socket-dir.ts";
@@ -26,6 +27,10 @@ export interface CommandOptions {
 
 export type Command = (options: CommandOptions, deps: CliDeps) => Promise<number>;
 
+export interface CliProcess extends SystemProcess {
+  env: NodeJS.ProcessEnv;
+}
+
 export interface CliDeps {
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
@@ -41,9 +46,33 @@ const LOOKUP = PROGRAM.kind === "bundle" ? { newestRelease: () => newestRelease(
 export const COMMANDS = new Map<string, Command>();
 COMMANDS.set("host", () => hostCommand(process));
 COMMANDS.set("mcp", () => mcpCommand(process));
-const setup: Command = (options, deps) =>
-  install({
+COMMANDS.set("setup", setupCommand);
+// The name before setup, which existing scripts still call.
+COMMANDS.set("install", setupCommand);
+COMMANDS.set("uninstall", uninstallCommand);
+COMMANDS.set("doctor", doctorCommand);
+COMMANDS.set("probe", (options, deps) =>
+  probeCommand({
+    urls: options.urls ?? [],
+    out: options.out,
+    stdout: deps.stdout,
+    stderr: deps.stderr,
+  }),
+);
+
+export function setupCommand(
+  options: CommandOptions,
+  deps: CliDeps,
+  proc: CliProcess = process,
+  readOsHome?: () => string,
+): Promise<number> {
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    return unsupported(deps);
+  }
+  return install({
     home: homedir(),
+    system: supported.system,
     node: process.execPath,
     program: PROGRAM,
     claude: !options.noClaude,
@@ -54,43 +83,63 @@ const setup: Command = (options, deps) =>
     version: SERVER_VERSION,
     ...LOOKUP,
   });
-COMMANDS.set("setup", setup);
-// The name before setup, which existing scripts still call.
-COMMANDS.set("install", setup);
-COMMANDS.set("uninstall", (options, deps) =>
-  uninstall({ home: homedir(), claude: !options.noClaude, run: runCommand, out: deps.stdout }),
-);
-COMMANDS.set("doctor", (_options, deps) => {
-  const uid = process.getuid?.();
-  if (uid === undefined) {
-    deps.stdout.write("FAIL platform: Foxleash runs on Linux only\n");
+}
+
+export function uninstallCommand(
+  options: CommandOptions,
+  deps: CliDeps,
+  proc: CliProcess = process,
+  readOsHome?: () => string,
+): Promise<number> {
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    return unsupported(deps);
+  }
+  return uninstall({
+    home: homedir(),
+    system: supported.system,
+    claude: !options.noClaude,
+    run: runCommand,
+    out: deps.stdout,
+  });
+}
+
+function unsupported(deps: CliDeps): Promise<number> {
+  deps.stderr.write(`Foxleash runs on ${SUPPORTED_SYSTEMS}.\n`);
+  return Promise.resolve(1);
+}
+
+export function doctorCommand(
+  _options: CommandOptions,
+  deps: CliDeps,
+  proc: CliProcess = process,
+  readOsHome?: () => string,
+): Promise<number> {
+  const supported = supportedSystem(proc, readOsHome);
+  if (supported === undefined) {
+    deps.stdout.write(`FAIL platform: Foxleash runs on ${SUPPORTED_SYSTEMS}\n`);
     return Promise.resolve(1);
   }
-  const { dir, skipped } = resolveSocketDir(process.env, uid);
+  const { system, uid } = supported;
+  const socket = resolveSocketDir(proc.env, uid, system);
   return doctor({
     home: homedir(),
-    socketDir: dir,
-    skipped,
+    system,
+    socketDir: socket.dir,
+    socketSource: socket.source,
+    socketParent: socket.parent,
+    skipped: socket.skipped,
     uid,
     version: SERVER_VERSION,
     node: process.execPath,
-    main: programPath(PROGRAM, homedir()),
+    main: programPath(PROGRAM, homedir(), system),
     setupCommand: PROGRAM.kind === "bundle" ? SETUP_COMMAND : "npm run setup",
     run: runCommand,
     spawn,
     out: deps.stdout,
     ...LOOKUP,
   });
-});
-
-COMMANDS.set("probe", (options, deps) =>
-  probeCommand({
-    urls: options.urls ?? [],
-    out: options.out,
-    stdout: deps.stdout,
-    stderr: deps.stderr,
-  }),
-);
+}
 
 export const USAGE = `Usage: foxleash <command>
 

@@ -12,7 +12,9 @@ import {
 import net from "node:net";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import type { System } from "./platform.ts";
 import {
+  applicationSupportSocketDir,
   checkSocketDir,
   ensureSocketDir,
   isAlive,
@@ -22,6 +24,7 @@ import {
   socketPath,
 } from "./socket-dir.ts";
 
+const LINUX: System = { platform: "linux" };
 const uid = currentUid();
 const root = mkdtempSync("/tmp/foxleash-test-");
 const servers: net.Server[] = [];
@@ -34,33 +37,40 @@ after(async () => {
 describe("resolveSocketDir", () => {
   it("uses a private XDG_RUNTIME_DIR", () => {
     const xdg = privateDir("xdg-ok");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, missing("run-a")), {
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, LINUX, missing("run-a")), {
       dir: path.join(xdg, "foxleash"),
+      source: "XDG_RUNTIME_DIR",
       skipped: [],
     });
   });
 
   it("normalises a trailing slash in XDG_RUNTIME_DIR", () => {
     const xdg = privateDir("xdg-slash");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: `${xdg}/` }, uid, missing("run-b")), {
-      dir: `${xdg}/foxleash`,
-      skipped: [],
-    });
+    assert.deepEqual(
+      resolveSocketDir({ XDG_RUNTIME_DIR: `${xdg}/` }, uid, LINUX, missing("run-b")),
+      {
+        dir: `${xdg}/foxleash`,
+        source: "XDG_RUNTIME_DIR",
+        skipped: [],
+      },
+    );
   });
 
   it("uses <runUserBase>/<uid> when XDG_RUNTIME_DIR is unset", () => {
     const runUserBase = privateDir("run-c");
     const base = privateDir(path.join("run-c", String(uid)));
-    assert.deepEqual(resolveSocketDir({}, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({}, uid, LINUX, runUserBase), {
       dir: path.join(base, "foxleash"),
+      source: "/run/user",
       skipped: [],
     });
   });
 
   it("falls back to /tmp/foxleash-<uid> and lists the missing base", () => {
     const runUserBase = missing("run-d");
-    assert.deepEqual(resolveSocketDir({}, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({}, uid, LINUX, runUserBase), {
       dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
       skipped: [`${runUserBase}/${uid} does not exist`],
     });
   });
@@ -70,16 +80,18 @@ describe("resolveSocketDir", () => {
     chmodSync(xdg, 0o755);
     const runUserBase = privateDir("run-e");
     const base = privateDir(path.join("run-e", String(uid)));
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, LINUX, runUserBase), {
       dir: path.join(base, "foxleash"),
+      source: "/run/user",
       skipped: [`XDG_RUNTIME_DIR ${xdg} is open to other users (mode 0755)`],
     });
   });
 
   it("skips a relative XDG_RUNTIME_DIR", () => {
     const runUserBase = missing("run-f");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: "run/xdg" }, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: "run/xdg" }, uid, LINUX, runUserBase), {
       dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
       skipped: [
         "XDG_RUNTIME_DIR run/xdg is not an absolute path",
         `${runUserBase}/${uid} does not exist`,
@@ -89,8 +101,9 @@ describe("resolveSocketDir", () => {
 
   it("skips an empty XDG_RUNTIME_DIR", () => {
     const runUserBase = missing("run-g");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: "" }, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: "" }, uid, LINUX, runUserBase), {
       dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
       skipped: ["XDG_RUNTIME_DIR is empty", `${runUserBase}/${uid} does not exist`],
     });
   });
@@ -98,21 +111,26 @@ describe("resolveSocketDir", () => {
   it("checks the normalised XDG_RUNTIME_DIR it names", () => {
     const xdg = privateDir("xdg-dots");
     const runUserBase = missing("run-h");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: `${xdg}/../nope/.` }, uid, runUserBase), {
-      dir: `/tmp/foxleash-${uid}`,
-      skipped: [
-        `XDG_RUNTIME_DIR ${path.join(root, "nope")} does not exist`,
-        `${runUserBase}/${uid} does not exist`,
-      ],
-    });
+    assert.deepEqual(
+      resolveSocketDir({ XDG_RUNTIME_DIR: `${xdg}/../nope/.` }, uid, LINUX, runUserBase),
+      {
+        dir: `/tmp/foxleash-${uid}`,
+        source: "/tmp",
+        skipped: [
+          `XDG_RUNTIME_DIR ${path.join(root, "nope")} does not exist`,
+          `${runUserBase}/${uid} does not exist`,
+        ],
+      },
+    );
   });
 
   it("refuses a symlinked XDG_RUNTIME_DIR given with a trailing slash", () => {
     const link = path.join(root, "xdg-link");
     symlinkSync(privateDir("xdg-link-target"), link);
     const runUserBase = missing("run-i");
-    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: `${link}/` }, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: `${link}/` }, uid, LINUX, runUserBase), {
       dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
       skipped: [
         `XDG_RUNTIME_DIR ${link} is not a directory`,
         `${runUserBase}/${uid} does not exist`,
@@ -130,13 +148,194 @@ describe("resolveSocketDir", () => {
     chmodSync(lexical, 0o755);
     const runUserBase = missing("run-j");
     const env = { XDG_RUNTIME_DIR: `${hop}/../xdg-lexical` };
-    assert.deepEqual(resolveSocketDir(env, uid, runUserBase), {
+    assert.deepEqual(resolveSocketDir(env, uid, LINUX, runUserBase), {
       dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
       skipped: [
         `XDG_RUNTIME_DIR ${lexical} is open to other users (mode 0755)`,
         `${runUserBase}/${uid} does not exist`,
       ],
     });
+  });
+});
+
+describe("resolveSocketDir on macOS", () => {
+  it("uses a private XDG_RUNTIME_DIR first, without a parent", () => {
+    const xdg = privateDir("mac-xdg");
+    const system = darwin(missing("mac-xdg-home"));
+    assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, system), {
+      dir: path.join(xdg, "foxleash"),
+      source: "XDG_RUNTIME_DIR",
+      skipped: [],
+    });
+  });
+
+  it("uses Application Support under the OS home after a failing XDG_RUNTIME_DIR", () => {
+    const osHome = macHome("mac-support");
+    const dir = supportDir(osHome);
+    for (const [env, skipped] of [
+      [{}, []],
+      [{ XDG_RUNTIME_DIR: "" }, ["XDG_RUNTIME_DIR is empty"]],
+      [{ XDG_RUNTIME_DIR: "run/xdg" }, ["XDG_RUNTIME_DIR run/xdg is not an absolute path"]],
+    ] as const) {
+      assert.deepEqual(resolveSocketDir(env, uid, darwin(osHome), missing("mac-run-user")), {
+        dir,
+        source: "Application Support",
+        parent: path.dirname(dir),
+        skipped,
+      });
+    }
+  });
+
+  it("never uses /run/user", () => {
+    const runUserBase = privateDir("mac-run-user-ok");
+    privateDir(path.join("mac-run-user-ok", String(uid)));
+    const osHome = "/a";
+    assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome), runUserBase), {
+      dir: "/a/Library/Application Support/foxleash/run",
+      source: "Application Support",
+      parent: "/a/Library/Application Support/foxleash",
+      skipped: [],
+    });
+  });
+
+  it("accepts private foxleash and run levels that exist", () => {
+    const osHome = macHome("mac-levels");
+    const dir = supportDir(osHome);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+      dir,
+      source: "Application Support",
+      parent: path.dirname(dir),
+      skipped: [],
+    });
+  });
+
+  // The suffix /Library/Application Support/foxleash/run/2147483647.sock is 57 bytes.
+  for (const [name, osHome] of [
+    ["ASCII", `/${"h".repeat(45)}`],
+    ["two-byte characters", `/${"é".repeat(22)}h`],
+  ] as const) {
+    it(`accepts a socket path of exactly 103 bytes, in ${name}`, () => {
+      const dir = supportDir(osHome);
+      assert.equal(Buffer.byteLength(path.join(dir, "2147483647.sock")), 103);
+      assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+        dir,
+        source: "Application Support",
+        parent: path.dirname(dir),
+        skipped: [],
+      });
+    });
+  }
+
+  for (const [name, osHome] of [
+    ["ASCII", `/${"h".repeat(46)}`],
+    ["two-byte characters", `/${"é".repeat(23)}`],
+  ] as const) {
+    it(`falls back to /tmp/foxleash-<uid> for a socket path of 104 bytes, in ${name}`, () => {
+      const dir = supportDir(osHome);
+      assert.equal(Buffer.byteLength(path.join(dir, "2147483647.sock")), 104);
+      assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+        dir: `/tmp/foxleash-${uid}`,
+        source: "/tmp",
+        skipped: [`${dir} would make socket paths longer than 103 bytes`],
+      });
+    });
+  }
+
+  for (const level of ["foxleash", "run"] as const) {
+    it(`skips Application Support when its ${level} level is open to other users`, () => {
+      const osHome = macHome(`mac-open-${level}`);
+      const dir = supportDir(osHome);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const open = level === "run" ? dir : path.dirname(dir);
+      chmodSync(open, 0o755);
+      assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: "" }, uid, darwin(osHome)), {
+        dir: `/tmp/foxleash-${uid}`,
+        source: "/tmp",
+        skipped: ["XDG_RUNTIME_DIR is empty", `${open} is open to other users (mode 0755)`],
+      });
+    });
+
+    it(`skips Application Support when its ${level} level is a symlink`, () => {
+      const osHome = macHome(`mac-link-${level}`);
+      const dir = supportDir(osHome);
+      const link = level === "run" ? dir : path.dirname(dir);
+      mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 });
+      const target = privateDir(`mac-link-${level}-target`);
+      privateDir(path.join(`mac-link-${level}-target`, "run"));
+      symlinkSync(target, link);
+      assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+        dir: `/tmp/foxleash-${uid}`,
+        source: "/tmp",
+        skipped: [`${link} is not a directory`],
+      });
+    });
+  }
+
+  for (const [level, mode, text] of [
+    ["", 0o757, "0757"],
+    ["Library", 0o770, "0770"],
+    ["Library/Application Support", 0o777, "0777"],
+  ] as const) {
+    it(`skips Application Support when ${level || "the OS home"} can be written by others`, () => {
+      const osHome = macHome(`mac-writable-${text}`);
+      const folder = path.join(osHome, level);
+      chmodSync(folder, mode);
+      assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+        dir: `/tmp/foxleash-${uid}`,
+        source: "/tmp",
+        skipped: [`${folder} can be written by other users (mode ${text})`],
+      });
+    });
+  }
+
+  it("skips Application Support when Library is a symlink", () => {
+    const osHome = privateDir("mac-link-library");
+    const library = path.join(osHome, "Library");
+    symlinkSync(privateDir("mac-link-library-target"), library);
+    assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+      dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
+      skipped: [`${library} is not a directory`],
+    });
+  });
+
+  it("follows an OS home that is a symlink", () => {
+    const osHome = path.join(root, "mac-home-link");
+    symlinkSync(macHome("mac-home-target"), osHome);
+    const dir = supportDir(osHome);
+    assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+      dir,
+      source: "Application Support",
+      parent: path.dirname(dir),
+      skipped: [],
+    });
+  });
+
+  it("skips Application Support when the OS home is another user's", () => {
+    const osHome = macHome("mac-other-user");
+    assert.deepEqual(resolveSocketDir({}, uid + 1, darwin(osHome)), {
+      dir: `/tmp/foxleash-${uid + 1}`,
+      source: "/tmp",
+      skipped: [`${osHome} belongs to uid ${uid}, not you (uid ${uid + 1})`],
+    });
+  });
+
+  it("skips Application Support when the OS home cannot be read", () => {
+    const osHome = path.join(file("mac-home-file"), "home");
+    assert.deepEqual(resolveSocketDir({}, uid, darwin(osHome)), {
+      dir: `/tmp/foxleash-${uid}`,
+      source: "/tmp",
+      skipped: [`${osHome} cannot be read: ENOTDIR`],
+    });
+  });
+
+  it("names the runtime folder below the OS home", () => {
+    assert.equal(
+      applicationSupportSocketDir("/Users/a"),
+      "/Users/a/Library/Application Support/foxleash/run",
+    );
   });
 });
 
@@ -366,6 +565,41 @@ describe("listSockets", () => {
   });
 });
 
+describe("listSockets with a parent", () => {
+  it("returns [] while the parent is missing, whatever the folder holds", async () => {
+    const dir = privateDir("parent-missing-run");
+    await listen(path.join(dir, "850.sock"));
+    assert.deepEqual(listSockets(dir, uid, missing("parent-missing")), []);
+  });
+
+  it("refuses a parent open to other users, or a symlink, before reading the folder", async () => {
+    const open = privateDir("parent-open");
+    await listen(path.join(privateDir(path.join("parent-open", "run")), "800.sock"));
+    chmodSync(open, 0o755);
+    const link = path.join(root, "parent-link");
+    symlinkSync(privateDir("parent-link-target"), link);
+    privateDir(path.join("parent-link-target", "run"));
+    for (const [parent, reason] of [
+      [open, "is open to other users (mode 0755)"],
+      [link, "is not a directory"],
+    ] as const) {
+      assert.throws(() => listSockets(path.join(parent, "run"), uid, parent), {
+        name: "SocketDirError",
+        message: sentence(parent, reason),
+      });
+    }
+  });
+
+  it("lists the folder below a private parent", async () => {
+    const parent = privateDir("parent-ok");
+    const socket = await listen(path.join(privateDir(path.join("parent-ok", "run")), "900.sock"));
+    utimesSync(socket, 6000, 6000);
+    assert.deepEqual(listSockets(path.join(parent, "run"), uid, parent), [
+      { path: socket, pid: 900, mtimeMs: 6_000_000 },
+    ]);
+  });
+});
+
 describe("socketPath and isAlive", () => {
   it("names a socket <dir>/<pid>.sock", () => {
     assert.equal(socketPath("/run/user/1000/foxleash", 4242), "/run/user/1000/foxleash/4242.sock");
@@ -395,6 +629,23 @@ function privateDir(name: string): string {
   mkdirSync(dir, { mode: 0o700 });
   chmodSync(dir, 0o700);
   return dir;
+}
+
+function darwin(osHome: string): System {
+  return { platform: "darwin", osHome };
+}
+
+/** A fake OS home with its Library/Application Support folder, as macOS makes it. */
+function macHome(name: string): string {
+  const osHome = privateDir(name);
+  mkdirSync(path.join(osHome, "Library"), { mode: 0o700 });
+  mkdirSync(path.join(osHome, "Library", "Application Support"), { mode: 0o755 });
+  chmodSync(path.join(osHome, "Library", "Application Support"), 0o755);
+  return osHome;
+}
+
+function supportDir(osHome: string): string {
+  return path.join(osHome, "Library", "Application Support", "foxleash", "run");
 }
 
 function missing(name: string): string {
