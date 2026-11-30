@@ -46,8 +46,8 @@ reporter writes `bin/e2e-durations.json` only when the run passed.
 ## Per-file durations (2026-11-21)
 
 Measured with the command above in one run of the whole suite, 38 files, on the release pin,
-Firefox 160.0.1, headless, a local Linux x86_64 run. `bin/e2e-durations.json` holds these
-values; the shard column is where `bin/e2e-shard.ts` deals each file with them.
+Firefox 160.0.1, headless, a local Linux x86_64 run. `bin/e2e-durations.json` held these values
+until 2026-12-01; the shard column is where `bin/e2e-shard.ts` deals each file with them.
 
 | File | Seconds | Shard |
 |---|---|---|
@@ -107,3 +107,69 @@ The mean is 1115.4 / 3 = 371.8 s, so the largest shard is 1.001 times the mean. 
 file, `approval` at 195.4 s, is shorter than the mean. The same durations dealt round-robin by
 path, as `--test-shard` did, give 260.0, 188.5 and 666.9 s, close to the release steps of CI
 run 44809266291 above.
+
+## Per-file durations (2026-12-01)
+
+Measured with the command above in one run of the whole suite, 41 files, on the release pin,
+Firefox 160.0.1, headless, a local Linux x86_64 run. `bin/e2e-durations.json` holds these
+values; the shard column is where `bin/e2e-shard.ts` deals each file with them.
+
+| File | Seconds | Shard |
+|---|---|---|
+| `e2e/approval.test.ts` | 262.3 | 1/3 |
+| `e2e/recipes.test.ts` | 205.6 | 2/3 |
+| `e2e/foreign-file.test.ts` | 131.5 | 3/3 |
+| `e2e/read-page.test.ts` | 94.2 | 3/3 |
+| `e2e/tabs.test.ts` | 75.6 | 2/3 |
+| `e2e/read-after-navigation.test.ts` | 54.3 | 3/3 |
+| `e2e/session-window.test.ts` | 40.4 | 1/3 |
+| `e2e/redirect-hop.test.ts` | 32.6 | 3/3 |
+| `e2e/network-burst.test.ts` | 32.2 | 2/3 |
+| `e2e/foreign-file-restart.test.ts` | 31.6 | 1/3 |
+| `e2e/session-end.test.ts` | 31.1 | 3/3 |
+| `e2e/fill-form.test.ts` | 26.2 | 2/3 |
+| `e2e/upload-file.test.ts` | 24.9 | 1/3 |
+| `e2e/input.test.ts` | 24.6 | 2/3 |
+| `e2e/tab-close.test.ts` | 23.7 | 3/3 |
+| `e2e/probe.test.ts` | 21.9 | 1/3 |
+| `e2e/screenshot.test.ts` | 20.2 | 2/3 |
+| `e2e/session-restore.test.ts` | 19.6 | 3/3 |
+| `e2e/act-settle.test.ts` | 17.8 | 1/3 |
+| `e2e/settings-edit.test.ts` | 16.2 | 2/3 |
+| `e2e/network.test.ts` | 15.2 | 3/3 |
+| `e2e/act.test.ts` | 15.1 | 1/3 |
+| `e2e/site-access-withheld.test.ts` | 14.2 | 2/3 |
+| `e2e/wait-for.test.ts` | 13.6 | 3/3 |
+| `e2e/errors.test.ts` | 10.3 | 1/3 |
+| `e2e/removed-files.test.ts` | 10.3 | 2/3 |
+| `e2e/protected-get-form.test.ts` | 9.4 | 3/3 |
+| `e2e/recipes-settings.test.ts` | 7.9 | 1/3 |
+| `e2e/batch.test.ts` | 7.5 | 2/3 |
+| `e2e/recording-after-approval.test.ts` | 7.5 | 3/3 |
+| `e2e/tab-strings.test.ts` | 7.3 | 1/3 |
+| `e2e/console.test.ts` | 6.8 | 2/3 |
+| `e2e/session-stop.test.ts` | 6.8 | 3/3 |
+| `e2e/page-text.test.ts` | 6.2 | 2/3 |
+| `e2e/page-view.test.ts` | 5.9 | 1/3 |
+| `e2e/first-run.test.ts` | 5.0 | 3/3 |
+| `e2e/indicator.test.ts` | 4.8 | 3/3 |
+| `e2e/download.test.ts` | 4.7 | 1/3 |
+| `e2e/settings.test.ts` | 4.5 | 2/3 |
+| `e2e/blocklist.test.ts` | 4.2 | 3/3 |
+| `e2e/registration-guard.test.ts` | 0.3 | 1/3 |
+
+The 41 files took 1354.0 s together.
+
+## The split over three shards (2026-12-01)
+
+Dealt longest first, each file to the shard with the least time so far, the durations above
+give (file names without `e2e/` and `.test.ts`):
+
+| Shard | Files | Estimate (s) |
+|---|---|---|
+| 1/3 | `act-settle`, `act`, `approval`, `download`, `errors`, `foreign-file-restart`, `page-view`, `probe`, `recipes-settings`, `registration-guard`, `session-window`, `tab-strings`, `upload-file` | 450.4 |
+| 2/3 | `batch`, `console`, `fill-form`, `input`, `network-burst`, `page-text`, `recipes`, `removed-files`, `screenshot`, `settings-edit`, `settings`, `site-access-withheld`, `tabs` | 450.1 |
+| 3/3 | `blocklist`, `first-run`, `foreign-file`, `indicator`, `network`, `protected-get-form`, `read-after-navigation`, `read-page`, `recording-after-approval`, `redirect-hop`, `session-end`, `session-restore`, `session-stop`, `tab-close`, `wait-for` | 453.5 |
+
+The mean is 1354.0 / 3 = 451.3 s, so the largest shard is 1.005 times the mean. The
+longest file, `approval` at 262.3 s, is shorter than the mean.
