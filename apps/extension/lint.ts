@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** The fields of a `spawnSync` result that decide whether the lint passed. */
 export interface LintRun {
@@ -80,9 +81,13 @@ export function lintEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 if (import.meta.main) {
+  // Started through Node: on Windows npm installs web-ext as a .cmd shim, which spawn cannot
+  // start without a shell.
+  const webExt = join(dirname(fileURLToPath(import.meta.resolve("web-ext"))), "bin", "web-ext.js");
   const result = spawnSync(
-    "web-ext",
+    process.execPath,
     [
+      webExt,
       "lint",
       "--source-dir",
       join(import.meta.dirname, "dist"),

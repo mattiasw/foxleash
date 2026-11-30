@@ -107,7 +107,7 @@ if (result.status !== "ok") process.exit(9);`;
 
 describe("launchDetached", () => {
   it("resolves ok once the program started", LIMIT, async () => {
-    assert.deepEqual(await launchDetached("/bin/true", []), { status: "ok" });
+    assert.deepEqual(await launchDetached("/bin/sh", ["-c", "exit 0"]), { status: "ok" });
   });
 
   it("resolves missing for a program that does not exist", LIMIT, async () => {
@@ -140,7 +140,10 @@ if (result.status !== "ok") process.exit(9);`;
     assert.deepEqual(result, { status: "ok", code: 0, stdout: "", stderr: "" });
   });
 
-  it("starts the program as the leader of its own session", LIMIT, async () => {
+  it("starts the program as the leader of its own session", {
+    ...LIMIT,
+    skip: process.platform === "darwin" ? "reads /proc/$$/stat, which macOS lacks" : false,
+  }, async () => {
     const file = join(root, "session");
     const script =
       'read -r stat < /proc/$$/stat; set -- $stat; echo "$1 $6" > "$0.tmp"; mv "$0.tmp" "$0"';

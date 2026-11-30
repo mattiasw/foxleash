@@ -1,5 +1,5 @@
 import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import path, { join } from "node:path";
 import { build as bundle, type Metafile } from "esbuild";
 
 const root = import.meta.dirname;
@@ -61,22 +61,24 @@ export function bundledPackageDirs(
   inputs: readonly string[],
   workingDir: string,
   repo: string,
+  paths: typeof path = path,
 ): string[] {
-  const workspaces = [join(repo, "apps", "server"), join(repo, "packages")].map(
-    (dir) => `${resolve(dir)}${sep}`,
+  // Compared in forward slashes, which a Windows path gets only by replacing its separators.
+  const workspaces = [paths.join(repo, "apps", "server"), paths.join(repo, "packages")].map(
+    (dir) => `${paths.resolve(dir).split(paths.sep).join("/")}/`,
   );
   const dirs = new Set<string>();
   for (const input of inputs) {
-    const path = resolve(workingDir, input);
+    const file = paths.resolve(workingDir, input).split(paths.sep).join("/");
     // The last node_modules: a nested package is the innermost one.
-    const index = path.lastIndexOf(NODE_MODULES);
+    const index = file.lastIndexOf(NODE_MODULES);
     if (index !== -1) {
-      const match = PACKAGE_PATH.exec(path.slice(index + NODE_MODULES.length));
+      const match = PACKAGE_PATH.exec(file.slice(index + NODE_MODULES.length));
       if (match === null) {
         throw new Error(`${input} is in node_modules but in no package folder.`);
       }
-      dirs.add(`${path.slice(0, index)}${NODE_MODULES}${match[1]}`);
-    } else if (!workspaces.some((workspace) => path.startsWith(workspace))) {
+      dirs.add(`${file.slice(0, index)}${NODE_MODULES}${match[1]}`);
+    } else if (!workspaces.some((workspace) => file.startsWith(workspace))) {
       throw new Error(`${input} is neither in node_modules nor in the workspace.`);
     }
   }

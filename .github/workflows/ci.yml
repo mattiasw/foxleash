@@ -113,3 +113,40 @@ jobs:
         env:
           FOXLEASH_E2E_FIREFOX: ${{ matrix.firefox }}
           FOXLEASH_E2E_SHARD: ${{ matrix.shard }}/3
+
+  unit:
+    name: unit (${{ matrix.os }})
+    needs: gate-result
+    if: ${{ !cancelled() && needs.gate-result.outputs.passed != 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            workspaces: "-w packages/protocol -w apps/extension -w apps/server"
+          - os: windows-latest
+            workspaces: "-w packages/protocol -w apps/extension"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # The workspaces' test scripts use ${VAR:-default}, which cmd, npm's default script shell
+      # on Windows, does not expand.
+      - name: Run npm scripts in Git Bash
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'npm_config_script_shell=C:\Program Files\Git\bin\bash.exe' >> "$GITHUB_ENV"
+      - run: npm ci
+        shell: bash
+      - run: npm run build
+        shell: bash
+      # Each workspace's own test script, which holds its coverage floors; the root script
+      # would also run the bin/ tests, which stay on Ubuntu.
+      - run: npm run test $WORKSPACES
+        shell: bash
+        env:
+          WORKSPACES: ${{ matrix.workspaces }}

@@ -55,6 +55,7 @@ const SHIPPED = [
 ];
 
 const EXCLUDED = [
+  ".gitattributes",
   "AGENTS.md",
   "CODE_OF_CONDUCT.md",
   "CONTRIBUTING.md",

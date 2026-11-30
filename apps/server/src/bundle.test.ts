@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, describe, it } from "node:test";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
@@ -256,6 +256,25 @@ describe("bundledPackageDirs", () => {
         "/r/node_modules/a/node_modules/b",
         "/r/node_modules/zod",
       ],
+    );
+  });
+
+  it("finds the package folders in Windows paths and gives them with forward slashes", () => {
+    const inputs = [
+      "../../node_modules/zod/index.js",
+      "../../node_modules/@scope/name/lib/a.js",
+      "../../node_modules/a/node_modules/b/c.js",
+      "src/main.ts",
+      "../../packages/protocol/src/index.ts",
+    ];
+    assert.deepEqual(bundledPackageDirs(inputs, "C:\\r\\apps\\server", "C:\\r", win32), [
+      "C:/r/node_modules/@scope/name",
+      "C:/r/node_modules/a/node_modules/b",
+      "C:/r/node_modules/zod",
+    ]);
+    assert.throws(
+      () => bundledPackageDirs(["../extension/src/x.ts"], "C:\\r\\apps\\server", "C:\\r", win32),
+      /^Error: \.\.\/extension\/src\/x\.ts is neither in node_modules nor in the workspace\.$/,
     );
   });
 

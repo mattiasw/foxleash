@@ -74,6 +74,8 @@ const SOCKET_FRAME_LIMIT = NATIVE_MESSAGE_LIMIT + 64 * 1024;
 const LIMIT = { timeout: 3000 };
 const CHILD_LIMIT = { timeout: 15_000 };
 const WAIT_MS = 1000;
+// unlink(2) of a folder fails with EISDIR on Linux and EPERM on macOS.
+const UNLINK_FOLDER = process.platform === "darwin" ? "EPERM" : "EISDIR";
 const CHILD_WAIT_MS = 10_000;
 const DEEP = 300_000;
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
@@ -1169,7 +1171,7 @@ describe("runHost, startup", () => {
     const h = start({ socketDir, pid: 4343 });
     assert.equal(await within(h.host.done), 1);
     assert.deepEqual(h.logs, [
-      { message: "cannot remove stale socket", detail: { path: own, code: "EISDIR" } },
+      { message: "cannot remove stale socket", detail: { path: own, code: UNLINK_FOLDER } },
       { message: `cannot listen on ${own}: EADDRINUSE`, detail: undefined },
     ]);
     h.host.close("signal");

@@ -34,6 +34,7 @@ const TOP_LEVEL_SHIP = new Set([
   "turbo.json",
 ]);
 const TOP_LEVEL_EXCLUDE = new Set([
+  ".gitattributes",
   ".gitignore",
   "AGENTS.md",
   "CHANGELOG.md",

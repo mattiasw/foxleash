@@ -42,6 +42,8 @@ const MAIN = "/src/fox 'hand'/main.ts";
 const QUOTED_NODE = "'/opt/my node/it'\\''s/node'";
 const QUOTED_MAIN = "'/src/fox '\\''hand'\\''/main.ts'";
 const VERSION = "1.2.3";
+// unlink(2) of a folder fails with EISDIR on Linux and EPERM on macOS.
+const UNLINK_FOLDER = process.platform === "darwin" ? "EPERM" : "EISDIR";
 const REMOVE: Call = ["claude", ["mcp", "remove", "-s", "user", "foxleash"], { timeoutMs: 30000 }];
 const ADD: Call = [
   "claude",
@@ -554,9 +556,9 @@ describe("the bundle route", () => {
     const program: Program = { kind: "bundle", file: bundleFile("x") };
     // The first run opens whatever Node opens once, so the second shows only what install leaks.
     assert.equal(await install({ ...setup(home, []).options, claude: false, program }), 0);
-    const before = readdirSync("/proc/self/fd").length;
+    const before = readdirSync("/dev/fd").length;
     assert.equal(await install({ ...setup(home, []).options, claude: false, program }), 0);
-    assert.equal(readdirSync("/proc/self/fd").length, before);
+    assert.equal(readdirSync("/dev/fd").length, before);
   });
 
   it("replaces an existing copy", async () => {
@@ -754,7 +756,7 @@ describe("uninstall", () => {
     const home = tempDir();
     const t = setup(home, []);
     mkdirSync(t.manifest, { recursive: true });
-    await assert.rejects(uninstall({ ...t.options, claude: false }), { code: "EISDIR" });
+    await assert.rejects(uninstall({ ...t.options, claude: false }), { code: UNLINK_FOLDER });
   });
 
   it("rethrows an error other than a missing or non-empty directory", async () => {

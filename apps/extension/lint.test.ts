@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { esbuildOptions } from "./build.ts";
 import { lintEnv, lintFailures, outputFailures } from "./lint.ts";
@@ -180,17 +181,36 @@ describe("lint.ts as a program", () => {
   let dir = "";
 
   before(async () => {
-    dir = await mkdtemp(join(tmpdir(), "foxleash-lint-"));
-    const script = [
-      "#!/bin/sh",
-      'printf \'%s\\n\' "$@" > "$FAKE_ARGS"',
-      'env | grep "^WEB_EXT" > "$FAKE_ENV"',
-      'cat "$FAKE_REPORT"',
-      'exit "$FAKE_STATUS"',
+    // Resolved as Node's loader resolves the copy's import.meta.dirname: fs.realpathSync follows
+    // links (/var is /private/var on macOS) but keeps a Windows 8.3 name, as the native one does not.
+    dir = realpathSync(await mkdtemp(join(tmpdir(), "foxleash-lint-")));
+    await copyFile(join(import.meta.dirname, "lint.ts"), join(dir, "lint.ts"));
+    await writeFile(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+    const webExt = join(dir, "node_modules", "web-ext");
+    await mkdir(join(webExt, "bin"), { recursive: true });
+    await writeFile(
+      join(webExt, "package.json"),
+      JSON.stringify({
+        name: "web-ext",
+        type: "module",
+        exports: { ".": "./index.js" },
+        bin: { "web-ext": "bin/web-ext.js" },
+      }),
+    );
+    await writeFile(join(webExt, "index.js"), "");
+    // process.exitCode, not process.exit(): stdout to a pipe can be asynchronous, and the
+    // report must arrive whole.
+    const program = [
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      "const { env } = process;",
+      'writeFileSync(env.FAKE_ARGS, process.argv.slice(2).map((arg) => arg + "\\n").join(""));',
+      'const webExtEnv = Object.entries(env).filter(([name]) => name.startsWith("WEB_EXT"));',
+      'writeFileSync(env.FAKE_ENV, webExtEnv.map(([name, value]) => name + "=" + value + "\\n").join(""));',
+      "process.stdout.write(readFileSync(env.FAKE_REPORT));",
+      "process.exitCode = Number(env.FAKE_STATUS);",
       "",
     ].join("\n");
-    await writeFile(join(dir, "web-ext"), script);
-    await chmod(join(dir, "web-ext"), 0o755);
+    await writeFile(join(webExt, "bin", "web-ext.js"), program);
   });
 
   after(async () => {
@@ -200,11 +220,10 @@ describe("lint.ts as a program", () => {
   async function runLint(lintReport: unknown) {
     await writeFile(join(dir, "report.json"), JSON.stringify(lintReport));
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const result = spawnSync(process.execPath, [join(import.meta.dirname, "lint.ts")], {
+    const result = spawnSync(process.execPath, [join(dir, "lint.ts")], {
       encoding: "utf8",
       env: {
         ...env,
-        PATH: [dir, process.env.PATH].join(delimiter),
         WEB_EXT_WARNINGS_AS_ERRORS: "true",
         WEB_EXTIGNORE_FILES: "extra.js",
         FAKE_ARGS: join(dir, "args.txt"),
@@ -234,7 +253,7 @@ describe("lint.ts as a program", () => {
       [
         "lint",
         "--source-dir",
-        join(import.meta.dirname, "dist"),
+        join(dir, "dist"),
         "--output",
         "json",
         "--no-config-discovery",

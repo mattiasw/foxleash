@@ -42,7 +42,11 @@ The repository is an npm workspaces monorepo run by Turborepo:
 CI (`.github/workflows/ci.yml`) runs them on pushes to `main` and `gate/**` branches, on pull
 requests and on demand. A push to `main` of a commit whose CI already passed on a `gate/`
 branch skips them: a first job finds that green run, and the run passes without testing again.
-The test-integrity check compares a pull request with its base branch, and every other run with
+The `unit (<os>)` jobs also run the workspaces' unit tests on macOS (all three workspaces) and on
+Windows (`packages/protocol` and `apps/extension`); lint, type checks, the `bin/` tests, release
+checks, the AMO source archive and the end-to-end tests run on Ubuntu only. `.gitattributes` keeps
+LF line endings in every checkout, Windows included. The test-integrity check compares a pull
+request with its base branch, and every other run with
 the nearest commit in its history, in topological order, whose successful CI run ran this check
 (read from the GitHub API), or with a start commit pinned in `bin/ci-integrity-base.ts`, so a
 cancelled run or a `gate/` branch's first push leaves no commit unchecked. The start commit counts
