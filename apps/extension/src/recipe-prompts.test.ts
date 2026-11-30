@@ -1972,6 +1972,129 @@ describe("not allowing a recipe's sites", { timeout: 10000 }, () => {
   });
 });
 
+describe("taking an answered run page", { timeout: 10000 }, () => {
+  it("takes the run page once after Allow", async () => {
+    const { fake, recipes } = setup();
+    await seed(fake, TRIP);
+    const { page, tabId } = await shownRun(fake, recipes);
+    const pageUrl = fake.tabs.get(tabId)?.url ?? "";
+    assert.match(pageUrl, RUN_URL);
+    assert.equal(recipes.take("s1"), undefined);
+    page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    assert.deepEqual(recipes.take("s1"), { tabId, pageUrl });
+    assert.equal(recipes.take("s1"), undefined);
+  });
+
+  it("takes the run page after Don't allow, and after a late Allow", async () => {
+    for (const late of [false, true]) {
+      const { fake, recipes, timers } = setup();
+      await seed(fake, TRIP);
+      const { page, tabId, answer } = await shownRun(fake, recipes);
+      if (late) {
+        timers.advance(APPROVAL_WAIT_MS);
+        await flush();
+        assertRejected(answer, "approval_timeout");
+      }
+      page.deliver({ type: "answer", answer: late ? "allow" : "no" });
+      await flush();
+      assert.deepEqual(recipes.take("s1"), { tabId, pageUrl: fake.tabs.get(tabId)?.url });
+    }
+  });
+
+  it("takes the page of a request, for its own session only", async () => {
+    const { fake, recipes } = setup();
+    const { page, tabId } = await shownRequest(fake, recipes, "s2");
+    page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    assert.equal(recipes.take("s1"), undefined);
+    assert.deepEqual(recipes.take("s2"), { tabId, pageUrl: fake.tabs.get(tabId)?.url });
+  });
+
+  it("takes the newer of two answered pages first, then the older", async () => {
+    const { fake, recipes } = setup();
+    await seed(fake, TRIP);
+    const first = await shownRun(fake, recipes);
+    first.page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    const second = await shownRequest(fake, recipes, "s1", ["https://c.example"]);
+    second.page.deliver({ type: "answer", answer: "no" });
+    await flush();
+    assert.equal(recipes.take("s1")?.tabId, second.tabId);
+    assert.equal(recipes.take("s1")?.tabId, first.tabId);
+    assert.equal(recipes.take("s1"), undefined);
+  });
+
+  it("forgets the page once its tab closes or leaves it, or its session ends", async () => {
+    const leave: [string, (env: ReturnType<typeof setup>, tabId: number) => void][] = [
+      ["closed", ({ fake }, tabId) => fake.removeTab(tabId)],
+      ["navigated", ({ fake }, tabId) => fake.navigateByUser(tabId, "https://a.example/")],
+      ["moved by pushState", ({ fake }, tabId) => fake.pushState(tabId, "https://a.example/")],
+      ["ended", ({ recipes }) => recipes.endSession("s1")],
+    ];
+    for (const [name, gone] of leave) {
+      const env = setup();
+      const { fake, recipes } = env;
+      await seed(fake, TRIP);
+      const { page, tabId } = await shownRun(fake, recipes);
+      page.deliver({ type: "answer", answer: "allow" });
+      await flush();
+      gone(env, tabId);
+      await flush();
+      assert.equal(recipes.take("s1"), undefined, name);
+    }
+  });
+
+  it("forgets only the pages in the tab that left them", async () => {
+    const { fake, recipes } = setup();
+    await seed(fake, TRIP);
+    const first = await shownRun(fake, recipes);
+    first.page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    const other = await shownRequest(fake, recipes, "s2");
+    other.page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    fake.removeTab(first.tabId);
+    await flush();
+    assert.equal(recipes.take("s1"), undefined);
+    assert.equal(recipes.take("s2")?.tabId, other.tabId);
+  });
+
+  it("keeps the page through an update of the tab that does not change its URL", async () => {
+    const { fake, recipes } = setup();
+    await seed(fake, TRIP);
+    const { page, tabId } = await shownRun(fake, recipes);
+    const pageUrl = fake.tabs.get(tabId)?.url ?? "";
+    page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    fake.emitStatus(tabId, "loading");
+    fake.emitStatus(tabId, "complete");
+    fake.pushState(tabId, pageUrl);
+    await flush();
+    assert.deepEqual(recipes.take("s1"), { tabId, pageUrl });
+  });
+
+  it("never takes a page that was not answered", async () => {
+    const { fake, recipes } = setup();
+    await seed(fake, TRIP);
+    const { tabId } = await shownRun(fake, recipes);
+    assert.equal(recipes.take("s1"), undefined);
+    fake.removeTab(tabId);
+    await flush();
+    assert.equal(recipes.take("s1"), undefined);
+    const { page } = await shownRun(fake, recipes);
+    failRead(fake, 1);
+    page.deliver({ type: "answer", answer: "allow" });
+    for (let turn = 0; turn < 5; turn += 1) await flush();
+    assert.deepEqual(page.posted.at(-1), { type: "ended" });
+    assert.equal(recipes.take("s1"), undefined);
+    const proposed = await shown(fake, recipes);
+    proposed.page.deliver({ type: "answer", answer: "discard" });
+    await flush();
+    assert.equal(recipes.take("s1"), undefined);
+  });
+});
+
 describe("waiting for a run page", { timeout: 10000 }, () => {
   it("times out each call on its own clock and keeps the page", async () => {
     const { fake, recipes, timers } = setup();

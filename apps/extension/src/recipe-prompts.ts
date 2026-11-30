@@ -80,6 +80,11 @@ export interface RecipePrompts {
   endSession(session: string): void;
   /** Whether a tab showing `url` may close with a session's group: a recipe page no live prompt shows. */
   isBlankPage(url: string): boolean;
+  /**
+   * Removes and returns the tab and page URL of the session's newest answered run page that still
+   * shows it, as far as Firefox has reported; the caller checks the tab.
+   */
+  take(session: string): { tabId: number; pageUrl: string } | undefined;
 }
 
 type RecipePage<Handle> = ProposePrompt | RunPrompt<Handle>;
@@ -150,6 +155,11 @@ interface Shown {
   savedAt: string | null;
 }
 
+interface AnsweredPage {
+  tabId: number;
+  pageUrl: string;
+}
+
 export function createRecipePrompts<Handle>({
   browser,
   groups,
@@ -164,15 +174,20 @@ export function createRecipePrompts<Handle>({
   const budget = new Map<string, number>();
   // By session: how often it ended, so an opening that awaited across an end records no page.
   const generations = new Map<string, number>();
+  // By session: the tabs of answered run pages, newest last.
+  const answered = new Map<string, AnsweredPage[]>();
 
   browser.runtime.onConnect.addListener(connect);
   browser.tabs.onRemoved.addListener((tabId) => {
     for (const prompt of promptsIn(tabId)) drop(prompt);
+    forgetAnswered(tabId, () => true);
   });
   browser.tabs.onDetached.addListener((tabId) => {
     for (const prompt of promptsIn(tabId)) prompt.windowId = undefined;
   });
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    const { url } = changeInfo;
+    if (url !== undefined) forgetAnswered(tabId, (page) => url !== page.pageUrl);
     for (const prompt of promptsIn(tabId)) {
       if (changeInfo.url !== undefined && changeInfo.url !== prompt.pageUrl) {
         // Before the page commits, a URL can be a late event of the page it replaces.
@@ -186,7 +201,7 @@ export function createRecipePrompts<Handle>({
     }
   });
 
-  return { propose, run, request, openPrompt, anyPageOpen, endSession, isBlankPage };
+  return { propose, run, request, openPrompt, anyPageOpen, endSession, isBlankPage, take };
 
   async function propose(session: string, recipe: RecipeFields): Promise<Result<"recipe_propose">> {
     const generation = generationOf(session);
@@ -547,6 +562,7 @@ export function createRecipePrompts<Handle>({
   function endSession(session: string): void {
     generations.set(session, generationOf(session) + 1);
     budget.delete(session);
+    answered.delete(session);
     const prompt = open.get(session);
     if (prompt === undefined) return;
     open.delete(session);
@@ -565,6 +581,13 @@ export function createRecipePrompts<Handle>({
         url.startsWith(browser.runtime.getURL(RUN_PAGE))) &&
       !prompts().some((prompt) => prompt.pageUrl === url)
     );
+  }
+
+  function take(session: string): AnsweredPage | undefined {
+    const pages = answered.get(session);
+    const page = pages?.pop();
+    if (pages?.length === 0) answered.delete(session);
+    return page;
   }
 
   function connect(port: RuntimePort): void {
@@ -763,6 +786,7 @@ export function createRecipePrompts<Handle>({
     for (const site of granted) states.set(site, "allowed");
     const result = resultOf(states, true);
     settleWaiters(prompt, (waiter) => waiter.resolve(result));
+    remember(prompt);
     postTo(prompt, { type: "done", answer: "allow", late });
   }
 
@@ -784,7 +808,15 @@ export function createRecipePrompts<Handle>({
             "The user did not allow the recipe's sites in this session.",
           ),
     );
+    remember(prompt);
     postTo(prompt, { type: "done", answer: "no", late });
+  }
+
+  /** Records an answered run page, before any waiting call resumes, for the next tab_open. */
+  function remember(prompt: RunPrompt<Handle>): void {
+    const pages = answered.get(prompt.session) ?? [];
+    pages.push({ tabId: prompt.tabId, pageUrl: prompt.pageUrl });
+    answered.set(prompt.session, pages);
   }
 
   function discard(prompt: ProposePrompt): void {
@@ -829,6 +861,15 @@ export function createRecipePrompts<Handle>({
   function charge(prompt: RecipePage<Handle>): void {
     if (prompt.detached) return;
     budget.set(prompt.session, (budget.get(prompt.session) ?? 0) + 1);
+  }
+
+  /** Forgets the answered run pages in `tabId` that `gone` says the tab no longer shows. */
+  function forgetAnswered(tabId: number, gone: (page: AnsweredPage) => boolean): void {
+    for (const [session, pages] of answered) {
+      const kept = pages.filter((page) => page.tabId !== tabId || !gone(page));
+      if (kept.length === 0) answered.delete(session);
+      else answered.set(session, kept);
+    }
   }
 }
 

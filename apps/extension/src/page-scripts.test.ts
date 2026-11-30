@@ -2076,6 +2076,7 @@ function setup() {
       run: () => Promise.reject(new Error("unused")),
       request: () => Promise.reject(new Error("unused")),
       openPrompt: () => undefined,
+      take: () => undefined,
     },
     settle,
     views: createPageViews({ browser: fake.browser, groups, access }),

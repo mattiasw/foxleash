@@ -11359,6 +11359,254 @@ describe("sites_request", { timeout: 10000 }, () => {
   });
 });
 
+describe("tab_open after the user answered a run page", { timeout: 10000 }, () => {
+  /**
+   * Runs request_sites for shop.example in s1 to the user's answer on its run page, calling
+   * `whileOpen` while the page is open; returns the run page's tab.
+   */
+  async function answered(
+    env: ReturnType<typeof setup>,
+    answer: "allow" | "no" = "allow",
+    whileOpen: (tabId: number) => Promise<void> = async () => {},
+  ): Promise<number> {
+    const { fake, call, recipes } = env;
+    const result = call("s1", "sites_request", { sites: ["https://shop.example"] });
+    result.catch(() => {});
+    let tabId: number | undefined;
+    for (let turn = 0; turn < 50; turn += 1) {
+      tabId = recipes.openPrompt("s1")?.tabId;
+      if (tabId !== undefined && fake.tabs.get(tabId)?.active === true) break;
+      await flush();
+    }
+    assert.ok(tabId !== undefined);
+    await flush();
+    assert.equal(fake.tabs.get(tabId)?.status, "complete");
+    await whileOpen(tabId);
+    const page = fake.connectPage("recipe", {
+      id: FAKE_EXTENSION_ID,
+      url: fake.tabs.get(tabId)?.url ?? "",
+      tab: { id: tabId },
+    });
+    page.deliver({ type: "answer", answer });
+    if (answer === "no") await rejectsWith(result, "sites_refused");
+    else {
+      assert.deepEqual(await result, {
+        asked: true,
+        allowed: ["https://shop.example"],
+        blocked: [],
+        refused: [],
+      });
+    }
+    return tabId;
+  }
+
+  /** A setup with a user tab outside the session's group, which keeps the window open. */
+  function withUserTab(): ReturnType<typeof setup> {
+    const env = setup();
+    env.fake.openTab({ url: "https://user.example/" });
+    return env;
+  }
+
+  it("loads in the run page's tab after Allow, creating no tab, and a later one in a new tab", async () => {
+    const env = withUserTab();
+    const { fake, open } = env;
+    const tabId = await answered(env);
+    const tabs = fake.tabs.size;
+    const opened = await open("s1", "https://shop.example/a");
+    assert.equal(opened.id, tabId);
+    assert.equal(opened.url, "https://shop.example/a");
+    assert.equal(fake.tabs.size, tabs);
+    assert.deepEqual(fake.tabs.get(tabId)?.history, ["https://shop.example/a"]);
+    assert.equal(fake.tabs.get(tabId)?.active, true);
+    const next = await open("s1", "https://shop.example/b");
+    assert.notEqual(next.id, tabId);
+    assert.equal(fake.tabs.size, tabs + 1);
+    assert.equal(fake.tabs.get(tabId)?.url, "https://shop.example/a");
+  });
+
+  it("loads in the run page's tab after Don't allow, on a site the session may act on", async () => {
+    const env = withUserTab();
+    const { fake, open, grant } = env;
+    await grant("https://a.example");
+    const tabId = await answered(env, "no");
+    const tabs = fake.tabs.size;
+    const opened = await open("s1", "https://a.example/");
+    assert.equal(opened.id, tabId);
+    assert.equal(fake.tabs.size, tabs);
+  });
+
+  it("opens a new tab when the run page's tab was left, moved out of the group, or closed", async () => {
+    const leave: [string, (fake: FakeBrowser, tabId: number) => void][] = [
+      ["navigated", (fake, tabId) => fake.navigateByUser(tabId, "https://user.example/next")],
+      ["ungrouped", (fake, tabId) => fake.ungroup(tabId)],
+      ["closed", (fake, tabId) => fake.removeTab(tabId)],
+    ];
+    for (const [name, gone] of leave) {
+      const env = withUserTab();
+      const { fake, open, grant } = env;
+      await grant("https://a.example");
+      // Keeps the group when the run page's tab leaves it.
+      await open("s1", "https://a.example/");
+      const tabId = await answered(env);
+      gone(fake, tabId);
+      await flush();
+      const before = fake.tabs.get(tabId)?.url;
+      const opened = await open("s1", "https://shop.example/");
+      assert.notEqual(opened.id, tabId, name);
+      assert.equal(fake.tabs.get(tabId)?.url, before, name);
+    }
+  });
+
+  it("gives the run page's tab to one of two parallel calls, and a new tab to the other", async () => {
+    const env = withUserTab();
+    const { fake, open } = env;
+    const tabId = await answered(env);
+    const tabs = fake.tabs.size;
+    const opened = await Promise.all([
+      open("s1", "https://shop.example/a"),
+      open("s1", "https://shop.example/b"),
+    ]);
+    assert.equal(opened.filter(({ id }) => id === tabId).length, 1);
+    assert.equal(fake.tabs.size, tabs + 1);
+  });
+
+  it("opens a new tab once the session ended and runs again", async () => {
+    const env = withUserTab();
+    const { fake, access, groups, recipes, open, grant } = env;
+    await grant("https://a.example");
+    // Not blank, so the group stays when the session ends.
+    await open("s1", "https://a.example/");
+    const tabId = await answered(env);
+    access.endSession("s1");
+    recipes.endSession("s1");
+    await groups.endSession("s1");
+    assert.equal(fake.tabs.has(tabId), true);
+    const opened = await open("s1", "https://a.example/next");
+    assert.notEqual(opened.id, tabId);
+  });
+
+  it("starts no load in the run page's tab when the session ends while the tab is read", async () => {
+    const env = withUserTab();
+    const { fake, access, call } = env;
+    const tabId = await answered(env);
+    const pageUrl = fake.tabs.get(tabId)?.url;
+    const get = fake.browser.tabs.get;
+    fake.browser.tabs.get = async (read) => {
+      const tab = await get(read);
+      if (read === tabId) access.endSession("s1");
+      return tab;
+    };
+    await rejectsWith(call("s1", "tab_open", { url: "https://shop.example/" }), "session_ended");
+    assert.equal(loadsOf(fake, "https://shop.example/"), 0);
+    assert.equal(fake.tabs.get(tabId)?.url, pageUrl);
+  });
+
+  it("opens a new tab when Firefox shows the run page's tab left or loading before telling", async () => {
+    for (const change of ["url", "status"] as const) {
+      const env = withUserTab();
+      const { fake, open } = env;
+      const tabId = await answered(env);
+      const tab = fake.tabs.get(tabId);
+      assert.ok(tab);
+      if (change === "url") tab.url = "https://user.example/next";
+      else tab.status = "loading";
+      const before = { ...tab };
+      const opened = await open("s1", "https://shop.example/");
+      assert.notEqual(opened.id, tabId, change);
+      assert.deepEqual(fake.tabs.get(tabId), { ...before, active: false }, change);
+    }
+  });
+
+  it("loads into the run page's tab Firefox unloaded as into an unloaded tab", async () => {
+    const env = withUserTab();
+    const { fake, timers, call } = env;
+    const tabId = await answered(env);
+    const tab = fake.tabs.get(tabId);
+    assert.ok(tab);
+    tab.discarded = true;
+    restoreThenLoadNothing(fake);
+    // A wait that took the tab as loaded would count the restore as this fragment URL's load.
+    const opening = call("s1", "tab_open", { url: "https://shop.example/file#x" });
+    opening.catch(() => {});
+    for (let turn = 0; turn < 50 && tab.discarded; turn += 1) await flush();
+    assert.equal(tab.discarded, false, "the load did not start");
+    timers.advance(LOAD_TIMEOUT_MS);
+    await rejectsWith(opening, "navigation_timeout");
+    assert.equal(fake.tabs.has(tabId), true);
+  });
+
+  it("leaves the run page's tab open when the page does not load in it", async () => {
+    const env = withUserTab();
+    const { fake, timers, open } = env;
+    const tabId = await answered(env);
+    const tabs = fake.tabs.size;
+    const { update, get } = fake.browser.tabs;
+    const loads: number[] = [];
+    // A response that loads no page, as a 204 or a URL Firefox downloads.
+    fake.browser.tabs.update = async (updated) => {
+      loads.push(updated);
+      fake.emitStatus(updated, "loading");
+      fake.emitStatus(updated, "complete");
+      return get(updated);
+    };
+    const opening = open("s1", "https://shop.example/file");
+    opening.catch(() => {});
+    for (let turn = 0; turn < 50 && timers.pending() === 0; turn += 1) await flush();
+    timers.advance(LOAD_TIMEOUT_MS);
+    await rejectsWith(opening, "navigation_timeout");
+    await flush();
+    assert.deepEqual(loads, [tabId]);
+    assert.equal(fake.tabs.has(tabId), true);
+    assert.equal(fake.tabs.size, tabs);
+    fake.browser.tabs.update = update;
+    const next = await open("s1", "https://shop.example/");
+    assert.notEqual(next.id, tabId);
+  });
+
+  it("does not load over the session's site prompt recorded in the run page's tab", async () => {
+    const env = withUserTab();
+    const { fake, access, call, open } = env;
+    const tabId = await answered(env);
+    const held = Promise.withResolvers<void>();
+    const update = fake.browser.tabs.update;
+    fake.browser.tabs.update = async (updated, properties) => {
+      if (properties.url?.includes("approve.html") === true) await held.promise;
+      return update(updated, properties);
+    };
+    const navigated = call("s1", "navigate", { tabId, url: "https://b.example/" });
+    navigated.catch(() => {});
+    for (let turn = 0; turn < 50 && access.openPrompt("s1") === undefined; turn += 1) {
+      await flush();
+    }
+    assert.equal(access.openPrompt("s1")?.tabId, tabId);
+    const pageUrl = fake.tabs.get(tabId)?.url;
+    const opened = await open("s1", "https://shop.example/");
+    assert.notEqual(opened.id, tabId);
+    assert.equal(fake.tabs.get(tabId)?.url, pageUrl);
+    held.resolve();
+  });
+
+  it("counts only a navigation after tab_open for wait_for, after a navigate refused on the page", async () => {
+    const env = withUserTab();
+    const { timers, call, grant } = env;
+    await grant("https://a.example");
+    const tabId = await answered(env, "allow", async (shown) => {
+      await rejectsWith(
+        call("s1", "navigate", { tabId: shown, url: "https://a.example/" }),
+        "recipe_prompt_open",
+      );
+    });
+    const opened = await call("s1", "tab_open", { url: "https://shop.example/" });
+    assert.ok("tab" in opened);
+    assert.equal(opened.tab.id, tabId);
+    const waiting = call("s1", "wait_for", { tabId, navigation: true, timeoutMs: 2000 });
+    waiting.catch(() => {});
+    await flush();
+    timers.advance(2000);
+    await rejectsWith(waiting, "wait_timeout");
+  });
+});
+
 function savedRecipe(name: string) {
   return {
     name,

@@ -4,6 +4,10 @@
 starts on `about:blank` is superseded by
 [0030](0030-approval-prompt-tab-created-unloaded-on-the-prompt.md), 2026-10-27.
 
+Amended by [0046](0046-agents-ask-for-a-tasks-sites-on-one-page.md), 2026-11-30: after the user
+answers a run page, `tab_open` loads its page in that page's tab instead of a new tab, a tab
+created unloaded on the run page.
+
 ## Context
 
 `tab_open` must never load a page outside the session's tab group, so it used to create the tab

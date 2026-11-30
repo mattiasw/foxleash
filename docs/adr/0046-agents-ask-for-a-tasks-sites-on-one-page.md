@@ -2,6 +2,9 @@
 
 **Status:** Accepted, 2026-11-13.
 
+Amended 2026-11-30: the agent's next `tab_open` after the user answers the run page loads in that
+page's tab, so an answered page no longer stays behind as an extra tab.
+
 ## Context
 
 [0007](0007-per-site-approval-and-tab-redaction.md) asks the user once per site, in the tab
@@ -43,6 +46,9 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   prompts stopped asking; and one budget of three pages discarded, refused or closed without an
   answer. Two calls for the same set of sites share one page and one click; a recipe and a
   request never join each other's page.
+- After Allow or Don't allow, the session's next `tab_open` on a site it may act on loads in the
+  answered page's tab while that tab still shows the page, loaded, in the session's group, as
+  [0030](0030-approval-prompt-tab-created-unloaded-on-the-prompt.md) does for the site prompt.
 
 ## Alternatives rejected
 
@@ -53,6 +59,10 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
 - **A separate budget or page kind for requests.** A fooled agent could alternate between
   recipe pages and request pages to be asked six times instead of three, and a second page kind
   would duplicate the run page's handling of trusted clicks, closing and session ends.
+- **`request_sites` taking an address to open after Allow.** A schema change that `start_recipe`
+  would need too.
+- **Closing the page on Allow.** The user's view would jump to another tab, and in a session's own
+  window ([0044](0044-each-agent-session-in-its-own-window.md)) it can be the window's last tab.
 
 ## Consequences
 

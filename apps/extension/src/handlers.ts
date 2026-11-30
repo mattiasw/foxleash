@@ -137,7 +137,7 @@ export interface HandlerDeps<Handle> {
   /** Cancels a redirect hop to a blocklisted site in a load the agent started (ADR 0101). */
   hops: Pick<LoadHops, "watch">;
   /** The session's recipe pages; `import type`, since it imports this file. */
-  recipes: Pick<RecipePrompts, "propose" | "run" | "openPrompt" | "request">;
+  recipes: Pick<RecipePrompts, "propose" | "run" | "openPrompt" | "request" | "take">;
   /** Watches the page after an act; `import type`, since it imports this file. */
   settle: Pick<ActSettle, "begin">;
   /** The views of the page that results end with, and each session's last one per tab. */
@@ -421,12 +421,15 @@ export function createHandlers<Handle>({
    * without asking the server unless the response was `no-store`. Not selected while the session
    * is asking the user something. A load that waits on Firefox's sign-in dialog fails with
    * `sign_in_needed`, and the tab stays open, not selected by Foxleash: Firefox shows the dialog in
-   * it (ADR 0057).
+   * it (ADR 0057). While the tab of the session's answered run page still shows that page, loaded,
+   * in the session's group, the page loads there instead of in a new tab.
    */
   async function openOnPage(session: string, url: string, generation: number): Promise<TabInfo> {
     const allSites = await mayReachAllSites(browser);
     refuseIfEnded(access, session, generation);
     if (!allSites) throw loadNeedsAllSites();
+    const reused = await loadInAnsweredRunTab(session, url, generation);
+    if (reused !== undefined) return selectNewTab(session, reused, generation);
     const tab = await groups.createTab(session, { url, active: false, discarded: true }, () =>
       refuseIfEnded(access, session, generation),
     );
@@ -439,16 +442,7 @@ export function createHandlers<Handle>({
     }
     try {
       refuseIfEnded(access, session, generation);
-      noteReturned(
-        await waitForLoad(
-          browser,
-          timers,
-          tab.id,
-          url,
-          () => browser.tabs.update(tab.id, { url, loadReplace: true }),
-          { unloaded: true, ready: navigations, files, hops: hopsOf(session) },
-        ),
-      );
+      await loadOnPage(session, tab.id, url, true);
     } catch (error) {
       // Firefox shows its sign-in dialog in it, and selected it to do so.
       if (error instanceof ToolError && error.code === "sign_in_needed") throw error;
@@ -457,6 +451,61 @@ export function createHandlers<Handle>({
       throw error;
     }
     return selectNewTab(session, tab.id, generation);
+  }
+
+  /**
+   * Loads `url` in the tab of the session's newest answered run page, which it takes, when that tab
+   * still shows the page, loaded, in the session's group, off the session's site prompt; returns
+   * the tab's id, or undefined when there is no such tab. A failed load leaves the tab: the user
+   * was looking at it.
+   */
+  async function loadInAnsweredRunTab(
+    session: string,
+    url: string,
+    generation: number,
+  ): Promise<number | undefined> {
+    const answered = recipes.take(session);
+    if (answered === undefined) return undefined;
+    const group = await groups.groupOf(session);
+    const tab = await browser.tabs.get(answered.tabId).catch(() => undefined);
+    // No await from here to the load, so the tab cannot leave the page or the group in between.
+    if (
+      tab === undefined ||
+      tab.url !== answered.pageUrl ||
+      tab.status !== "complete" ||
+      group === undefined ||
+      tab.groupId !== group.id ||
+      access.openPrompt(session)?.tabId === tab.id
+    ) {
+      return undefined;
+    }
+    refuseIfEnded(access, session, generation);
+    try {
+      await loadOnPage(session, tab.id, url, tab.discarded === true);
+    } finally {
+      // Its own load is in its result: only a navigation after it returns counts for wait_for.
+      navigations.acted(session, tab.id);
+    }
+    return tab.id;
+  }
+
+  /** Loads `url` in the tab in place of the entry it shows; notes a tab returned still loading. */
+  async function loadOnPage(
+    session: string,
+    tabId: number,
+    url: string,
+    unloaded: boolean,
+  ): Promise<void> {
+    noteReturned(
+      await waitForLoad(
+        browser,
+        timers,
+        tabId,
+        url,
+        () => browser.tabs.update(tabId, { url, loadReplace: true }),
+        { unloaded, ready: navigations, files, hops: hopsOf(session) },
+      ),
+    );
   }
 
   /**

@@ -1083,6 +1083,54 @@ describe("recipes the agent proposes, in real Firefox", () => {
     assert.ok(refused.includes(`Foxleash does not act on ${blocked}`), refused);
   });
 
+  test("after Allow on the request page, the agent's next page loads in its tab, and Firefox restores it with only that page in its history", async (t) => {
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(harness.call(session, "request_sites", { sites: [fixtures.site] }));
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    const runTabId = Number(
+      await firefox.evaluate(page, "browser.tabs.getCurrent().then((tab) => tab.id)"),
+    );
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    await waitForStatus(page, "Allowed for this session. The agent is continuing.");
+
+    // The query only makes the URL unique, so the history read finds this tab.
+    const url = fixtures.url("/a?reused");
+    const opened = tabOf(await harness.ok(session, "tab_open", { url }));
+    let other: number | undefined;
+    try {
+      assert.equal(opened.id, runTabId);
+      assert.equal(opened.url, url);
+      assert.equal(opened.title, TITLES.a);
+      assert.deepEqual(await firefox.sessionHistory(url), { index: 1, entries: [url] });
+      // Firefox does not unload the selected tab.
+      other = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/b") })).id;
+      assert.notEqual(other, runTabId);
+      await firefox.discardTab(url);
+      await harness.ok(session, "tab_select", { tabId: opened.id });
+      await pollUntil(
+        async () => {
+          const history = await firefox.sessionHistory(url);
+          if (history.entries[history.index - 1] !== url) {
+            throw new Error(`the history is ${JSON.stringify(history)}`);
+          }
+          return history;
+        },
+        5000,
+        `${url} as the current entry`,
+      );
+      // Firefox can add a stray entry to a tab_open tab as late as 1.5 s after the select.
+      await sleep(1500);
+      assert.deepEqual(await firefox.sessionHistory(url), { index: 1, entries: [url] });
+    } finally {
+      const tabIds = other === undefined ? [opened.id] : [opened.id, other];
+      for (const id of tabIds) await harness.ok(session, "tab_close", { tabId: id });
+    }
+  });
+
   test("Don't allow fails request_sites, and the site still asks on its own", async (t) => {
     const session = await connected(t);
     const existing = await runContexts();

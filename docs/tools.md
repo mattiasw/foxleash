@@ -138,6 +138,12 @@ reloads it, or goes back or forward. `navigate` also takes a path, as `read_page
 to the page's own site, and loads it on the site the tab shows; `tab_open` needs the whole
 address.
 
+- After you answer the page that `start_recipe` or `request_sites` opens, with Allow or Don't
+  allow, the agent's next `tab_open` with an address on a site the session may act on loads in
+  the answered page's tab instead of a new tab, so the answered page does not stay behind as an
+  extra tab. That holds only while the tab still shows the answered page, has loaded it and
+  is in the session's group. Each answered page's tab is used at most once, the last answered
+  first; with none left, `tab_open` opens a new tab.
 - `navigate` to a URL and `tab_open` with a URL return once the page's document is ready, after
   giving its images and other parts at most 0.4 seconds more to load, so the agent can read and
   act in a page that is still loading them. When Foxleash cannot tell that the document is
@@ -156,8 +162,8 @@ address.
   site is on the blocklist. That holds for a reload and for going back or forward too, when the
   page that loaded moves on to such an answer by itself before the call returns, and when a page
   of such a site in the tab's top frame builds a file itself that Firefox saves before the call
-  returns, which Foxleash then cancels and removes. `tab_open` closes the tab it made, and a tab
-  `navigate` used keeps its page.
+  returns, which Foxleash then cancels and removes. `tab_open` closes the tab it made, the tab of
+  an answered page that `tab_open` used stays open, and a tab `navigate` used keeps its page.
   [Security](security.md#files-a-page-loads-in-the-agents-tabs) has the limits.
 - When the tab's load is redirected to a site on the blocklist, Foxleash cancels that redirect
   step before Firefox sends it, and `tab_open` or `navigate` fails at once with `site_blocked`,
@@ -165,7 +171,8 @@ address.
   call fails with `redirect_unchecked`. That holds for a reload and for going back or forward too,
   and for a navigation the page starts by itself while the call waits.
   `tab_open` closes the tab it made, unless it showed Foxleash's question about the site in that
-  tab, which then stays on the answered question; a tab `navigate` used keeps its page. The
+  tab, which then stays on the answered question; the tab of an answered page that `tab_open`
+  used stays open, and a tab `navigate` used keeps its page. The
   redirect steps of every load in that tab in the 5 minutes after the call returns are cancelled
   the same way, whoever starts the load, with no error, since the call has returned. So a reload
   or step back that the page holds back past the call can return with the page the tab kept, and a
@@ -844,6 +851,8 @@ never always.
 - Like a site prompt, it no longer opens once the session has stopped asking after three refused
   or closed prompts.
 - Sites outside the recipe are still asked one by one.
+- After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
+  page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 - A saved recipe that lists a site whose host is not a domain name or an IP address, as one saved
   before Foxleash refused such sites can, is refused without a page until you remove the site
   from it on the settings page.
@@ -868,6 +877,8 @@ always.
   a site prompt, none after three discarded, refused or closed without an answer, and none once
   the session has stopped asking.
 - Sites outside the list are still asked one by one.
+- After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
+  page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 
 ### The `run_recipe` prompt
 

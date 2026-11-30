@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the launcher stops at once because the shell cannot start the program it runs (exit code
   126), `foxleash doctor` now names that program, as it already did when the shell could not find
   it (exit code 127).
+- The page asking you to allow a recipe's sites or the sites an agent asked for no longer stays
+  behind as an extra tab once you answer it: the agent's next page opens in its tab.
 
 ## [0.8.0] - 2026-11-30
 
