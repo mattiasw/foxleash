@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed Foxleash's recipes and settings and turns off its access to all websites, and points
   to the dev build to load instead. It opens its welcome page by itself when loaded.
 
+### Changed
+
+- When the launcher stops at once because the shell cannot start the program it runs (exit code
+  126), `foxleash doctor` now names that program, as it already did when the shell could not find
+  it (exit code 127).
+
 ## [0.8.0] - 2026-11-30
 
 ### Added

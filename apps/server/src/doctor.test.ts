@@ -80,6 +80,12 @@ const SETUP = "run npm run setup";
 const FLATPAK_FIREFOX = ".var/app/org.mozilla.firefox";
 const DEAD_PID = 2147483647;
 const PERMISSION_OK = "ok extension permissions: access to all websites granted";
+// Linux refuses a script that names itself as its interpreter with ELOOP; macOS refuses any script
+// as an interpreter.
+const SELF_INTERPRETER = process.platform === "darwin" ? "ENOEXEC" : "ELOOP";
+// Node's recursive rmSync reports the file it cannot delete on Linux, the folder left non-empty on
+// macOS.
+const UNDELETABLE = process.platform === "darwin" ? "ENOTEMPTY" : "EACCES";
 const hosts: FakeHost[] = [];
 const servers: net.Server[] = [];
 let counter = 0;
@@ -282,8 +288,26 @@ describe("doctor, running the launcher", () => {
     const node = path.join(f.home, "removed-node");
     await install({ home: f.home, node, program: { kind: "source", main: f.main }, ...quiet() });
     const result = await runDoctor(f, { node, run: fakeRun(claudeOk(node, f.main)).run });
+    // macOS's default sh (bash 3.2) exits with 126 for an exec of a missing file; dash and later
+    // bash exit with 127.
+    const cause =
+      process.platform === "darwin"
+        ? "code 126 before answering, so the shell could not start"
+        : "code 127 before answering, so the shell did not find";
     assert.deepEqual(section(result, ["launcher"]), [
-      `FAIL launcher: ${f.launcher} exited with code 127 before answering, so the shell did not find what it runs: '${node}' '${f.main}' host; ${SETUP}`,
+      `FAIL launcher: ${f.launcher} exited with ${cause} what it runs: '${node}' '${f.main}' host; ${SETUP}`,
+    ]);
+    assert.equal(result.code, 1);
+  });
+
+  it("names the cause when the shell cannot start the launcher's program", LIMIT, async () => {
+    const f = await fixture();
+    const node = path.join(f.home, "not-executable-node");
+    writeFileSync(node, "", { mode: 0o644 });
+    await install({ home: f.home, node, program: { kind: "source", main: f.main }, ...quiet() });
+    const result = await runDoctor(f, { node, run: fakeRun(claudeOk(node, f.main)).run });
+    assert.deepEqual(section(result, ["launcher"]), [
+      `FAIL launcher: ${f.launcher} exited with code 126 before answering, so the shell could not start what it runs: '${node}' '${f.main}' host; ${SETUP}`,
     ]);
     assert.equal(result.code, 1);
   });
@@ -421,7 +445,7 @@ describe("doctor, running the launcher", () => {
     const recorder = recordingSpawn();
     const result = await runDoctor(f, { spawn: recorder.spawn });
     assert.deepEqual(section(result, ["launcher"]), [
-      `FAIL launcher: cannot run ${f.launcher}: ELOOP; ${SETUP}`,
+      `FAIL launcher: cannot run ${f.launcher}: ${SELF_INTERPRETER}; ${SETUP}`,
       `warn launcher: the launcher runs #!${f.launcher}; run npm run setup to switch`,
     ]);
     assert.equal(result.code, 1);
@@ -500,7 +524,7 @@ describe("doctor, running the launcher", () => {
       const result = await runDoctor(f, { spawn: recorder.spawn });
       assert.deepEqual(section(result, ["launcher"]), [
         launcherOk(f),
-        `warn launcher: cannot remove ${runtimeDir(recorder)}: EACCES`,
+        `warn launcher: cannot remove ${runtimeDir(recorder)}: ${UNDELETABLE}`,
       ]);
       assert.equal(result.code, 0);
     } finally {
@@ -519,8 +543,14 @@ describe("doctor, running the launcher", () => {
     const f = await fixture();
     writeFileSync(f.launcher, "");
     const result = await runDoctor(f);
+    // Linux spawns through execvp, which runs an empty file with /bin/sh; macOS's posix_spawn
+    // refuses it.
+    const outcome =
+      process.platform === "darwin"
+        ? `cannot run ${f.launcher}: ENOEXEC`
+        : `${f.launcher} exited with code 0 before answering`;
     assert.deepEqual(section(result, ["launcher"]), [
-      `FAIL launcher: ${f.launcher} exited with code 0 before answering; ${SETUP}`,
+      `FAIL launcher: ${outcome}; ${SETUP}`,
       "warn launcher: the launcher runs nothing; run npm run setup to switch",
     ]);
   });

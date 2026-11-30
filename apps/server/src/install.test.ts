@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -841,7 +842,9 @@ describe("the setup and uninstall commands", () => {
 
   it("resolves a relative --xpi against the working directory outside npm run setup", async () => {
     const previous = saveEnv();
-    const cwd = tempDir();
+    // process.cwd() returns the resolved path, and macOS's temporary folder is under a link
+    // (/var to /private/var).
+    const cwd = realpathSync(tempDir());
     process.env.HOME = tempDir();
     process.env.PATH = tempDir();
     process.env.INIT_CWD = tempDir();
@@ -858,7 +861,9 @@ describe("the setup and uninstall commands", () => {
 
   it("resolves a relative --xpi against the working directory without INIT_CWD", async () => {
     const previous = saveEnv();
-    const cwd = tempDir();
+    // process.cwd() returns the resolved path, and macOS's temporary folder is under a link
+    // (/var to /private/var).
+    const cwd = realpathSync(tempDir());
     process.env.HOME = tempDir();
     process.env.PATH = tempDir();
     delete process.env.INIT_CWD;

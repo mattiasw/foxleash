@@ -246,7 +246,8 @@ describe("Bridge, the handshake", () => {
   it("gives no errno code for a socket error once connected", LIMIT, async () => {
     const dir = privateDir();
     const peerPath = path.join(dir, "103.sock");
-    // Closing with the hello still unread makes the client's next read fail with ECONNRESET.
+    // On Linux, closing with the hello still unread makes the client's next read fail with
+    // ECONNRESET; macOS ends the connection plainly, with the same message.
     const server = net.createServer({ pauseOnConnect: true }, (socket) => {
       setTimeout(() => socket.destroy(), 50);
     });
@@ -567,23 +568,19 @@ describe("Bridge, requests", () => {
 
   it("reports a socket error as the reason the connection was lost", LIMIT, async () => {
     const dir = privateDir();
-    // Never reads: the unread hello makes the kernel reset the connection on destroy.
-    const server = net.createServer({ pauseOnConnect: true }, (socket) => {
-      peerSockets.push(socket);
-      writeFrame(socket, welcome());
+    const peer = await rawPeer(dir, 111, (socket, value, index) => {
+      writeFrame(socket, index === 0 ? welcome() : ok("first")(value));
     });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(path.join(dir, "111.sock"), resolve));
-    const accepted = once(server, "connection");
     const h = start(dir);
-    const call = h.bridge.call("tabs_list", {});
-    const [socket] = await accepted;
-    assert.ok(socket instanceof net.Socket);
-    await until(() => h.logs.length === 1);
+    assert.equal(await h.bridge.call("tabs_list", {}), "first");
+    const [socket] = peer.sockets;
+    assert.ok(socket !== undefined);
+    // The host has read everything: a close with unread data is a reset on Linux but a plain end
+    // on macOS, while a write to a closed peer fails with EPIPE on both.
     socket.destroy();
     await rejectsWith(
-      call,
-      "The connection to the Foxleash native host was lost: the socket failed with ECONNRESET.",
+      h.bridge.call("tabs_list", {}),
+      "The connection to the Foxleash native host was lost: the socket failed with EPIPE.",
     );
   });
 

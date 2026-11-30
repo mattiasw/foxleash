@@ -113,6 +113,13 @@ const TEMP_PREFIX = "/tmp/foxleash-doctor-";
 const LAUNCHER_PATH = "/usr/bin:/bin";
 const CLAUDE_TIMEOUT_MS = 15_000;
 const OTHER_LIMIT = 200;
+// /bin/sh exits with 127 when the program it execs is not there (for example a Node.js that a
+// version manager removed) and with 126 when it cannot run it; macOS's sh, bash 3.2, gives 126
+// for both.
+const SHELL_FAILURES = new Map([
+  ["code 126", "could not start"],
+  ["code 127", "did not find"],
+]);
 
 export async function doctor(options: DoctorOptions): Promise<number> {
   const report = createReport(options.out);
@@ -293,15 +300,15 @@ async function checkLauncher(
     case "no-answer":
       fail(`${launcher} did not answer within ${seconds(welcomeMsOf(options))} s`);
       break;
-    case "exited-early":
-      // /bin/sh exits with 127 when the program it execs is not there, for example a Node.js
-      // that a version manager removed.
+    case "exited-early": {
+      const failure = SHELL_FAILURES.get(outcome.how);
       fail(
-        outcome.how === "code 127"
-          ? `${launcher} exited with code 127 before answering, so the shell did not find what it runs: ${launcherCommand(read.text)}`
+        failure !== undefined
+          ? `${launcher} exited with ${outcome.how} before answering, so the shell ${failure} what it runs: ${launcherCommand(read.text)}`
           : `${launcher} exited with ${outcome.how} before answering`,
       );
       break;
+    }
     case "not-welcome":
       fail(`${launcher} did not answer with a welcome`);
       break;
