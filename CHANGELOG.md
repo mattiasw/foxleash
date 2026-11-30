@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
 ### Added
 
 - When Foxleash cancels a download and removes its file because of a page in an agent's tabs, it
