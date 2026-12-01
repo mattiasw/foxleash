@@ -3485,7 +3485,10 @@ describe("screenshot", () => {
     assert.equal(calls.length, 1);
   });
 
-  it("refuses saveTo once the starting folder is gone, and still captures", LIMIT, async () => {
+  it("refuses saveTo once the starting folder is gone, and still captures", {
+    ...LIMIT,
+    skip: process.platform === "win32" && "Windows cannot remove the folder a process is in",
+  }, async () => {
     const started = process.cwd();
     const gone = await mkdtemp(join(tmpdir(), "fh-gone-"));
     let harness: Harness;

@@ -1153,9 +1153,11 @@ describe("readAllowedFile on Windows, by string", () => {
     assert.equal(await onWindows("~\\x.txt", ["C:\\Users\\me"]), MISSING);
     assert.equal(await onWindows("~/x.txt", ["C:\\Users\\me"]), MISSING);
     assert.equal(await onWindows("~", ["C:\\Users"]), MISSING);
-    // Elsewhere ~\ is a name like any other.
-    assert.equal(reasonOf(await read("~\\x.txt", [work])), MISSING);
     assert.match(reasonOf(await read("~/x.txt", [work])), /^is outside the upload folders/);
+  });
+
+  it("takes ~\\ as a plain name on other systems", { ...LIMIT, skip: POSIX_FILES }, async () => {
+    assert.equal(reasonOf(await read("~\\x.txt", [work])), MISSING);
   });
 
   it("leaves names Windows reserves alone on other systems", {
@@ -1744,6 +1746,8 @@ async function onWindows(
       opened.push(file);
       return Promise.reject(new Error("opened"));
     },
+    // No requested path exists; the real lookup of a network path fails differently by host.
+    realpath: () => Promise.reject(Object.assign(new Error("no such file"), { code: "ENOENT" })),
     ...ctx,
   });
   assert.deepEqual(opened, [], requested);

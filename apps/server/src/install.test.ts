@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { Writable } from "node:stream";
 import { afterEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -82,7 +82,10 @@ afterEach(() => {
 
 describe("shellQuote", () => {
   for (const s of ["a b", "it's", '"x"', "$(echo no)", "`echo no`", "\\n", "a\nb", "*", "''", ""]) {
-    it(`round-trips ${JSON.stringify(s)} through /bin/sh`, { timeout: 10_000 }, async () => {
+    it(`round-trips ${JSON.stringify(s)} through /bin/sh`, {
+      timeout: 10_000,
+      skip: process.platform === "win32" && "/bin/sh scripts",
+    }, async () => {
       const result = await runCommand("/bin/sh", ["-c", `printf '%s' ${shellQuote(s)}`], {
         timeoutMs: 5000,
       });
@@ -1460,8 +1463,9 @@ function setup(home: string, results: Scripted[], launchResult: LaunchResult = {
   return {
     calls,
     launches,
-    launcher: join(home, ".local", "share", "foxleash", "foxleash-host"),
-    manifest: join(home, ".mozilla", "native-messaging-hosts", "foxleash.json"),
+    // The system is Linux, whose paths setup joins with "/" on any host.
+    launcher: posix.join(home, ".local", "share", "foxleash", "foxleash-host"),
+    manifest: posix.join(home, ".mozilla", "native-messaging-hosts", "foxleash.json"),
     output: () => chunks.join(""),
     options: {
       home,

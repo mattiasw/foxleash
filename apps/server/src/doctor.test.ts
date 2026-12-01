@@ -2080,7 +2080,8 @@ function leftovers(): string[] {
 }
 
 // Every line is a status line, a continuation of the Claude Code line, of a no-host FAIL line or
-// of an older-release warning, or the summary.
+// of an older-release warning, or the summary. A label holds a colon only before a backslash, as
+// a Windows drive path does.
 function assertShape(lines: string[], code: number): void {
   const statuses = lines.slice(0, -1);
   let continues = false;
@@ -2089,7 +2090,7 @@ function assertShape(lines: string[], code: number): void {
       assert.ok(continues, line);
       continue;
     }
-    assert.match(line, /^(ok|warn|FAIL) [^:]+: /);
+    assert.match(line, /^(ok|warn|FAIL) (?:[^:]|:\\)+: /);
     continues =
       line === "ok claude code: foxleash is registered" ||
       line.startsWith("warn release: Foxleash ") ||

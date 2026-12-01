@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, describe, it } from "node:test";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
@@ -265,6 +265,7 @@ describe("bundledPackageDirs", () => {
         ],
         work,
         repo,
+        posix,
       ),
       [
         "/r/apps/server/node_modules/local",

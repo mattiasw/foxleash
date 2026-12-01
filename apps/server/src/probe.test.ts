@@ -447,7 +447,10 @@ describe("runProbe", () => {
     });
   }
 
-  it("exits 1 when it cannot write the report", LIMIT, async () => {
+  it("exits 1 when it cannot write the report", {
+    ...LIMIT,
+    skip: process.platform === "win32" && "mode bits",
+  }, async () => {
     const base = privateBase();
     await fakeHost(base.socketDir, standard());
     const out = path.join(base.dir, "report");

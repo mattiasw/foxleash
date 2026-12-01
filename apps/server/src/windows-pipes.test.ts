@@ -368,7 +368,7 @@ describe("Windows: what another account and a low-integrity process reach", {
     const observed = { waitingB: waiting, probedByA: probed };
     t.diagnostic(JSON.stringify(observed));
     assert.equal(probed.dead, "ESRCH", JSON.stringify(observed));
-    assert.equal(probed.other, "EPERM", JSON.stringify(observed));
+    assert.equal(probed.other, "alive", JSON.stringify(observed));
   });
 
   it("6: a low-integrity process reads the key but gets no answer on the pipe", async (t) => {

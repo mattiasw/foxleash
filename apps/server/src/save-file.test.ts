@@ -288,7 +288,7 @@ describe("savePathProblem", () => {
 
   it("refuses a sibling folder that shares the folder's name as a prefix", () => {
     assert.equal(
-      savePathProblem("/nonexistent/work", "/nonexistent/work-x/shot.png"),
+      savePathProblem("/nonexistent/work", "/nonexistent/work-x/shot.png", "linux"),
       "/nonexistent/work-x/shot.png is outside the folder Foxleash was started in, /nonexistent/work; give a path inside it.",
     );
   });

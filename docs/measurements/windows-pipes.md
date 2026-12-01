@@ -60,8 +60,9 @@ folder is checked once a Windows end-to-end run exists.
 
 A runs `process.kill(pid, 0)` on a child that has exited, and on a process of B.
 
-Asserted: `ESRCH` for the dead child and `EPERM` for B's process, so a reader skips the host file
-of a pid that no longer runs and keeps one whose process belongs to someone else.
+Asserted: `ESRCH` for the dead child, and no error for B's process. A reader skips a host file
+only on `ESRCH`, so it skips the file of a pid that no longer runs and keeps one whose process
+belongs to someone else.
 
 ## 6. A low-integrity process of the same account
 

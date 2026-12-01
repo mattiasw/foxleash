@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join, sep } from "node:path";
 import { Writable } from "node:stream";
 import { describe, it } from "node:test";
 import {
@@ -392,9 +393,10 @@ describe("COMMANDS", () => {
 
 describe("programOf", () => {
   it("runs the checkout's main.ts beside a TypeScript source file", () => {
-    assert.deepEqual(programOf("/src/fox leash/apps/server/src/cli.ts"), {
+    const folder = join(sep, "src", "fox leash", "apps", "server", "src");
+    assert.deepEqual(programOf(join(folder, "cli.ts")), {
       kind: "source",
-      main: "/src/fox leash/apps/server/src/main.ts",
+      main: join(folder, "main.ts"),
     });
   });
 

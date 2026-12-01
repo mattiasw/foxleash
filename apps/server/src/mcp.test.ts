@@ -392,7 +392,8 @@ describe("runMcp over the named-pipe kind", () => {
 
 describe("mcpCommand", () => {
   it("runs the server until stdin ends", LIMIT, async () => {
-    const proc = fakeProcess(privateBase().env);
+    // The default folders depend on the machine: Windows keeps temporary folders in AppData.
+    const proc = fakeProcess({ ...privateBase().env, FOXLEASH_UPLOAD_DIRS: root });
     const done = mcpCommand(proc);
     proc.stdin.end();
     assert.equal(await done, 0);
@@ -445,7 +446,8 @@ describe("mcpCommand", () => {
   });
 
   it("logs to stderr", LIMIT, async () => {
-    const proc = fakeProcess(privateBase().env);
+    // The default folders depend on the machine: Windows keeps temporary folders in AppData.
+    const proc = fakeProcess({ ...privateBase().env, FOXLEASH_UPLOAD_DIRS: root });
     const done = mcpCommand(proc);
     proc.stdout.emit("error", errnoError("EPIPE"));
     assert.equal(await done, 0);

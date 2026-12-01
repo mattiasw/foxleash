@@ -59,7 +59,7 @@ describe("supportedSystem", () => {
     });
   }
 
-  it("reads the account's home folder by default on macOS", () => {
+  it("reads the account's home folder by default on macOS", { skip: POSIX_PATHS }, () => {
     const supported = supportedSystem({ platform: "darwin", getuid: () => 501 });
     assert.deepEqual(supported?.system, { platform: "darwin", osHome: userInfo().homedir });
   });

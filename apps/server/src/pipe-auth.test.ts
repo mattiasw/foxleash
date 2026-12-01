@@ -314,7 +314,11 @@ describe("createAuthGate over a real connection", () => {
     assert.equal(auth.push(answer).kind, "ok");
     client.socket.write(frame({ type: "auth_mcp", proof: NONCE_C }));
     client.socket.write(encodeFrame('{"type":"hello"}'));
-    await client.closed;
+    // Windows reports the hello written after the drop as a failed write.
+    await client.closed.catch((error: unknown) => {
+      assert.ok(error instanceof Error && "code" in error, String(error));
+      assert.match(String(error.code), /^(EPIPE|ECONNRESET)$/);
+    });
     // Nothing came after the host's own answer.
     assert.deepEqual(client.received, []);
     assert.deepEqual(server.lines, [["refused a connection: the proof does not match"]]);
