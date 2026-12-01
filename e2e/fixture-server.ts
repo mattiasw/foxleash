@@ -630,7 +630,6 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   const timers = new Set<NodeJS.Timeout>();
   let counter = 0;
   const hits = new Map<string, number>();
-  const closedPort = await unusedPort();
   const downloadHeaders: IncomingHttpHeaders[] = [];
   const heldImages = new Set<ServerResponse>();
   let holdingImages = false;
@@ -718,7 +717,7 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     } else if (path === "/shot-pdf-frame") {
       sendHtml(response, SHOT_PDF_FRAME_PAGE);
     } else if (path === "/shot-error-frames") {
-      sendHtml(response, shotErrorFramesPage(closedPort));
+      sendHtml(response, SHOT_ERROR_FRAMES_PAGE);
     } else if (path === "/shot-xfo-frame") {
       sendHtml(response, SHOT_XFO_FRAME_PAGE, { "X-Frame-Options": "DENY" });
     } else if (path === "/shot-foreign-frames") {
@@ -1420,23 +1419,6 @@ function navigationPage(path: string, { delay, store }: NavigationVariant): stri
 <div style="height: 3000px"></div>
 <p id="far">Far down the start page</p>`,
   );
-}
-
-/** A port on 127.0.0.1 that nothing listened on a moment ago. */
-async function unusedPort(): Promise<number> {
-  const probe = createServer();
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  probe.once("error", reject);
-  probe.listen(0, "127.0.0.1", resolve);
-  await promise;
-  const address: AddressInfo | string | null = probe.address();
-  const closed = Promise.withResolvers<void>();
-  probe.close(() => closed.resolve());
-  await closed.promise;
-  if (address === null || typeof address === "string") {
-    throw new Error("the probe server has no TCP address");
-  }
-  return address.port;
 }
 
 function sendPage(
@@ -3014,9 +2996,10 @@ const SHOT_PDF_FRAME_PAGE = `<!doctype html>
 `;
 
 // A frame whose response refuses to be framed and one whose load fails, both showing Firefox's
-// error page; their query strings are escaped in the error page's address.
-function shotErrorFramesPage(closedPort: number): string {
-  return `<!doctype html>
+// error page; their query strings are escaped in the error page's address. The second frame's
+// port is on Firefox's banned-port list, so its load fails without a connection attempt, whatever
+// the OS, and the page has loaded when tab_open returns.
+const SHOT_ERROR_FRAMES_PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>${TITLES.shotErrorFrames}</title>
 <style>${SHOT_FIELD_STYLE}
 iframe { display: block; width: 320px; height: 100px; border: 0; margin: 0 0 8px; }
@@ -3026,10 +3009,9 @@ iframe { display: block; width: 320px; height: 100px; border: 0; margin: 0 0 8px
 <input id="card" class="protected" autocomplete="cc-number" value="4111 1111 1111 1111" aria-label="Card number">
 <input id="plain" value="MMMM WWWW" aria-label="Plain">
 <iframe title="Refused frame" src="/shot-xfo-frame?a=1&amp;b=c+d"></iframe>
-<iframe title="Unreachable frame" src="http://127.0.0.1:${closedPort}/?x=1&amp;y=a+b"></iframe>
+<iframe title="Unreachable frame" src="http://127.0.0.1:1/?x=1&amp;y=a+b"></iframe>
 </body></html>
 `;
-}
 
 const SHOT_XFO_FRAME_PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Shot XFO frame</title></head>
