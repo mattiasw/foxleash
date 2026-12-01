@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about it now waits for your answer for up to 10 minutes, so after you answer, the agent
   continues on its own without being told.
 
+### Fixed
+
+- When a page the agent opens on a site you allowed redirects to a site you have not allowed, such
+  as from http to https, the agent is now told that the page moved to a site that needs your
+  answer, instead of only seeing that site's address.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added

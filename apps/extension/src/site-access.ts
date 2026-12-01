@@ -160,7 +160,7 @@ export interface SiteAccess {
   running(session: string): boolean;
   /** Each running session, and any other that holds answers, with its answers, sites sorted. */
   sessionAnswers(): Promise<SessionAnswers[]>;
-  /** For a recipe's sites: what the session may do with each, as stored and granted now. Changes nothing. */
+  /** What the session may do with each site, as stored and granted now. Changes nothing. */
   siteStates(session: string, sites: readonly string[]): Promise<Map<string, SiteState>>;
   /**
    * Allows for this session only the given sites that are still askable after a fresh read, and
@@ -1092,7 +1092,7 @@ export function fieldsOf(message: unknown): Record<string, unknown> | undefined 
 }
 
 /** Page text in a tab's TabInfo, cut to `max` UTF-16 units and ending with … when cut. */
-function shownTabText(text: string, max: number): string {
+export function shownTabText(text: string, max: number): string {
   const cut = capText(text, max);
   return cut.truncated ? `${cut.text}…` : cut.text;
 }

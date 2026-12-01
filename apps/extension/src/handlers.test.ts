@@ -6,6 +6,7 @@ import {
   MAX_NETWORK_HEADER,
   MAX_NETWORK_PATTERN,
   MAX_NETWORK_TYPES,
+  MAX_TAB_URL,
   type MethodName,
   PROMPT_PAGE_TITLE,
   PROTOCOL_VERSION,
@@ -4126,15 +4127,322 @@ describe("a load redirected to a site on the blocklist", { timeout: 10000 }, () 
     const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
     assert.ok(answers.length > 0);
     assert.ok(answers.every((answer) => answer === undefined));
-    assert.ok("tab" in result);
-    assert.deepEqual(result.tab, {
-      id: tab.id,
-      url: "https://c.example",
-      title: "",
-      active: true,
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+      left: { from: "https://a.example/go", site: "https://c.example" },
     });
   });
 });
+
+describe("a load that left the site it started on", { timeout: 10000 }, () => {
+  it("says so when navigate's load went from an approved http site to its https site", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("http://a.example");
+    const tab = await open("s1", "http://a.example/");
+    redirectLoads(fake, "http://a.example/go", "https://a.example/start");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "http://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://a.example", title: "", active: true },
+      left: { from: "http://a.example/go", site: "https://a.example" },
+    });
+  });
+
+  it("says so when tab_open's load of an approved site went to another site", async () => {
+    const { fake, call, grant } = setup();
+    await grant("http://a.example");
+    redirectLoads(fake, "http://a.example/", "https://a.example/start");
+    const result = await call("s1", "tab_open", { url: "http://a.example/" });
+    assert.ok("tab" in result);
+    assert.equal(fake.tabs.get(result.tab.id)?.url, "https://a.example/start");
+    assert.deepEqual(result, {
+      tab: { id: result.tab.id, url: "https://a.example", title: "", active: true },
+      left: { from: "http://a.example/", site: "https://a.example" },
+    });
+  });
+
+  it("says so when tab_open's load went to another site after the user allowed the first", async () => {
+    const { fake, call, page } = setup();
+    redirectLoads(fake, "http://a.example/", "https://a.example/start");
+    const opening = call("s1", "tab_open", { url: "http://a.example/" });
+    const shown = await page("s1");
+    shown.deliver({ type: "answer", answer: "once" });
+    const result = await opening;
+    assert.ok("tab" in result);
+    assert.equal(fake.tabs.get(result.tab.id)?.url, "https://a.example/start");
+    assert.equal(result.tab.url, "https://a.example");
+    assert.ok("left" in result);
+    assert.deepEqual(result.left, { from: "http://a.example/", site: "https://a.example" });
+  });
+
+  it("says so when navigate on the question's tab went to another site after the user allowed it", async () => {
+    const { fake, call, open, grant, timeOut } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    const first = assert.rejects(
+      call("s1", "navigate", { tabId: tab.id, url: "https://b.example/go" }),
+      { code: "approval_timeout" },
+    );
+    const shown = await timeOut("s1");
+    await first;
+    redirectLoads(fake, "https://b.example/go", "https://c.example/landing");
+    const navigated = call("s1", "navigate", { tabId: tab.id, url: "https://b.example/go" });
+    await flush();
+    shown.deliver({ type: "answer", answer: "once" });
+    assert.deepEqual(await navigated, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+      left: { from: "https://b.example/go", site: "https://c.example" },
+    });
+  });
+
+  it("says so with the view", async () => {
+    const { fake, callWithView, open, grant } = setup({ pageViews: true });
+    await grant("http://a.example");
+    const tab = await open("s1", "http://a.example/");
+    redirectLoads(fake, "http://a.example/go", "https://a.example/start");
+    const result = await callWithView("s1", "navigate", {
+      tabId: tab.id,
+      url: "http://a.example/go",
+    });
+    assert.ok("view" in result);
+    assert.ok("left" in result);
+    assert.deepEqual(result.left, { from: "http://a.example/go", site: "https://a.example" });
+  });
+
+  it("asks about the site on the reload it says to make, then loads the page it ended on", async () => {
+    const { fake, call, open, grant, page } = setup();
+    await grant("http://a.example");
+    const tab = await open("s1", "http://a.example/");
+    redirectLoads(fake, "http://a.example/go", "https://a.example/start?id=7");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "http://a.example/go" });
+    assert.ok("left" in result);
+    const updates = fake.tabUpdates.length;
+    const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
+    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    assert.deepEqual(await reloaded, {
+      tab: {
+        id: tab.id,
+        url: "https://a.example/start?id=7",
+        title: "Title of https://a.example/start?id=7",
+        active: true,
+      },
+    });
+    assert.deepEqual(fake.tabUpdates.slice(updates).at(-1), {
+      tabId: tab.id,
+      url: "https://a.example/start?id=7",
+      loadReplace: true,
+    });
+  });
+
+  it("says so when the reload it says to make went on to another site", async () => {
+    const { fake, call, open, grant, page } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    redirectLoads(fake, "https://a.example/go", "https://b.example/authorize?id=7");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.ok("left" in result);
+    redirectLoads(fake, "https://b.example/authorize?id=7", "https://c.example/login");
+    const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
+    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    assert.deepEqual(await reloaded, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+      left: { from: "https://b.example/authorize?id=7", site: "https://c.example" },
+    });
+  });
+
+  it("says so when the reload of a question answered after its call timed out went to another site", async () => {
+    const { fake, call, timeOut, promptOf } = setup();
+    redirectLoads(fake, "https://a.example/x", "https://c.example/landing");
+    const first = assert.rejects(call("s1", "tab_open", { url: "https://a.example/x" }), {
+      code: "approval_timeout",
+    });
+    const shown = await timeOut("s1");
+    await first;
+    const { tabId } = await promptOf("s1");
+    shown.deliver({ type: "answer", answer: "once" });
+    const result = await call("s1", "navigate", { tabId, action: "reload" });
+    assert.equal(fake.tabs.get(tabId)?.url, "https://c.example/landing");
+    assert.ok("left" in result);
+    assert.equal(result.tab.url, "https://c.example");
+    assert.deepEqual(result.left, { from: "https://a.example/x", site: "https://c.example" });
+  });
+
+  it("names the whole address a path was loaded at", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("http://a.example");
+    const tab = await open("s1", "http://a.example/x");
+    redirectLoads(fake, "http://a.example/go?q=1", "https://a.example/start");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "/go?q=1" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://a.example", title: "", active: true },
+      left: { from: "http://a.example/go?q=1", site: "https://a.example" },
+    });
+  });
+
+  it("cuts a long start address as a tab's address is cut", async () => {
+    const { fake, call, grant } = setup();
+    await grant("http://a.example");
+    const url = `http://a.example/${"x".repeat(MAX_TAB_URL)}`;
+    redirectLoads(fake, url, "https://a.example/start");
+    const result = await call("s1", "tab_open", { url });
+    assert.ok("left" in result);
+    assert.deepEqual(result.left, {
+      from: `${url.slice(0, MAX_TAB_URL)}…`,
+      site: "https://a.example",
+    });
+  });
+
+  it("says nothing when the load went to another site the session may act on", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("https://a.example");
+    await grant("https://c.example");
+    const tab = await open("s1", "https://a.example/");
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: {
+        id: tab.id,
+        url: "https://c.example/landing",
+        title: "Title of https://c.example/landing",
+        active: true,
+      },
+    });
+  });
+
+  it("says nothing when the load stayed on its site", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    redirectLoads(fake, "https://a.example/go", "https://a.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: {
+        id: tab.id,
+        url: "https://a.example/landing",
+        title: "Title of https://a.example/landing",
+        active: true,
+      },
+    });
+  });
+
+  it("says nothing when the start site's approval was withdrawn during the load", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    const update = fake.browser.tabs.update;
+    fake.browser.tabs.update = async (tabId, properties) => {
+      if (properties.url !== undefined) await revokeSite(fake.browser, "https://a.example");
+      return update(tabId, properties);
+    };
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.equal(fake.tabs.get(tab.id)?.url, "https://a.example/go");
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://a.example", title: "", active: true },
+    });
+  });
+
+  it("says nothing when the load went to a site on the blocklist", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("https://a.example");
+    await fake.browser.storage.local.set({ blocklist: ["c.example"] });
+    const tab = await open("s1", "https://a.example/");
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+    });
+  });
+
+  it("says nothing when the user refused the site the load went to", async () => {
+    const { fake, call, open, grant, sessions } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    sessions.set("s1", { allowed: new Set(), refused: new Set(["https://c.example"]), closed: 0 });
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+    });
+  });
+
+  it("says nothing when the session asks the user no more", async () => {
+    const { fake, call, open, grant, sessions } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    const refused = new Set(["https://x.example", "https://y.example", "https://z.example"]);
+    sessions.set("s1", { allowed: new Set(), refused, closed: 0 });
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+    });
+  });
+
+  it("says nothing when the host of the site the load went to is not plain", async () => {
+    for (const url of NOT_PLAIN_URLS) {
+      const { fake, call, open, grant } = setup();
+      await grant("https://a.example");
+      const tab = await open("s1", "https://a.example/");
+      redirectLoads(fake, "https://a.example/go", url);
+      const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+      assert.deepEqual(
+        result,
+        { tab: { id: tab.id, url: url.slice(0, -1), title: "", active: true } },
+        url,
+      );
+    }
+  });
+
+  it("says so when a reload went to another site", async () => {
+    const { fake, call, open, grant } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    const { update } = fake.browser.tabs;
+    fake.browser.tabs.reload = async (tabId) => {
+      await update(tabId, { url: "https://c.example/landing", loadReplace: true });
+    };
+    const result = await call("s1", "navigate", { tabId: tab.id, action: "reload" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+      left: { from: "https://a.example/", site: "https://c.example" },
+    });
+  });
+
+  it("says nothing when a step back went to another site", async () => {
+    const { fake, timers, call, open, grant } = setup();
+    await grant("https://a.example");
+    await grant("https://c.example");
+    const tab = await open("s1", "https://c.example/");
+    await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/" });
+    await revokeSite(fake.browser, "https://c.example");
+    const back = call("s1", "navigate", { tabId: tab.id, action: "back" });
+    await flush();
+    timers.advance(HISTORY_REQUEST_TIMEOUT_MS);
+    const result = await back;
+    assert.equal(fake.tabs.get(tab.id)?.url, "https://c.example/");
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+    });
+  });
+
+  it("says nothing, and keeps the result, when the check fails", async () => {
+    const { fake, call, open, grant, access } = setup();
+    await grant("https://a.example");
+    const tab = await open("s1", "https://a.example/");
+    access.siteStates = () => Promise.reject(new Error("The settings could not be read."));
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+    });
+  });
+});
+
+/** Makes each load of `from` end on `to`, as a redirect does, with no request Foxleash sees. */
+function redirectLoads(fake: FakeBrowser, from: string, to: string): void {
+  const update = fake.browser.tabs.update;
+  fake.browser.tabs.update = async (tabId, properties) =>
+    update(tabId, properties.url === from ? { ...properties, url: to } : properties);
+}
 
 describe("a load that waits on Firefox's sign-in dialog", { timeout: 10000 }, () => {
   it("fails tab_open on a sign-in, and keeps the tab without selecting it", async () => {

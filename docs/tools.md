@@ -199,6 +199,16 @@ address.
   Foxleash's access to all websites, `tab_open` and `navigate` refuse to load
   ([above](#sites-and-approval)).
   [Security](security.md#the-blocklist) has the limits.
+- An approval covers one site, by scheme, host and port: approving `http://example.com` does not
+  approve `https://example.com`. When the load of `tab_open` with an address, or of `navigate`
+  with an address or a reload, starts on a site the session may act on and a redirect, or the page,
+  takes the tab to another site that it may not act on, the result says the load left the approved
+  site and names the address it started from and the site it ended on. If the agent needs that
+  site, the result tells it to tell you that the page moved to a site that needs your answer, then
+  to reload the tab with `navigate`, which asks you about that site and, once you allow it, loads
+  the page the tab ended on. The result says none of this when the other site is on the blocklist,
+  is one you declined in this session or has a host that is not a plain domain name or IP address,
+  when the session asks no more, or for a step back or forward.
 - When the page asks you to sign in with Firefox's own sign-in dialog, `tab_open` and `navigate`
   to an address fail about 2 seconds after the page asks, not after 30 seconds, with an error that
   names the tab. The tab stays open with the dialog: Firefox selects it to show the dialog, even

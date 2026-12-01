@@ -5,6 +5,8 @@ import {
   type FoundLines,
   fillChars,
   foundLinesOf,
+  loadLeftOf,
+  MAX_TAB_URL,
   onlySpaces,
   PAGE_VIEW_MAX_CHARS,
   pageViewOf,
@@ -205,6 +207,59 @@ describe("pageViewOf", () => {
       Object.assign(Object.create({ reason: "loading" }), { kind: "none" }),
     ];
     for (const value of bad) assert.equal(pageViewOf(value), undefined, JSON.stringify(value));
+  });
+});
+
+describe("loadLeftOf", () => {
+  const LONGEST = `${"x".repeat(MAX_TAB_URL)}…`;
+  const LONGEST_SITE = `https://${"a".repeat(MAX_TAB_URL + 1 - "https://".length)}`;
+
+  it("accepts a start and an end site as a fresh object of those fields", () => {
+    const left = { from: "http://a.example/go", site: "https://a.example" };
+    const checked = loadLeftOf({ ...left, extra: "page" });
+    assert.deepEqual(checked, left);
+    assert.notEqual(checked, left);
+    for (const site of [LONGEST_SITE, "http://[::1]:8080", "https://a.example:8443"]) {
+      assert.deepEqual(loadLeftOf({ from: LONGEST, site }), { from: LONGEST, site }, site);
+    }
+  });
+
+  it("refuses anything else", () => {
+    const site = "https://a.example";
+    const bad: unknown[] = [
+      undefined,
+      null,
+      site,
+      [],
+      [{ from: site, site }],
+      {},
+      { site },
+      { from: site },
+      { from: 1, site },
+      { from: site, site: null },
+      { from: "", site },
+      { from: site, site: "" },
+      { from: `${LONGEST}x`, site },
+      { from: site, site: `${LONGEST_SITE}a` },
+      ...["\n", "\v", "\f", "\r", "\u0085", "\u2028", "\u2029"].map((lineBreak) => ({
+        from: `https://a.example/${lineBreak}b`,
+        site,
+      })),
+      ...[
+        "https://a.example/",
+        "https://a.example/landing",
+        "https://A.example",
+        "https://a.example:443",
+        "a.example",
+        "about:blank",
+        "ftp://a.example",
+        "wss://a.example",
+      ].map((notSite) => ({ from: site, site: notSite })),
+      Object.create({ from: site, site }),
+      Object.assign(Object.create({ site }), { from: site }),
+      Object.assign(Object.create({ from: site }), { site }),
+    ];
+    for (const value of bad) assert.equal(loadLeftOf(value), undefined, JSON.stringify(value));
   });
 });
 

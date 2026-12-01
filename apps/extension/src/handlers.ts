@@ -5,11 +5,13 @@ import {
   DEFAULT_WAIT_FOR_MS,
   type FoundTree,
   foundLinesOf,
+  type LoadLeft,
   MAX_NETWORK_HEADER,
   MAX_NETWORK_PATTERN,
   MAX_NETWORK_REQUESTS,
   MAX_NETWORK_TYPES,
   MAX_RECIPE_SITES,
+  MAX_TAB_URL,
   MAX_WAIT_FOR_MS,
   MAX_WAIT_FOR_TEXT,
   MAX_WINDOW_SIZE,
@@ -82,7 +84,7 @@ import {
 } from "./screenshot.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { isRecord } from "./settings.ts";
-import { siteOf, withoutFragment } from "./site.ts";
+import { hasPlainHost, siteOf, withoutFragment } from "./site.ts";
 import {
   type Approval,
   approvalPending,
@@ -91,6 +93,7 @@ import {
   PROMPT_PAGE,
   type SiteAccess,
   sessionStopped,
+  shownTabText,
   siteBlocked,
 } from "./site-access.ts";
 import type { TabNavigations } from "./tab-navigations.ts";
@@ -378,29 +381,32 @@ export function createHandlers<Handle>({
   ): Promise<Result<"tab_open">> {
     const started = now();
     const viewed = viewParam(params, "tab_open");
-    const { tab } = await openTab(session, params, generation);
+    const { tab, url } = await openTab(session, params, generation);
+    const shown = await withLeft(session, url, tab);
     return viewed
-      ? { tab, view: await pageView(session, tab.id, [], started, generation) }
-      : { tab };
+      ? { ...shown, view: await pageView(session, tab.id, [], started, generation) }
+      : shown;
   }
 
+  /** The tab, and the address the call loaded in it, if any. */
   async function openTab(
     session: string,
     params: Params,
     generation: number,
-  ): Promise<{ tab: TabInfo }> {
+  ): Promise<{ tab: TabInfo; url: string | undefined }> {
     const url = tabOpenUrl(params);
     const decision = url === undefined ? undefined : await access.check(session, url);
     if (url !== undefined && decision?.decision === "join") {
       // Waits on the session's open prompt for this site, in its tab, instead of a new tab.
       return {
         tab: await approveAndLoad(session, decision.tabId, url, { kind: "url", url }, generation),
+        url,
       };
     }
     if (url !== undefined && decision?.decision === "allowed") {
-      return { tab: await openOnPage(session, url, generation) };
+      return { tab: await openOnPage(session, url, generation), url };
     }
-    if (url !== undefined) return { tab: await openOnPrompt(session, url, generation) };
+    if (url !== undefined) return { tab: await openOnPrompt(session, url, generation), url };
     const tab = await groups.createTab(session, { url: "about:blank", active: false }, () =>
       refuseIfEnded(access, session, generation),
     );
@@ -413,7 +419,32 @@ export function createHandlers<Handle>({
       if (!access.running(session)) await groups.endSession(session);
       throw error;
     }
-    return { tab: await selectNewTab(session, tab.id, generation) };
+    return { tab: await selectNewTab(session, tab.id, generation), url };
+  }
+
+  /**
+   * The tab, with `left` when the load the call started at `from`, on a site the session may act
+   * on, ended on another site that navigate may ask the user about. Never rejects.
+   */
+  async function withLeft(
+    session: string,
+    from: string | undefined,
+    tab: TabInfo,
+  ): Promise<{ tab: TabInfo; left?: LoadLeft }> {
+    if (from === undefined) return { tab };
+    const start = siteOf(from);
+    // A redacted tab's url is its site: nothing beyond what the tab shows.
+    const end = siteOf(tab.url);
+    if (start === undefined || end === undefined || !hasPlainHost(end)) return { tab };
+    try {
+      // Otherwise the navigate the note asks for would be refused.
+      access.refuseIfStoppedAsking(session);
+      const states = await access.siteStates(session, [start, end]);
+      if (states.get(start) !== "allowed" || states.get(end) !== "askable") return { tab };
+    } catch {
+      return { tab };
+    }
+    return { tab, left: { from: shownTabText(from, MAX_TAB_URL), site: end } };
   }
 
   /**
@@ -607,17 +638,19 @@ export function createHandlers<Handle>({
   ): Promise<Result<"navigate">> {
     const started = now();
     const viewed = viewParam(params, "navigate");
-    const { tab } = await navigateTab(session, params, generation);
+    const { tab, url } = await navigateTab(session, params, generation);
+    const shown = await withLeft(session, url, tab);
     return viewed
-      ? { tab, view: await pageView(session, tab.id, [], started, generation) }
-      : { tab };
+      ? { ...shown, view: await pageView(session, tab.id, [], started, generation) }
+      : shown;
   }
 
+  /** The tab, and the address the call loaded in it; none for going back or forward. */
   async function navigateTab(
     session: string,
     params: Params,
     generation: number,
-  ): Promise<{ tab: TabInfo }> {
+  ): Promise<{ tab: TabInfo; url: string | undefined }> {
     const tabId = tabIdParam(params, "navigate");
     const request = navigationTarget(params);
     const tab = await existingTab(tabId);
@@ -633,18 +666,27 @@ export function createHandlers<Handle>({
       // A request on the prompt's own tab goes through the prompt, so Foxleash never leaves it.
       if (prompt?.tabId === tabId) {
         const url = retryUrl(prompt, target);
-        return { tab: await approveAndLoad(session, tabId, url, { kind: "url", url }, generation) };
+        return {
+          tab: await approveAndLoad(session, tabId, url, { kind: "url", url }, generation),
+          url,
+        };
       }
       // On a prompt the user has answered, a reload loads the page it asked about, and a URL loads
       // in the prompt's place in the tab's history.
       const url = target.kind === "url" ? target.url : isReload(target) ? asked : undefined;
       if (asked !== undefined && url !== undefined) {
-        return { tab: await approveAndLoad(session, tabId, url, { kind: "url", url }, generation) };
+        return {
+          tab: await approveAndLoad(session, tabId, url, { kind: "url", url }, generation),
+          url,
+        };
       }
       const allSites = await mayReachAllSites(browser);
       const gated = await gate(session, tab, target);
       if (gated !== undefined && gated.decision.decision !== "allowed") {
-        return { tab: await approveAndLoad(session, tabId, gated.url, target, generation) };
+        return {
+          tab: await approveAndLoad(session, tabId, gated.url, target, generation),
+          url: gated.url,
+        };
       }
       refuseIfEnded(access, session, generation);
       keepPrompt(session, tabId);
@@ -677,7 +719,8 @@ export function createHandlers<Handle>({
             : await reloadHistoryLoad(session, tabId, loaded, history, generation);
         if (shown !== loaded) noteReturned(shown);
         const view = await access.view(session);
-        return { tab: view.tabInfo(shown) };
+        // gate gives the address a URL or a reload loads; going back or forward has none.
+        return { tab: view.tabInfo(shown), url: gated?.url };
       } finally {
         history?.stop();
       }

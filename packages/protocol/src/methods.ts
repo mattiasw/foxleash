@@ -11,6 +11,16 @@ export const MAX_TAB_TITLE = 500;
 /** A tab's address is cut to this many UTF-16 units, ending with `…` when cut. */
 export const MAX_TAB_URL = 2_000;
 
+/**
+ * A load the agent started at `from`, on a site the session may act on, that ended on `site`:
+ * another site, which the session may not act on, is not on the blocklist, and navigate may ask
+ * the user about. `site` is the site as tabs_list shows it; each is cut as a TabInfo's url is.
+ */
+export interface LoadLeft {
+  from: string;
+  site: string;
+}
+
 export type NavigateAction = "back" | "forward" | "reload";
 
 export type ClickButton = "left" | "right";
@@ -511,16 +521,21 @@ export const DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024;
  * The acts' results carry `after` once the extension has watched the page after the act; the
  * page's own part of the result has none, and an extension older than the field sends none. The
  * acts, tab_open, navigate and wait_for end their results with `view`, unless their `view` param is
- * false; an extension older than the field sends none.
+ * false; an extension older than the field sends none. tab_open and navigate add `left` when their
+ * load left the site it started on for one the session may ask about; an extension older than the
+ * field sends none.
  */
 export interface Methods {
   tabs_list: { params: Record<string, never>; result: { tabs: TabInfo[] } };
-  tab_open: { params: { url?: string; view?: boolean }; result: { tab: TabInfo; view?: PageView } };
+  tab_open: {
+    params: { url?: string; view?: boolean };
+    result: { tab: TabInfo; left?: LoadLeft; view?: PageView };
+  };
   navigate: {
     params:
       | { tabId: number; url: string; action?: never; view?: boolean }
       | { tabId: number; action: NavigateAction; url?: never; view?: boolean };
-    result: { tab: TabInfo; view?: PageView };
+    result: { tab: TabInfo; left?: LoadLeft; view?: PageView };
   };
   tab_close: { params: { tabId: number }; result: { tabs: TabInfo[] } };
   tab_select: { params: { tabId: number }; result: { tab: TabInfo } };
@@ -843,6 +858,36 @@ function isPageViewGap(value: unknown): value is PageViewGap {
 function countField(value: object, key: string): number | undefined {
   const field = Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined;
   return typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : undefined;
+}
+
+/**
+ * A `left` as the extension sent it, checked field by field, as a fresh object; undefined for
+ * anything else. Each address is at most MAX_TAB_URL units plus the `…` that marks a cut, and
+ * holds no line break, so the two can be shown one per line; `site` is an http or https site.
+ */
+export function loadLeftOf(value: unknown): LoadLeft | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const from = addressField(value, "from");
+  const site = addressField(value, "site");
+  return from === undefined || site === undefined || !isWebSite(site) ? undefined : { from, site };
+}
+
+function addressField(value: object, key: string): string | undefined {
+  const field = Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined;
+  return typeof field === "string" &&
+    field !== "" &&
+    field.length <= MAX_TAB_URL + 1 &&
+    !/[\n\v\f\r\u0085\u2028\u2029]/.test(field)
+    ? field
+    : undefined;
+}
+
+/** Whether the address is an http or https site as it is: scheme, host and port, nothing more. */
+function isWebSite(address: string): boolean {
+  const parsed = URL.parse(address);
+  return (
+    (parsed?.protocol === "http:" || parsed?.protocol === "https:") && parsed.origin === address
+  );
 }
 
 /**

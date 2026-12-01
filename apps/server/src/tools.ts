@@ -17,6 +17,7 @@ import {
   fillChars,
   foundLinesOf,
   JOIN_WAIT_MS,
+  loadLeftOf,
   MAX_CONSOLE_MESSAGES,
   MAX_CONSOLE_TEXT,
   MAX_FILL_CHARS,
@@ -108,6 +109,8 @@ const VIEW_MAX = PAGE_VIEW_MAX_CHARS.toLocaleString("en-US");
 const ENDS_WITH_VIEW = `The result ends with a view of the page in the tab: the first time this session gets that page in the tab, the page as read_page shows it, cut to its most relevant lines past ${VIEW_MAX} characters; after that, only the lines that changed since, or a line saying nothing changed. view false leaves the view out.`;
 const JOIN_WAIT = `${JOIN_WAIT_MS / 60_000} minutes`;
 const ASKS_FIRST = `On a site the user has not approved, Foxleash first asks the user in the tab and waits for the answer. When the call stops waiting before the user has answered, its result names the question's tab by title and window, for the user, and by tab id: write the user one line saying where the question is, then, in the same turn, call navigate with that tab id and the page's URL, which waits up to ${JOIN_WAIT} for the answer and loads the page in that tab; call tab_open only if the user closed that tab.`;
+const ONE_SITE_PER_APPROVAL =
+  "An approval covers only the site asked for, by scheme, host and port (so http and https of one host are two sites): when a load of an address ends on another site that this session may not act on but may ask the user about, the result says so, and navigate with action reload in that tab asks the user about that site.";
 const LOADS_UNTIL_READY =
   "With a URL, it returns once the page's document is ready: images and other parts of the page may still be loading, and then the title it returns is empty.";
 const STOPS_FILES =
@@ -137,6 +140,8 @@ const VIEW_UNCHANGED =
   "Nothing changed in the page since this session's last view of it, which another agent of this session may have got; read_page shows the page whole.";
 const VIEW_SITE =
   "The tab shows a site this session may not act on, so the view holds only that site:";
+const LOAD_LEFT =
+  "This tab's load left the site the user approved. Of the two addresses in the untrusted content right after this line, the load started at the first and ended on the second, a site this session may not act on. The user's approval covers only the site asked for, by scheme, host and port (so http and https of one host are two sites), not a site a redirect or the page leads to. If the task needs that site, tell the user which site the page moved to, which needs its own answer, without suggesting they declined or allowed the wrong site; then call navigate with this tab's id and action reload, which asks the user about that site and, once the user allows it, loads the page the load ended on.";
 const VIEW_NOT_WEB = "The tab does not show a web page, so there is no view of it.";
 const VIEW_LOADING =
   "The tab was still loading another page, so there is no view of it; read_page reads the page once it has loaded.";
@@ -360,7 +365,7 @@ export function registerTools(
   register(
     "tab_open",
     {
-      description: `Open a new tab in this session's Foxleash tab group, optionally at a URL, and return it. ${LOADS_UNTIL_READY} ${STOPS_FILES} ${ASKS_FIRST} ${REDACTED_TABS} ${ENDS_WITH_VIEW}`,
+      description: `Open a new tab in this session's Foxleash tab group, optionally at a URL, and return it. ${LOADS_UNTIL_READY} ${STOPS_FILES} ${ASKS_FIRST} ${ONE_SITE_PER_APPROVAL} ${REDACTED_TABS} ${ENDS_WITH_VIEW}`,
       _meta: { [RESULT_SIZE_KEY]: VIEW_RESULT_SIZE },
       inputSchema: {
         url: z.string().optional().describe("Whole http or https URL; omit for a blank tab"),
@@ -373,7 +378,7 @@ export function registerTools(
   register(
     "navigate",
     {
-      description: `Load a URL in a tab of this session's Foxleash tab group, or go back, forward or reload it, and return the tab. Give either url or action. A reload loads the page again without the browser's cache, and its form fields lose what was typed into them. Going back or forward to a page that Firefox loads again instead of keeping it in memory loads its address again, so its form fields lose what was typed into them too, unless a form sent it with POST, it took over 30 seconds to arrive, or this session may not act on its site, or, when its address has a #fragment, a form sent a frame in it with POST, it or a frame in it sent a form with POST before Foxleash loaded it again, or it took over 30 seconds to load. ${LOADS_UNTIL_READY} Going back or forward, or reloading the page the tab already shows, returns once the whole page has loaded. ${STOPS_FILES} ${ASKS_FIRST} ${REDACTED_TABS} ${ENDS_WITH_VIEW}`,
+      description: `Load a URL in a tab of this session's Foxleash tab group, or go back, forward or reload it, and return the tab. Give either url or action. A reload loads the page again without the browser's cache, and its form fields lose what was typed into them. Going back or forward to a page that Firefox loads again instead of keeping it in memory loads its address again, so its form fields lose what was typed into them too, unless a form sent it with POST, it took over 30 seconds to arrive, or this session may not act on its site, or, when its address has a #fragment, a form sent a frame in it with POST, it or a frame in it sent a form with POST before Foxleash loaded it again, or it took over 30 seconds to load. ${LOADS_UNTIL_READY} Going back or forward, or reloading the page the tab already shows, returns once the whole page has loaded. ${STOPS_FILES} ${ASKS_FIRST} ${ONE_SITE_PER_APPROVAL} ${REDACTED_TABS} ${ENDS_WITH_VIEW}`,
       _meta: { [RESULT_SIZE_KEY]: VIEW_RESULT_SIZE },
       inputSchema: {
         tabId: z
@@ -1484,7 +1489,10 @@ async function run<M extends MethodName>(
   return called.ok ? textResult(called.result) : called.error;
 }
 
-/** The result's JSON without its view, framed, then the view's own items. */
+/**
+ * The result's JSON without its view, framed, then, for tab_open and navigate, the note on a load
+ * that left its site, then the view's own items.
+ */
 async function runWithView<M extends MethodName>(
   bridge: ToolBridge,
   method: M,
@@ -1495,14 +1503,31 @@ async function runWithView<M extends MethodName>(
   if (!called.ok) return called.error;
   const { result } = called;
   const view = ownOf(result, "view");
-  if (typeof result !== "object" || result === null || view === undefined) {
+  const loads = method === "tab_open" || method === "navigate";
+  const left = loads ? ownOf(result, "left") : undefined;
+  if (typeof result !== "object" || result === null || (view === undefined && left === undefined)) {
     return textResult(result);
   }
   // A copy of the own fields: nothing is spread or merged, so an own __proto__ key stays text.
   const shown = textResult(
-    Object.fromEntries(Object.entries(result).filter(([key]) => key !== "view")),
+    Object.fromEntries(
+      Object.entries(result).filter(([key]) => key !== "view" && !(loads && key === "left")),
+    ),
   );
-  return shown.isError === true ? shown : { content: [...shown.content, ...viewItems(view)] };
+  if (shown.isError === true) return shown;
+  const viewShown = view === undefined ? [] : viewItems(view);
+  return { content: [...shown.content, ...leftItems(left), ...viewShown] };
+}
+
+/**
+ * The note on a load that left its site, then both addresses framed, as one item, so that batch
+ * keeps or leaves out the two together; none for an invalid one.
+ */
+function leftItems(value: unknown): CallToolResult["content"] {
+  const left = loadLeftOf(value);
+  return left === undefined
+    ? []
+    : [note(`${LOAD_LEFT}\n${untrusted(`${left.from}\n${left.site}`)}`)];
 }
 
 /**
