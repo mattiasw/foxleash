@@ -47,6 +47,8 @@ const SITES_REFUSED =
   "The user did not allow these sites in this session. Each still asks on its own when opened.";
 // Refused on its own prompt; never loaded.
 const REFUSED_SITE = "https://refused.example";
+// An http site on the default port; never loaded.
+const HTTP_SITE = "http://www.example.test";
 // A host of 250 characters, near the DNS limit; never loaded.
 const LONG_SITE = `https://${["a", "b", "c"].map((letter) => letter.repeat(63)).join(".")}.${"d".repeat(50)}.example`;
 const PENDING_MS = 1500;
@@ -1170,6 +1172,34 @@ describe("recipes the agent proposes, in real Firefox", () => {
       result.text,
       /The page asking about the agent's sites in tab \d+ closed without an answer\./,
     );
+  });
+
+  test("the request page names the https site that allowing an http site on it also allows", async (t) => {
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", { sites: [HTTP_SITE, LONG_SITE] }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(
+      page,
+      RUN_STATE,
+      JSON.stringify({
+        heading: "Allow Foxleash on these sites for this session?",
+        title: "Allow Foxleash on these sites for this session?",
+        recipe: SITES_INTRO,
+        sites: [
+          `${HTTP_SITE}: will be allowed for this session. Allowing it also allows https://www.example.test, the secure version of the same site.`,
+          `${LONG_SITE}: will be allowed for this session`,
+        ],
+        status: "",
+        after: false,
+      }),
+    );
+    await firefox.closeContext(page);
+    const result = await requesting;
+    assert.equal(result.isError, true);
+    assert.match(result.text, /closed without an answer\./);
   });
 
   test("request_sites returns at once without a page when no site is askable", async (t) => {

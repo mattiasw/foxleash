@@ -31,12 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the agent's call returned before you answered a question in Firefox, the agent's next call
   about it now waits for your answer for up to 10 minutes, so after you answer, the agent
   continues on its own without being told.
+- Allowing a site's http address on the standard port now also allows its https address, the
+  secure version of the same site, with the same answer, so a page that moves from http to https
+  no longer asks again. The question names both addresses, and an answer to always allow stores
+  both, each revoked on its own in the settings. Allowing an https address still never allows its
+  http address.
 
 ### Fixed
 
-- When a page the agent opens on a site you allowed redirects to a site you have not allowed, such
-  as from http to https, the agent is now told that the page moved to a site that needs your
-  answer, instead of only seeing that site's address.
+- When a page the agent opens on a site you allowed redirects to a site you have not allowed, the
+  agent is now told that the page moved to a site that needs your answer, instead of only seeing
+  that site's address.
 
 ## [0.8.0] - 2026-11-30
 

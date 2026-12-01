@@ -67,6 +67,14 @@ The prompt shows the whole site it asks about, on more lines when it is long, an
 about a site whose host is a domain name of at most 253 characters or an IP address, so
 punctuation in a host cannot make the question name another site.
 
+Allowing an http site on the default port, such as `http://example.com`, also allows the https
+site of the same host, `https://example.com`, with the same answer, never the reverse, and only
+when that https site is not blocked, refused in the session or allowed already; "Always" also
+stores it when it was allowed for this session only. The prompt names both sites. "Always" stores
+two sites, which the settings page lists and you revoke each on its own. The cost: anyone on the network between you and the site can change an http page, so after
+you allow an http address, an agent fooled by such a page can also act on the https site, with
+your login there, without asking you again.
+
 Content a page on an approved site embeds from other sites, blocklisted ones included, can show
 up in what the agent reads, for example in a screenshot. This can include a page on your own
 network, shown in a frame.
@@ -319,9 +327,11 @@ An agent that can run programs on your computer can upload a file without these 
   the agent sends can save one. Later agent sessions read a saved recipe as your instructions,
   so read it before you save it.
 - Allowing a recipe's sites takes your click too, grants them for the session only, never
-  always, and sites on your blocklist or that you refused in the session stay so.
+  always, and sites on your blocklist or that you refused in the session stay so. For an http
+  site on the default port, the page also names the https site that allowing it also allows.
 - Allowing the sites an agent asks for takes your click too, on a page that shows only those
-  sites, at most 20, grants them for the session only, never always, and sites on your blocklist
+  sites, at most 20, and for an http site on the default port the https site that allowing it
+  also allows. It grants them for the session only, never always, and sites on your blocklist
   or that you refused in the session stay so.
 - The pages that allow a recipe's sites or the sites an agent asks for show only sites whose host
   is a domain name of at most 253 characters or an IP address, as the site prompt does: Foxleash

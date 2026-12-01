@@ -5,6 +5,10 @@
 Amended 2026-11-30: the agent's next `tab_open` after the user answers the run page loads in that
 page's tab, so an answered page no longer stays behind as an extra tab.
 
+Amended 2026-12-01: an http site on the default port that the page lists also allows its https
+site, which the page names beside it ([0007](0007-per-site-approval-and-tab-redaction.md)); the
+click grants at most the listed sites and those https sites.
+
 ## Context
 
 [0007](0007-per-site-approval-and-tab-redaction.md) asks the user once per site, in the tab
@@ -73,4 +77,5 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   from the agent.
 - Don't allow refuses nothing, so a fooled agent can still open each site and get its own
   prompt; after three refused or closed request pages the session gets no more pages.
-- Sites outside the list still ask one by one; nothing in the site prompts changes.
+- Sites outside the list still ask one by one, except the https site of a listed http site on
+  the default port, which the page names; nothing in the site prompts changes.

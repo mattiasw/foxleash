@@ -23,6 +23,7 @@ const timers: Timers<ReturnType<typeof setTimeout>> = {
 const PAGE = "prompt page";
 const heading = element("heading", PAGE);
 const target = element("target", PAGE);
+const also = element("also", PAGE);
 const credentials = element("credentials", PAGE);
 const answers = element("answers", PAGE);
 const status = element("status", PAGE);
@@ -97,7 +98,9 @@ function receive(received: unknown): void {
   const fields = fieldsOf(received);
   if (fields === undefined) return;
   if (fields.type === "prompt" && typeof fields.site === "string") {
-    if (state === "waiting" && typeof fields.url === "string") ask(fields.site, fields.url);
+    if (state === "waiting" && typeof fields.url === "string") {
+      ask(fields.site, fields.url, typeof fields.also === "string" ? fields.also : undefined);
+    }
   } else if (fields.type === "error") {
     if (state !== "saving") return;
     state = "prompt";
@@ -115,13 +118,22 @@ function receive(received: unknown): void {
   }
 }
 
-function ask(site: string, url: string): void {
+function ask(site: string, url: string, alsoSite: string | undefined): void {
   const question = siteQuestionTitle(site);
   document.title = question;
   heading.textContent = question;
   const shown = displayedUrl(url);
   target.textContent = shown.text;
   credentials.hidden = !shown.credentials;
+  // Laid out before the buttons arm: nothing may move them afterwards (ADR 0057).
+  if (alsoSite !== undefined) {
+    also.textContent = `Allowing ${site} also allows ${alsoSite}, the secure version of the same site.`;
+    also.hidden = false;
+    for (const button of buttons) {
+      const allows = button.dataset.answer === "once" || button.dataset.answer === "always";
+      if (allows) button.setAttribute("aria-describedby", "also");
+    }
+  }
   state = "prompt";
   renderButtons();
   heading.focus();

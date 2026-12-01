@@ -391,6 +391,35 @@ describe("the approval prompt, in real Firefox", () => {
     await session.close();
   });
 
+  test("the question about an http site names the https site its answer also allows", async () => {
+    const session = await connected();
+    const existing = await promptContexts();
+    // Never loaded: the question shows before any request.
+    const opening = pending(
+      harness.refused(session, "tab_open", { url: "http://www.example.test/" }),
+    );
+    const prompt = await harness.promptContext(existing);
+    await waitForQuestion(prompt, "http://www.example.test");
+    const text = String(await firefox.evaluate(prompt, "document.body.innerText"));
+    assert.ok(
+      text.includes(
+        "Allowing http://www.example.test also allows https://www.example.test, the secure version of the same site.",
+      ),
+      text,
+    );
+    assert.equal(
+      await firefox.evaluate(
+        prompt,
+        `document.querySelector(${JSON.stringify(ANSWER.always)}).getAttribute("aria-describedby")`,
+      ),
+      "also",
+    );
+    await firefox.closeContext(prompt);
+    const closed = await opening;
+    assert.ok(closed.includes("was closed without an answer"), closed);
+    await session.close();
+  });
+
   test("the prompt comes to the front, and its tab refuses going back while it asks", async () => {
     const session = await connected();
     const background = tabOf(await harness.ok(session, "tab_open")).id;

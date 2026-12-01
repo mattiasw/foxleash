@@ -74,10 +74,12 @@ export function effectiveBlocklist(settings: Settings): readonly string[] {
   return settings.blocklist ?? DEFAULT_BLOCKLIST;
 }
 
-export function grantSite(browser: SettingsBrowser, site: string): Promise<void> {
-  return browser.storage.local.set({
-    [SITE_KEY_PREFIX + site]: { grantedAt: new Date().toISOString() },
-  });
+/** Stores the sites in one write, so either every key is stored or none is. */
+export function grantSite(browser: SettingsBrowser, ...sites: string[]): Promise<void> {
+  const grantedAt = new Date().toISOString();
+  return browser.storage.local.set(
+    Object.fromEntries(sites.map((site) => [SITE_KEY_PREFIX + site, { grantedAt }])),
+  );
 }
 
 export function revokeSite(browser: SettingsBrowser, site: string): Promise<void> {

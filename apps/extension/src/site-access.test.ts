@@ -25,7 +25,7 @@ import {
   type QuestionNotices,
 } from "./question-notices.ts";
 import { createSessionGroups, type SessionGroups } from "./session-groups.ts";
-import { grantSite, readSettings } from "./settings.ts";
+import { grantSite, readSettings, saveBlocklist } from "./settings.ts";
 import { redactedUrl } from "./site.ts";
 import {
   APPROVAL_WAIT_MS,
@@ -1339,6 +1339,209 @@ describe("answers", () => {
     assertRejected(answer, "approval_closed");
     assert.deepEqual(page.posted, [{ type: "ended" }]);
     assert.equal(access.openPrompt("s1"), undefined);
+  });
+});
+
+describe("the https site of an http site on the default port", () => {
+  const HTTP = "http://a.example";
+  const HTTPS = "https://a.example";
+  const ALSO = { type: "prompt", site: HTTP, url: `${HTTP}/page`, also: HTTPS };
+
+  /** A prompt for http://a.example whose page has sent ready, with what onGrant hears. */
+  async function httpPrompt(url = `${HTTP}/page`) {
+    const context = setup();
+    const heard: string[] = [];
+    context.access.onGrant((session, site) => heard.push(`${session} ${site}`));
+    const { answer } = await context.ask("s1", url);
+    const page = connect(context.fake, context.tab.id);
+    page.deliver({ type: "ready" });
+    return { ...context, answer, page, heard };
+  }
+
+  it("names the https site when the page is ready", async () => {
+    const { page } = await httpPrompt();
+    assert.deepEqual(page.posted, [ALSO]);
+  });
+
+  it("allows both sites for this session on Allow this session, asked site first", async () => {
+    const { fake, access, sessions, answer, page, heard } = await httpPrompt();
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.equal(answer.state, "resolved");
+    assert.deepEqual(sessions.get("s1"), state([HTTP, HTTPS]));
+    assert.deepEqual(heard, [`s1 ${HTTP}`, `s1 ${HTTPS}`]);
+    assert.deepEqual(await access.check("s1", `${HTTPS}/x`), { decision: "allowed" });
+    assert.deepEqual((await readSettings(fake.browser)).sites, []);
+  });
+
+  it("stores both sites in one write on Always allow", async () => {
+    const { fake, sessions, answer, page, heard } = await httpPrompt();
+    const writes = holdWrites(fake);
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    writes.release();
+    await flush();
+    assert.equal(answer.state, "resolved");
+    assert.equal(writes.calls(), 1);
+    assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
+    assert.equal(sessions.get("s1"), undefined);
+    assert.deepEqual(heard, [`s1 ${HTTP}`, `s1 ${HTTPS}`]);
+  });
+
+  it("stores an https site allowed for this session on Always allow, without telling of it", async () => {
+    const { fake, sessions, page, heard } = await httpPrompt();
+    sessions.set("s1", state([HTTPS]));
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
+    assert.deepEqual(heard, [`s1 ${HTTP}`]);
+  });
+
+  it("leaves an https site stored already as it is on Always allow", async () => {
+    const { fake, page, heard } = await httpPrompt();
+    const stored = { grantedAt: "2026-01-02T03:04:05.000Z" };
+    await fake.browser.storage.local.set({ [`site:${HTTPS}`]: stored });
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    assert.deepEqual((await fake.browser.storage.local.get(null))[`site:${HTTPS}`], stored);
+    assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
+    assert.deepEqual(heard, [`s1 ${HTTP}`]);
+  });
+
+  it("grants no http site for an https site", async () => {
+    for (const given of ["once", "always"]) {
+      const { fake, sessions, tab, ask } = setup();
+      await ask("s1", `${HTTPS}/page`);
+      const page = connect(fake, tab.id);
+      page.deliver({ type: "ready" });
+      page.deliver({ type: "answer", answer: given });
+      await flush();
+      assert.deepEqual(page.posted[0], { type: "prompt", site: HTTPS, url: `${HTTPS}/page` });
+      const expected = given === "once" ? state([HTTPS]) : undefined;
+      assert.deepEqual(sessions.get("s1"), expected, given);
+      const stored = given === "once" ? [] : [HTTPS];
+      assert.deepEqual((await readSettings(fake.browser)).sites, stored, given);
+    }
+  });
+
+  it("names and grants no https site for an http site with a port", async () => {
+    for (const port of ["8080", "443"]) {
+      const site = `${HTTP}:${port}`;
+      const { page, sessions } = await httpPrompt(`${site}/page`);
+      assert.deepEqual(page.posted, [{ type: "prompt", site, url: `${site}/page` }], port);
+      page.deliver({ type: "answer", answer: "once" });
+      await flush();
+      assert.deepEqual(sessions.get("s1"), state([site]), port);
+    }
+  });
+
+  it("grants no https site that was blocklisted after the prompt opened", async () => {
+    for (const given of ["once", "always"]) {
+      const { fake, sessions, page, heard } = await httpPrompt();
+      await saveBlocklist(fake.browser, ["a.example"]);
+      page.deliver({ type: "answer", answer: given });
+      await flush();
+      assert.equal(sessions.get("s1")?.allowed.has(HTTPS) ?? false, false, given);
+      assert.equal((await readSettings(fake.browser)).sites.includes(HTTPS), false, given);
+      assert.deepEqual(heard, [`s1 ${HTTP}`], given);
+    }
+  });
+
+  it("neither names nor grants an https site the session refused", async () => {
+    const { fake, sessions, tab, ask } = setup();
+    sessions.set("s1", { allowed: new Set(), refused: new Set([HTTPS]), closed: 0 });
+    await ask("s1", `${HTTP}/page`);
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "ready" });
+    assert.deepEqual(page.posted, [{ type: "prompt", site: HTTP, url: `${HTTP}/page` }]);
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.deepEqual(sessions.get("s1")?.allowed, new Set([HTTP]));
+  });
+
+  it("grants no https site whose refusal was forgotten after the page was told", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    sessions.set("s1", { allowed: new Set(), refused: new Set([HTTPS]), closed: 0 });
+    await ask("s1", `${HTTP}/page`);
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "ready" });
+    access.forget("s1", HTTPS);
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.deepEqual(sessions.get("s1"), state([HTTP]));
+  });
+
+  it("names the https site again when a reloaded page is ready after the refusal was forgotten", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    sessions.set("s1", { allowed: new Set(), refused: new Set([HTTPS]), closed: 0 });
+    await ask("s1", `${HTTP}/page`);
+    connect(fake, tab.id).deliver({ type: "ready" });
+    access.forget("s1", HTTPS);
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "ready" });
+    assert.deepEqual(page.posted, [ALSO]);
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.deepEqual(sessions.get("s1"), state([HTTP, HTTPS]));
+  });
+
+  it("grants no https site to a page that answers without having been told of it", async () => {
+    const { fake, sessions, tab, ask } = setup();
+    await ask("s1", `${HTTP}/page`);
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.deepEqual(sessions.get("s1"), state([HTTP]));
+  });
+
+  it("grants the asked site alone when the https site's state cannot be read", async () => {
+    const { fake, sessions, answer, page, heard } = await httpPrompt();
+    fake.failNextGet();
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.equal(answer.state, "resolved");
+    assert.deepEqual(sessions.get("s1"), state([HTTP]));
+    assert.deepEqual(heard, [`s1 ${HTTP}`]);
+  });
+
+  it("grants nothing when the prompt closes, the session ends or stops during the read", async () => {
+    const ends = {
+      closed: (context: { fake: FakeBrowser; tab: Tab }) => context.fake.removeTab(context.tab.id),
+      ended: (context: { access: SiteAccess }) => context.access.endSession("s1"),
+      stopped: (context: { access: SiteAccess }) => context.access.stop("s1"),
+    };
+    for (const [how, end] of Object.entries(ends)) {
+      for (const given of ["once", "always"]) {
+        const context = await httpPrompt();
+        const { fake, access, sessions, answer, page, heard } = context;
+        const reads = holdReads(fake);
+        page.deliver({ type: "answer", answer: given });
+        await flush();
+        assert.equal(reads.calls(), 1, `${how} ${given}`);
+        end(context);
+        reads.release();
+        await flush();
+        const code = how === "stopped" ? "session_stopped" : "approval_closed";
+        assertRejected(answer, code);
+        assert.equal(sessions.get("s1"), undefined, `${how} ${given}`);
+        assert.deepEqual(heard, [], `${how} ${given}`);
+        assert.deepEqual(await fake.browser.storage.local.get(null), {}, `${how} ${given}`);
+        assert.equal(access.openPrompt("s1"), undefined);
+      }
+    }
+  });
+
+  it("stores neither site and keeps the question open when the write fails", async () => {
+    const { fake, access, answer, page, heard } = await httpPrompt();
+    fake.failNextSet();
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    assertRejected(answer, "settings_write_failed");
+    assert.deepEqual((await readSettings(fake.browser)).sites, []);
+    assert.equal(access.openPrompt("s1")?.site, HTTP);
+    assert.deepEqual(heard, []);
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
   });
 });
 
@@ -3025,6 +3228,19 @@ function holdWrites(fake: FakeBrowser): { release(): void; calls(): number } {
     calls += 1;
     await held.promise;
     return set(items);
+  };
+  return { release: () => held.resolve(), calls: () => calls };
+}
+
+/** Replaces `storage.local.get` with one that waits for `release`. */
+function holdReads(fake: FakeBrowser): { release(): void; calls(): number } {
+  const held = Promise.withResolvers<void>();
+  const get = fake.browser.storage.local.get;
+  let calls = 0;
+  fake.browser.storage.local.get = async (keys) => {
+    calls += 1;
+    await held.promise;
+    return get(keys);
   };
   return { release: () => held.resolve(), calls: () => calls };
 }

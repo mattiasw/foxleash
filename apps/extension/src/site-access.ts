@@ -12,7 +12,15 @@ import { capText } from "./page-messages.ts";
 import type { QuestionNotices } from "./question-notices.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { effectiveBlocklist, grantSite, readSettings } from "./settings.ts";
-import { hasPlainHost, hostOf, MAX_SITE_HOST, matchesDomain, redactedUrl, siteOf } from "./site.ts";
+import {
+  hasPlainHost,
+  hostOf,
+  MAX_SITE_HOST,
+  matchesDomain,
+  redactedUrl,
+  secureSiteOf,
+  siteOf,
+} from "./site.ts";
 
 /** Per MCP session, its answers and refusals. A Map: `__proto__` is a valid id. Never stored. */
 export type SessionMemory = Map<string, SessionState>;
@@ -246,6 +254,11 @@ interface Prompt<Handle> {
   port: Port | undefined;
   /** A prompt page ever connected, so the user could have seen the question. */
   seen: boolean;
+  /**
+   * The https site the page was last told an allowing answer also allows. Only a site the page
+   * named may be granted by its click.
+   */
+  also: string | undefined;
   answering: boolean;
   waiter: Waiter<Handle> | undefined;
 }
@@ -710,6 +723,7 @@ export function createSiteAccess<Handle>({
       committed: false,
       port: undefined,
       seen: false,
+      also: undefined,
       answering: false,
       waiter: undefined,
     };
@@ -901,7 +915,16 @@ export function createSiteAccess<Handle>({
     if (prompt.port !== port || prompts.get(prompt.session) !== prompt) return;
     const fields = fieldsOf(message);
     if (fields?.type === "ready") {
-      post(port, { type: "prompt", site: prompt.site, url: prompt.url });
+      const twin = secureSiteOf(prompt.site);
+      prompt.also =
+        twin === undefined || sessions.get(prompt.session)?.refused.has(twin) === true
+          ? undefined
+          : twin;
+      const { site, url, also } = prompt;
+      post(
+        port,
+        also === undefined ? { type: "prompt", site, url } : { type: "prompt", site, url, also },
+      );
     } else if (fields?.type === "answer" && isAnswer(fields.answer)) {
       void answer(prompt, fields.answer);
     }
@@ -915,10 +938,28 @@ export function createSiteAccess<Handle>({
       timers.clearTimeout(prompt.waiter.timer);
       stopFront(prompt.waiter);
     }
+    if (given === "no") {
+      stateOf(prompt.session).refused.add(prompt.site);
+      settle(prompt, given);
+      return;
+    }
+    const twin = prompt.also;
+    let twinState: SiteState | undefined;
+    if (twin !== undefined) {
+      // A failed read, also of a stopped session, grants the asked site alone.
+      twinState = (await siteStates(prompt.session, [twin]).catch(() => undefined))?.get(twin);
+      // Dropped, ended or stopped during the read: an ended session's memory must not come back.
+      if (prompts.get(prompt.session) !== prompt) return;
+    }
     if (given === "always") {
+      // A twin allowed for this session only is stored too: "Always allow" covers both sites.
+      const storeTwin =
+        twin !== undefined &&
+        (twinState === "askable" ||
+          (twinState === "allowed" && sessions.get(prompt.session)?.allowed.has(twin) === true));
       try {
         // Not added to the session's memory, so a revocation applies to the next request.
-        await grantSite(browser, prompt.site);
+        await grantSite(browser, prompt.site, ...(storeTwin ? [twin] : []));
       } catch {
         if (prompts.get(prompt.session) !== prompt) return;
         prompt.answering = false;
@@ -935,15 +976,16 @@ export function createSiteAccess<Handle>({
       if (prompts.get(prompt.session) !== prompt) return;
       settle(prompt, given);
       grantedSite(prompt.session, prompt.site);
-    } else if (given === "once") {
+      if (twinState === "askable" && twin !== undefined) grantedSite(prompt.session, twin);
+    } else {
       const { allowed } = stateOf(prompt.session);
       const fresh = !allowed.has(prompt.site);
       allowed.add(prompt.site);
+      const twinGranted = twinState === "askable" && twin !== undefined;
+      if (twinGranted) allowed.add(twin);
       settle(prompt, given);
       if (fresh) grantedSite(prompt.session, prompt.site);
-    } else {
-      stateOf(prompt.session).refused.add(prompt.site);
-      settle(prompt, given);
+      if (twinGranted) grantedSite(prompt.session, twin);
     }
   }
 

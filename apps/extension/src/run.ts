@@ -10,6 +10,8 @@ declare const browser: {
 type Answer = "allow" | "no";
 type SiteState = "allowed" | "blocked" | "refused" | "askable";
 type State = "waiting" | "asking" | "answering" | "done" | "ended";
+/** A site as the page lists it; `also` is the https site allowing it also allows. */
+type ShownSite = { site: string; state: SiteState; also?: string };
 
 const PAGE = "run page";
 const REQUEST_INTRO =
@@ -132,14 +134,17 @@ function receive(received: unknown): void {
   }
 }
 
-function ask(intro: string, shown: { site: string; state: SiteState }[]): void {
+function ask(intro: string, shown: ShownSite[]): void {
   recipe.textContent = intro;
   sites.replaceChildren(
-    ...shown.map(({ site, state: siteState }) => {
+    ...shown.map(({ site, state: siteState, also }) => {
       const item = document.createElement("li");
       // In a span, so a long host wraps.
       const text = document.createElement("span");
-      text.textContent = `${site}: ${WORDS[siteState]}`;
+      text.textContent =
+        siteState === "askable" && also !== undefined
+          ? `${site}: ${WORDS[siteState]}. Allowing it also allows ${also}, the secure version of the same site.`
+          : `${site}: ${WORDS[siteState]}`;
       item.append(text);
       return item;
     }),
@@ -169,16 +174,19 @@ function done(answer: Answer, late: boolean): void {
 }
 
 /** The sites with their states, or undefined when any entry is not one. */
-function sitesOf(value: unknown): { site: string; state: SiteState }[] | undefined {
+function sitesOf(value: unknown): ShownSite[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const given: unknown[] = value;
-  const entries: { site: string; state: SiteState }[] = [];
+  const entries: ShownSite[] = [];
   for (const entry of given) {
     const fields = fieldsOf(entry);
     if (fields === undefined || typeof fields.site !== "string" || !isSiteState(fields.state)) {
       return undefined;
     }
-    entries.push({ site: fields.site, state: fields.state });
+    const { site, state: siteState, also } = fields;
+    if (also === undefined) entries.push({ site, state: siteState });
+    else if (typeof also === "string") entries.push({ site, state: siteState, also });
+    else return undefined;
   }
   return entries;
 }

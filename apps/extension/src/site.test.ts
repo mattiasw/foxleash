@@ -9,6 +9,7 @@ import {
   normalizeDomain,
   parseBlocklist,
   redactedUrl,
+  secureSiteOf,
   siteOf,
   sitePattern,
 } from "./site.ts";
@@ -55,6 +56,38 @@ describe("siteOf", () => {
   it("gives a site the same site back", () => {
     for (const [, site] of SITES) {
       if (site !== undefined) assert.equal(siteOf(site), site);
+    }
+  });
+});
+
+const SECURE_SITES: [string, string | undefined][] = [
+  ["http://a.example", "https://a.example"],
+  ["http://[::1]", "https://[::1]"],
+  ["http://192.0.2.1", "https://192.0.2.1"],
+  ["http://xn--bcher-kva.de", "https://xn--bcher-kva.de"],
+  ["https://a.example", undefined],
+  ["https://a.example:8443", undefined],
+  ["http://a.example:8080", undefined],
+  ["http://a.example:443", undefined],
+  ["http://[::1]:8080", undefined],
+  ["http://A.example", undefined],
+  ["http://a.example/", undefined],
+  ["http://a.example.", undefined],
+  ["ftp://a.example", undefined],
+  ["not a site", undefined],
+  ["", undefined],
+];
+
+describe("secureSiteOf", () => {
+  for (const [site, secure] of SECURE_SITES) {
+    it(`gives ${JSON.stringify(site)} the https site ${String(secure)}`, () => {
+      assert.equal(secureSiteOf(site), secure);
+    });
+  }
+
+  it("gives only sites that are their own site", () => {
+    for (const [, secure] of SECURE_SITES) {
+      if (secure !== undefined) assert.equal(siteOf(secure), secure);
     }
   });
 });

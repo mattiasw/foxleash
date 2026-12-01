@@ -14,7 +14,7 @@ import type { QuestionNotices } from "./question-notices.ts";
 import { checkRecipe, findRecipe, lookOf, readRecipes, saveRecipe } from "./recipes.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { isRecord } from "./settings.ts";
-import { hasPlainHost, MAX_SITE_HOST } from "./site.ts";
+import { hasPlainHost, MAX_SITE_HOST, secureSiteOf } from "./site.ts";
 import {
   APPROVAL_WAIT_MS,
   approvalPending,
@@ -110,10 +110,15 @@ interface RunPrompt<Handle> extends PageState {
   key: string;
   /** The recipe's or the request's sites. */
   sites: string[];
-  /** Each site's state when the page opened, in the sites' order; what the page shows. */
-  states: { site: string; state: SiteState }[];
+  /**
+   * Each site's state when the page opened, in the sites' order; what the page shows. `also` is
+   * the https site that allowing an askable http site also allows.
+   */
+  states: { site: string; state: SiteState; also?: string }[];
   /** The sites the page shows as allowed by its Allow button. */
   askable: string[];
+  /** Each http site whose https site the page names, with that site. */
+  twins: { site: string; twin: string }[];
   /** The start_recipe or request_sites calls waiting for the answer, each with its own clock. */
   waiters: RunWaiter<Handle>[];
 }
@@ -308,9 +313,21 @@ export function createRecipePrompts<Handle>({
     generation: number,
     { recipe, key, sites }: SitesAsked,
   ): Promise<Result<"recipe_run">> {
-    const states = await access.siteStates(session, sites);
+    const named = new Set(sites);
+    const twinOf = new Map<string, string>();
+    for (const site of named) {
+      const twin = secureSiteOf(site);
+      // A site the caller named is listed on its own, not as another site's https site.
+      if (twin !== undefined && !named.has(twin)) twinOf.set(site, twin);
+    }
+    const read = await access.siteStates(session, [...sites, ...twinOf.values()]);
+    // Results and the page's list keep to the named sites.
+    const states = new Map([...read].filter(([site]) => named.has(site)));
     const askable = sites.filter((site) => states.get(site) === "askable");
     if (askable.length === 0) return resultOf(states, false);
+    const twins = [...twinOf]
+      .filter(([site, twin]) => states.get(site) === "askable" && read.get(twin) === "askable")
+      .map(([site, twin]) => ({ site, twin }));
     const joined = pageToJoin(session, key);
     if (joined !== undefined) return join(joined, generation);
     const pageUrl = `${browser.runtime.getURL(RUN_PAGE)}?id=${crypto.randomUUID()}`;
@@ -343,8 +360,12 @@ export function createRecipePrompts<Handle>({
       recipe,
       key,
       sites,
-      states: [...states].map(([site, state]) => ({ site, state })),
+      states: [...states].map(([site, state]) => {
+        const also = twins.find((entry) => entry.site === site)?.twin;
+        return also === undefined ? { site, state } : { site, state, also };
+      }),
       askable,
+      twins,
       waiters: [],
       tabId: tab.id,
       windowId: tab.windowId,
@@ -785,7 +806,15 @@ export function createRecipePrompts<Handle>({
     try {
       // Every read comes before the grant, so a grant is never followed by a failure report.
       before = await access.siteStates(prompt.session, prompt.sites);
-      granted = await access.allowForSession(prompt.session, prompt.askable, () => isLive(prompt));
+      // A twin follows its http site, as the page says: not granted once that site is not askable.
+      const shownTwins = prompt.twins
+        .filter(({ site }) => before.get(site) === "askable")
+        .map(({ twin }) => twin);
+      granted = await access.allowForSession(
+        prompt.session,
+        [...prompt.askable, ...shownTwins],
+        () => isLive(prompt),
+      );
     } catch {
       if (!isLive(prompt)) return;
       // Not charged: the user did answer.
@@ -808,7 +837,7 @@ export function createRecipePrompts<Handle>({
     forget(prompt);
     const late = prompt.waiters.length === 0;
     const states = new Map(before);
-    for (const site of granted) states.set(site, "allowed");
+    for (const site of granted) if (before.has(site)) states.set(site, "allowed");
     const result = resultOf(states, true);
     settleWaiters(prompt, (waiter) => waiter.resolve(result));
     remember(prompt);

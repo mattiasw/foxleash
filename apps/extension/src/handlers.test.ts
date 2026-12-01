@@ -4160,18 +4160,23 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     });
   });
 
-  it("says so when tab_open's load went to another site after the user allowed the first", async () => {
+  it("loads the https site that allowing its http site on tab_open's question also allowed", async () => {
     const { fake, call, page } = setup();
     redirectLoads(fake, "http://a.example/", "https://a.example/start");
     const opening = call("s1", "tab_open", { url: "http://a.example/" });
     const shown = await page("s1");
+    shown.deliver({ type: "ready" });
     shown.deliver({ type: "answer", answer: "once" });
     const result = await opening;
     assert.ok("tab" in result);
-    assert.equal(fake.tabs.get(result.tab.id)?.url, "https://a.example/start");
-    assert.equal(result.tab.url, "https://a.example");
-    assert.ok("left" in result);
-    assert.deepEqual(result.left, { from: "http://a.example/", site: "https://a.example" });
+    assert.deepEqual(result, {
+      tab: {
+        id: result.tab.id,
+        url: "https://a.example/start",
+        title: "Title of https://a.example/start",
+        active: true,
+      },
+    });
   });
 
   it("says so when navigate on the question's tab went to another site after the user allowed it", async () => {

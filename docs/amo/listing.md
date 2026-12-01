@@ -73,7 +73,7 @@ Lets an AI agent on your computer, such as Claude Code, use your own Firefox: it
 
 ## Description
 
-Foxleash lets an AI agent on your own computer, such as Claude Code, use your Firefox for you, in your normal Firefox profile with your logins. The agent opens tabs, and it reads pages, clicks, types and fills in forms only on sites you approve. Foxleash contains no AI model: it makes no model API calls and holds no API keys.
+Foxleash lets an AI agent on your own computer, such as Claude Code, use your Firefox for you, in your normal Firefox profile with your logins. The agent opens tabs, and it reads pages, clicks, types and fills in forms only on sites you approve. When you allow a site's http address on the standard port, you also allow its https address, the secure version of the same site, and Foxleash's question says so. Foxleash contains no AI model: it makes no model API calls and holds no API keys.
 
 Install steps, the full list of tools and every safeguard with its exceptions are in the project on GitHub: https://github.com/mattiasw/foxleash
 

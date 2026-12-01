@@ -344,6 +344,27 @@ describe("grantSite and revokeSite", () => {
     });
   });
 
+  it("write several sites in one set, with one grantedAt", async (t) => {
+    const { fake } = setup(t);
+    const set = t.mock.method(fake.browser.storage.local, "set");
+    await grantSite(fake.browser, "http://a.example", "https://a.example");
+    assert.equal(set.mock.callCount(), 1);
+    const stored = await fake.browser.storage.local.get(null);
+    assert.deepEqual(Object.keys(stored), ["site:http://a.example", "site:https://a.example"]);
+    assert.deepEqual(stored["site:http://a.example"], stored["site:https://a.example"]);
+    assert.deepEqual((await readSettings(fake.browser)).sites, [
+      "http://a.example",
+      "https://a.example",
+    ]);
+  });
+
+  it("store none of several sites when the write fails", async (t) => {
+    const { fake } = setup(t);
+    fake.failNextSet();
+    await assert.rejects(grantSite(fake.browser, "http://a.example", "https://a.example"));
+    assert.deepEqual((await readSettings(fake.browser)).sites, []);
+  });
+
   it("use the key prefix site:", () => {
     assert.equal(SITE_KEY_PREFIX, "site:");
   });

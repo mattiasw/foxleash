@@ -199,16 +199,20 @@ address.
   Foxleash's access to all websites, `tab_open` and `navigate` refuse to load
   ([above](#sites-and-approval)).
   [Security](security.md#the-blocklist) has the limits.
-- An approval covers one site, by scheme, host and port: approving `http://example.com` does not
-  approve `https://example.com`. When the load of `tab_open` with an address, or of `navigate`
-  with an address or a reload, starts on a site the session may act on and a redirect, or the page,
-  takes the tab to another site that it may not act on, the result says the load left the approved
-  site and names the address it started from and the site it ended on. If the agent needs that
-  site, the result tells it to tell you that the page moved to a site that needs your answer, then
-  to reload the tab with `navigate`, which asks you about that site and, once you allow it, loads
-  the page the tab ended on. The result says none of this when the other site is on the blocklist,
-  is one you declined in this session or has a host that is not a plain domain name or IP address,
-  when the session asks no more, or for a step back or forward.
+- An approval covers one site, by scheme, host and port, with one exception: approving
+  `http://example.com` also approves `https://example.com`, as the question says, unless that site
+  is blocked, refused in the session or allowed already (allowing always also stores it when it
+  was allowed for this session only). Approving `https://example.com` never
+  approves `http://example.com`, and `http://example.com:8080` approves no https site. When the
+  load of `tab_open` with an address, or of `navigate` with an address or a reload, starts on a
+  site the session may act on and a redirect, or the page, takes the tab to another site that it
+  may not act on, the result says the load left the approved site and names the address it
+  started from and the site it ended on. If the agent needs that site, the result tells it to tell
+  you that the page moved to a site that needs your answer, then to reload the tab with
+  `navigate`, which asks you about that site and, once you allow it, loads the page the tab ended
+  on. The result says none of this when the other site is on the blocklist, is one you declined
+  in this session or has a host that is not a plain domain name or IP address, when the session
+  asks no more, or for a step back or forward.
 - When the page asks you to sign in with Firefox's own sign-in dialog, `tab_open` and `navigate`
   to an address fail about 2 seconds after the page asks, not after 30 seconds, with an error that
   names the tab. The tab stays open with the dialog: Firefox selects it to show the dialog, even
@@ -871,7 +875,8 @@ never always.
   answer.
 - Like a site prompt, it no longer opens once the session has stopped asking after three refused
   or closed prompts.
-- Sites outside the recipe are still asked one by one.
+- Allowing an http site of the recipe on the default port also allows its https site, which the
+  page names next to it. Other sites outside the recipe are still asked one by one.
 - After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
   page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 - A saved recipe that lists a site whose host is not a domain name or an IP address, as one saved
@@ -899,7 +904,9 @@ always.
 - The same limits as for recipe pages apply: one such page or recipe page at a time, none beside
   a site prompt, none after three discarded, refused or closed without an answer, and none once
   the session has stopped asking.
-- Sites outside the list are still asked one by one.
+- Allowing an http site of the list on the default port also allows its https site, which the
+  page names next to it, so the agent need not list both. Other sites outside the list are still
+  asked one by one.
 - After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
   page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 

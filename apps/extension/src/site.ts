@@ -7,6 +7,17 @@ export function siteOf(url: string): string | undefined {
   return parsed === null ? undefined : siteOfParsed(parsed);
 }
 
+/**
+ * The https site of an http site on the default port, which allowing that http site also allows.
+ * Undefined for any other site: an https site never yields an http one.
+ */
+export function secureSiteOf(site: string): string | undefined {
+  if (siteOf(site) !== site) return undefined;
+  const parsed = URL.parse(site);
+  if (parsed === null || parsed.protocol !== "http:" || parsed.port !== "") return undefined;
+  return `https://${parsed.hostname}`;
+}
+
 /** What an unapproved tab's URL reveals: its site, `about:blank`, or only its scheme. */
 export function redactedUrl(url: string | undefined): string {
   if (url === undefined) return "";

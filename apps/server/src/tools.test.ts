@@ -58,7 +58,7 @@ const REDACTED_TABS = "A tab on a site the user has not approved shows only that
 const ASKS_FIRST =
   "On a site the user has not approved, Foxleash first asks the user in the tab and waits for the answer. When the call stops waiting before the user has answered, its result names the question's tab by title and window, for the user, and by tab id: write the user one line saying where the question is, then, in the same turn, call navigate with that tab id and the page's URL, which waits up to 10 minutes for the answer and loads the page in that tab; call tab_open only if the user closed that tab.";
 const ONE_SITE_PER_APPROVAL =
-  "An approval covers only the site asked for, by scheme, host and port (so http and https of one host are two sites): when a load of an address ends on another site that this session may not act on but may ask the user about, the result says so, and navigate with action reload in that tab asks the user about that site.";
+  "An approval covers the site asked for, by scheme, host and port; allowing an http site on the default port also allows the https site of the same host, never the reverse. When a load of an address ends on another site that this session may not act on but may ask the user about, the result says so, and navigate with action reload in that tab asks the user about that site.";
 const EM_DASH = String.fromCodePoint(0x2014);
 const SETTLES =
   "After the act, Foxleash waits for the page to settle: a page the act loads until its document is ready, up to 10 seconds; otherwise until the page has not changed for 0.1 seconds and no request it began after the act is still open, at most 2 seconds; once a fetch or XMLHttpRequest the page began after the act has answered, Foxleash also waits until the page changes or 1.2 seconds have passed since that answer, within the same 2 seconds. The result's after gives element, the element that took the act (its role and name as read_page shows them), and page: loaded (the tab loaded another page; url is its address), loading (the tab was still loading another page when Foxleash stopped waiting; url once the page is known), changed (the page changed, then went quiet), unchanged (no change was seen within the wait), unsettled (the page was still changing, or waiting for a request it began after the act, at 2 seconds), closed (the tab closed) or unknown (Foxleash could not tell). openedTabs lists tabs that opened in this session's group, and requests counts the requests the page began after the act. refusedFiles lists the sites this session may not act on whose file Foxleash stopped the tab, a frame in it or a tab the act opened from loading: nothing of such a file was saved, and it loads only once its site is approved, which tab_open or navigate to that site asks the user for, unless the site is on the blocklist. Foxleash watches the elements, attributes and text of the page's own document and its shadow roots, and its fields' values; not frames, canvas drawing, or CSS animations and transitions. Since unchanged means only that no change was seen within the wait, read the page before repeating an act, also when requests shows that the page sent something.";
@@ -2640,7 +2640,7 @@ describe("start_recipe", () => {
       "(refused)",
       "returns at once without a page",
       "Call it before opening the recipe's sites",
-      "sites outside the recipe still ask one by one",
+      "Allowing an http site of the recipe on the default port also allows its https site; other sites outside the recipe still ask one by one.",
       "list_recipes names the saved ones",
     ]) {
       assert.ok(tool.description.includes(words), words);
@@ -2716,7 +2716,7 @@ describe("request_sites", () => {
       "(refused)",
       "returns at once without a page",
       "each site still asks on its own when you open it; do not ask again unless the user asks",
-      "Sites outside the list still ask one by one.",
+      "Allowing an http site on the default port also allows its https site, so you need not list both; other sites outside the list still ask one by one.",
       "None opens while a site prompt is open, after the user refused, discarded or closed three of them in this session, or once Foxleash stopped asking about sites in this session.",
       "For a saved recipe's sites, call start_recipe instead.",
     ]) {
@@ -4370,7 +4370,7 @@ describe("the view of the page that results end with", () => {
     ["navigate", { tabId: 1, url: "http://a.example/go" }],
   ];
   const LOAD_LEFT =
-    "This tab's load left the site the user approved. Of the two addresses in the untrusted content right after this line, the load started at the first and ended on the second, a site this session may not act on. The user's approval covers only the site asked for, by scheme, host and port (so http and https of one host are two sites), not a site a redirect or the page leads to. If the task needs that site, tell the user which site the page moved to, which needs its own answer, without suggesting they declined or allowed the wrong site; then call navigate with this tab's id and action reload, which asks the user about that site and, once the user allows it, loads the page the load ended on.";
+    "This tab's load left the site the user approved. Of the two addresses in the untrusted content right after this line, the load started at the first and ended on the second, a site this session may not act on. The user's approval covers only the sites the user allowed, by scheme, host and port, not a site a redirect or the page leads to. If the task needs that site, tell the user which site the page moved to, which needs its own answer, without suggesting they declined or allowed the wrong site; then call navigate with this tab's id and action reload, which asks the user about that site and, once the user allows it, loads the page the load ended on.";
   const VIEW_SITE =
     "The tab shows a site this session may not act on, so the view holds only that site:";
 

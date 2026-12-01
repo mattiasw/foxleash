@@ -3060,6 +3060,143 @@ describe("request", { timeout: 10000 }, () => {
   });
 });
 
+describe("the https site of an http site on a run page", { timeout: 10000 }, () => {
+  const HTTP = "http://a.example";
+  const HTTPS = "https://a.example";
+  const KINDS = ["request", "run"] as const;
+
+  /**
+   * Opens a request page or a recipe's run page for `sites` in session s1, after `prepare`, and
+   * connects it; `shown` is the list of sites it was sent.
+   */
+  async function open(
+    kind: (typeof KINDS)[number],
+    sites: string[],
+    prepare?: (context: ReturnType<typeof setup>) => Promise<void> | void,
+  ) {
+    const context = setup();
+    await prepare?.(context);
+    const { fake, recipes } = context;
+    let opened: { answer: Tracked<RunResult>; page: FakePort };
+    if (kind === "request") opened = await shownRequest(fake, recipes, "s1", sites);
+    else {
+      await seed(fake, { ...TRIP, sites });
+      opened = await shownRun(fake, recipes);
+    }
+    const shown = fieldsOfMessage(opened.page.posted[0]).sites;
+    const before = await storedSettings(fake);
+    return { ...context, ...opened, shown, before };
+  }
+
+  /** Allows on the page and returns the result and the sites the session holds. */
+  async function allow(opened: Awaited<ReturnType<typeof open>>) {
+    opened.page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    return {
+      result: opened.answer.value,
+      held: [...(opened.sessions.get("s1")?.allowed ?? [])].sort(),
+    };
+  }
+
+  it("names the https site and allows both for the session only, listing the asked site", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [HTTP]);
+      assert.deepEqual(opened.shown, [{ site: HTTP, state: "askable", also: HTTPS }], kind);
+      assert.deepEqual(await allow(opened), {
+        result: { asked: true, allowed: [HTTP], blocked: [], refused: [] },
+        held: [HTTP, HTTPS],
+      });
+      assert.equal(opened.before[`site:${HTTPS}`], undefined, kind);
+    }
+  });
+
+  it("grants no http site for an https site, and no https site for another port", async () => {
+    for (const kind of KINDS) {
+      for (const site of [HTTPS, `${HTTP}:8080`]) {
+        const opened = await open(kind, [site]);
+        assert.deepEqual(opened.shown, [{ site, state: "askable" }], `${kind} ${site}`);
+        assert.deepEqual((await allow(opened)).held, [site], `${kind} ${site}`);
+      }
+    }
+  });
+
+  it("neither names nor grants an https site that is blocked, refused or allowed already", async () => {
+    const twins = {
+      blocked: async ({ fake }: ReturnType<typeof setup>) => {
+        await fake.browser.storage.local.set({ blocklist: ["a.example"] });
+      },
+      refused: ({ sessions }: ReturnType<typeof setup>) => {
+        sessions.set("s1", { allowed: new Set(), refused: new Set([HTTPS]), closed: 0 });
+      },
+      stored: async ({ fake }: ReturnType<typeof setup>) => {
+        await grantSite(fake.browser, HTTPS);
+      },
+    };
+    for (const kind of KINDS) {
+      for (const [how, prepare] of Object.entries(twins)) {
+        const opened = await open(kind, [HTTP, "https://b.example"], prepare);
+        const httpState = how === "blocked" ? "blocked" : "askable";
+        assert.deepEqual(
+          opened.shown,
+          [
+            { site: HTTP, state: httpState },
+            { site: "https://b.example", state: "askable" },
+          ],
+          `${kind} ${how}`,
+        );
+        const { result, held } = await allow(opened);
+        assert.equal(held.includes(HTTPS), false, `${kind} ${how}`);
+        const blocked = how === "blocked" ? [HTTP] : [];
+        assert.deepEqual(result?.blocked, blocked, `${kind} ${how}`);
+        assert.deepEqual(result?.refused, [], `${kind} ${how}`);
+      }
+    }
+  });
+
+  it("lists http and https of one host each on its own when both are named", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [HTTPS, HTTP]);
+      assert.deepEqual(
+        opened.shown,
+        [
+          { site: HTTPS, state: "askable" },
+          { site: HTTP, state: "askable" },
+        ],
+        kind,
+      );
+      assert.deepEqual(await allow(opened), {
+        result: { asked: true, allowed: [HTTPS, HTTP], blocked: [], refused: [] },
+        held: [HTTP, HTTPS],
+      });
+    }
+  });
+
+  it("grants no https site once its http site is no longer askable at the click", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [HTTP, "https://b.example"]);
+      await grantSite(opened.fake.browser, HTTP);
+      opened.before = await storedSettings(opened.fake);
+      const { result, held } = await allow(opened);
+      assert.deepEqual(held, ["https://b.example"], kind);
+      assert.deepEqual(result?.allowed, [HTTP, "https://b.example"], kind);
+    }
+  });
+
+  it("grants no https site refused or allowed after the page opened", async () => {
+    for (const kind of KINDS) {
+      const refused = await open(kind, [HTTP]);
+      refused.sessions.set("s1", { allowed: new Set(), refused: new Set([HTTPS]), closed: 0 });
+      assert.deepEqual((await allow(refused)).held, [HTTP], `${kind} refused`);
+
+      const stored = await open(kind, [HTTP]);
+      await grantSite(stored.fake.browser, HTTPS);
+      stored.before = await storedSettings(stored.fake);
+      assert.deepEqual((await allow(stored)).held, [HTTP], `${kind} stored`);
+    }
+  });
+});
+
 describe("where a recipe page is", { timeout: 10000 }, () => {
   it("quotes the title the propose page was last sent", async () => {
     const { fake, recipes } = setup();

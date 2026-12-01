@@ -4,6 +4,10 @@
 to a site on the blocklist, in a load the agent started, is cancelled before it is sent rather
 than accepted with redaction.
 
+Amended 2026-12-01: allowing an http site on the default port also allows its https site, never
+the reverse; a load the agent started that ends on another site the session may not act on says
+so (`left`) rather than asking.
+
 ## Context
 
 Foxleash acts in the user's logged-in Firefox, and a page can carry instructions aimed at the
@@ -24,13 +28,22 @@ site. The scheme is part of the site, so approving `https://intranet.example` do
 `blob:`) has no site and can never be approved. `siteOf` in `apps/extension/src/site.ts`
 computes it; a host that still ends in a dot after stripping one has no site.
 
+**Allowing an http site on the default port also allows its https site** (`secureSiteOf`), with
+the same answer, when the page named it and it is askable at the click. Otherwise opening
+`http://www.wikipedia.org` asked again once the load reached https, and for an HSTS site, whose
+http address Firefox never loads ([0101](0101-agent-loads-cancel-redirect-hops-to-blocklisted-sites.md),
+M5), an http approval did nothing. The cost: anyone on the network can change an http page, so
+an agent it fools can then act on the https site, with its secure cookies, unasked. The question
+names both sites. Checks still compare whole sites.
+
 **Approvals are stored one key per site.** An "always" answer is the `storage.local` key
-`site:<site>` holding `{ "grantedAt": "<ISO 8601>" }`, written and removed one key at a time,
-so the prompt and the settings page never race on a read-modify-write. A key that is not
-`site:` followed by exactly what `siteOf` gives back, or whose value is not an object with an
-own string `grantedAt`, is ignored and logged as a warning, never honoured. The settings page
-(`options.html`, in the add-ons manager) lists these sites with a Revoke button each.
-Approvals for one session only live in the background's memory, keyed by the MCP session id.
+`site:<site>` holding `{ "grantedAt": "<ISO 8601>" }`, written in one `storage.local.set` (one key,
+or two with the https site) and removed one key at a time, so the prompt and the settings page
+never race on a read-modify-write. A key that is not `site:` followed by exactly what `siteOf`
+gives back, or whose value is not an object with an own string `grantedAt`, is ignored and
+logged as a warning, never honoured. The settings page (`options.html`, in the add-ons manager)
+lists these sites with a Revoke button each. Approvals for one session only live in the
+background's memory, keyed by the MCP session id.
 
 **Who may write a grant.** `storage.local` is writable from every extension context, including
 content scripts the extension injects into web pages. So, next to the per-frame rule below:
@@ -78,8 +91,15 @@ cannot ship claiming a prompt it does not have.
   would read too. Origins need no data and give narrower grants: approving
   `https://mail.example.com` does not approve `https://pay.example.com`. The cost is more
   prompts on sites that span hosts.
+- **Allowing https also allows http.** Anyone on the network can change an http page, so it
+  would open a new way in for injected instructions.
 - **Asking after the page loaded.** The request, and any data the agent put in its address,
   would already have reached the site.
+- **Showing the approval prompt by itself for the site a load the agent started ends on.** Mostly
+  that is a sign-in bounce: the prompt would cover the form the user fills in and ask them to
+  approve the identity provider for the agent, which 0101 rejects. The page, not the agent,
+  would choose what the user is asked, right after an approval. The request has already reached
+  the site, so the prompt protects nothing; asking at the hop brings back the first problem.
 - **An overlay injected into the page as the prompt.** The page could hide, cover or click it.
 - **Returning full URLs and titles for every tab in the group.** Tabs the user moved into the
   group, or that a page or the user navigated elsewhere, would show the agent private URLs and
