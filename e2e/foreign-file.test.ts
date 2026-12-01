@@ -4,7 +4,8 @@ import { basename, join } from "node:path";
 import { after, before, describe, type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
+import { DIAGNOSTIC_READ_MS, downloadsSince, type ListedDownload } from "./downloads.ts";
+import { describeOutput, type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import {
   type FixtureServer,
   FOREIGN_SECRET,
@@ -42,8 +43,6 @@ const RETRY_UPLOADS = 50;
 const RETRY_MS = 60_000;
 /** The reason upload_file gives for a file saved or changed a moment ago. */
 const FRESH_REASON = "was saved or changed a moment ago";
-/** How long a failure message waits for each read of what a tab or frame shows. */
-const DIAGNOSTIC_READ_MS = 5_000;
 /**
  * A page's own address and load state, its fixture flags, and when its document became
  * interactive and its load event started, in ms since the epoch (null when not yet).
@@ -76,9 +75,12 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
   /** The same server under another site. */
   let other = "";
   let opened = 0;
+  /** When the setup began: a failure message lists the downloads since. */
+  let began = 0;
 
   before(
     async () => {
+      began = Date.now();
       harness = createHarness();
       harness.install();
       fixtures = await startFixtureServer();
@@ -581,6 +583,7 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
     test("a page that loads a file the service worker builds again and again gets none of it uploaded", {
       timeout: 150_000,
     }, async (t) => {
+      const uploadBegan = Date.now();
       const watch = watchFolder(t);
       const files = listed();
       const url = fixtures.url("/foreign/worker-retry?to=sw/built.csv");
@@ -617,25 +620,36 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
         const paths = (saved.length > 0 ? saved : ["built.csv"]).map((name) =>
           join(harness.downloads, name),
         );
-        const text = await harness.refused(session, "upload_file", {
-          tabId: tab.id,
-          ref,
-          paths,
-          view: false,
-        });
-        // Gone before it was opened, removed while it was read, or refused for its age.
-        assert.ok(
-          ["does not exist.", "changed while Foxleash read it", FRESH_REASON].some((reason) =>
-            text.includes(reason),
-          ),
-          text,
-        );
-        if (text.includes(FRESH_REASON)) freshFiles += 1;
-        // The page received no file at all.
-        assert.equal(
-          await firefox.evaluate(found.context, "JSON.stringify(window.received)"),
-          "[]",
-        );
+        try {
+          const text = await harness.refused(session, "upload_file", {
+            tabId: tab.id,
+            ref,
+            paths,
+            view: false,
+          });
+          // Gone before it was opened, removed while it was read, or refused for its age.
+          assert.ok(
+            ["does not exist.", "changed while Foxleash read it", FRESH_REASON].some((reason) =>
+              text.includes(reason),
+            ),
+            text,
+          );
+          if (text.includes(FRESH_REASON)) freshFiles += 1;
+          // The page received no file at all.
+          assert.equal(
+            await firefox.evaluate(found.context, "JSON.stringify(window.received)"),
+            "[]",
+          );
+        } catch (error: unknown) {
+          // Not awaited: the page stops building files while they are read, and one that does not
+          // answer cannot hold up the message.
+          void firefox.evaluate(found.context, "window.done = true").catch(() => undefined);
+          const folder = await folderReport(
+            uploadBegan,
+            (download) => download.latest && download.size !== undefined,
+          );
+          throw new Error(`${messageOf(error)}; ${folder}`, { cause: error });
+        }
       }
       await firefox.evaluate(found.context, "window.done = true");
       assert.ok(Date.now() - started >= RETRY_MS, "the calls were spread over too short a time");
@@ -717,7 +731,18 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
     // A stop that Foxleash reported was checked at once, and each later test took the folder as
     // it found it: a file whose load was not stopped after all has arrived by now.
     await sleep(SAVE_WAIT_MS);
-    assert.deepEqual(listed(), ["data.bin"]);
+    const files = listed();
+    const leftovers = new Set(files);
+    // Read only when the check fails, since the read opens a page.
+    const why = isDeepStrictEqual(files, ["data.bin"])
+      ? ""
+      : `the folder should hold only data.bin; ${await folderReport(
+          began,
+          (download) =>
+            download.latest &&
+            (download.size !== undefined || leftovers.has(basename(download.filename))),
+        )}`;
+    assert.deepEqual(files, ["data.bin"], why);
   });
 
   /**
@@ -917,7 +942,10 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
     } catch (error: unknown) {
       const folder = listed();
       // In parallel, so the failure stays well inside the runner's 60 s test timeout.
-      const [page, downloads] = await Promise.all([pageStatesAt(url), downloadsSince(since)]);
+      const [page, downloads] = await Promise.all([
+        pageStatesAt(url),
+        downloadsSince(firefox, since),
+      ]);
       const held = folder.length === 0 ? "nothing" : folder.join(", ");
       throw new Error(
         `${messageOf(error)}; the download folder holds ${held}; ${page}; ${downloads}`,
@@ -1025,47 +1053,23 @@ describe("a file from a site the session may not act on, in real Firefox", () =>
     }
   }
 
-  /** The downloads Firefox started since `since`, with their state and whether the file is there. */
-  async function downloadsSince(since: number): Promise<string> {
-    const timer = new AbortController();
+  /**
+   * What the download folder holds, the downloads since `since` that `keep` selects, and Firefox's
+   * output, where the extension's warnings are: for a failure message. Never throws.
+   */
+  async function folderReport(
+    since: number,
+    keep: (download: ListedDownload) => boolean,
+  ): Promise<string> {
+    let folder: string;
     try {
-      const entries = await Promise.race([
-        readDownloads(since),
-        sleep(DIAGNOSTIC_READ_MS, undefined, { signal: timer.signal }).then(() => {
-          throw new Error(`no answer within ${DIAGNOSTIC_READ_MS} ms`);
-        }),
-      ]);
-      return entries.length === 0
-        ? "no download since the spec began"
-        : `downloads since the spec began: ${entries.join(", ")}`;
+      const names = listed();
+      folder = `the download folder holds ${names.length === 0 ? "nothing" : names.join(", ")}`;
     } catch (error: unknown) {
-      return `downloads not listed: ${messageOf(error)}`;
-    } finally {
-      timer.abort();
+      folder = `the download folder not listed: ${messageOf(error)}`;
     }
-  }
-
-  async function readDownloads(since: number): Promise<string[]> {
-    const page = await firefox.openContext(firefox.extensionUrl("options.html"));
-    try {
-      const json = await firefox.evaluate(
-        page,
-        `browser.downloads.search({ startedAfter: ${JSON.stringify(new Date(since).toISOString())} })` +
-          ".then((items) => JSON.stringify(items.map((item) =>" +
-          ' [item.url, item.state, item.error ?? "", item.filename])))',
-      );
-      const items: unknown = JSON.parse(String(json));
-      assert.ok(Array.isArray(items), `downloads.search returned ${String(json)}`);
-      return items.map((item: unknown) => {
-        assert.ok(Array.isArray(item), `a download is ${JSON.stringify(item)}`);
-        const [url, state, error, filename] = item.map(String) as [string, string, string, string];
-        // Firefox's own `exists` stays true after the guard removes the file.
-        const disk = existsSync(filename) ? "on disk" : "not on disk";
-        return `${url} ${state}${error === "" ? "" : ` (${error})`}, ${disk} (${basename(filename)})`;
-      });
-    } finally {
-      await firefox.closeContext(page).catch(() => undefined);
-    }
+    const downloads = await downloadsSince(firefox, since, { keep });
+    return `${folder}; ${downloads}${describeOutput(firefox.output())}`;
   }
 
   /**

@@ -1,0 +1,174 @@
+import { statSync } from "node:fs";
+import { basename } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Firefox, isRecord } from "./firefox.ts";
+import { messageOf } from "./harness.ts";
+
+/** How long a failure message waits for each read of what Firefox shows or lists. */
+export const DIAGNOSTIC_READ_MS = 5_000;
+/** How many downloads a description lists at most, latest first. */
+const LISTED_MAX = 20;
+/** How much of a download's address a description shows: a data: address can be megabytes. */
+const URL_MAX = 200;
+/** How much of a malformed answer an error quotes. */
+const QUOTED_MAX = 300;
+
+/** A download as Firefox lists it, with what is at its path on disk now. */
+export interface ListedDownload {
+  id: number;
+  url: string;
+  state: string;
+  /** Firefox's error, such as USER_CANCELED; "" when none. */
+  error: string;
+  /** Firefox's own `exists`, which can stay true after the file was removed. */
+  exists: boolean | undefined;
+  bytesReceived: number;
+  totalBytes: number;
+  /** The file's absolute path. */
+  filename: string;
+  /**
+   * Whether this is the newest download with `filename`: Firefox names a new download's file
+   * against the files present, so only the newest can have written the file there now.
+   */
+  latest: boolean;
+  /** The size of the file at `filename` now, for the latest download there; else undefined. */
+  size: number | undefined;
+  /** Why the file at `filename` could not be read, when it could not. */
+  diskError: string | undefined;
+}
+
+/**
+ * The downloads Firefox started since `since`, read with `browser.downloads.search` in the
+ * extension page `context`, or in an options page opened for the read and closed after it; those
+ * `keep` selects (all by default) are described, latest first, at most LISTED_MAX. Answers within
+ * `ms` and never throws: a read that fails says so in the text.
+ */
+export async function downloadsSince(
+  firefox: Firefox,
+  since: number,
+  {
+    context,
+    keep = () => true,
+    ms = DIAGNOSTIC_READ_MS,
+  }: { context?: string; keep?: (download: ListedDownload) => boolean; ms?: number } = {},
+): Promise<string> {
+  const timer = new AbortController();
+  try {
+    const iso = new Date(since).toISOString();
+    const downloads = await Promise.race([
+      readIn(firefox, context, iso),
+      sleep(ms, undefined, { signal: timer.signal }).then(() => {
+        throw new Error(`no answer within ${ms} ms`);
+      }),
+    ]);
+    if (downloads.length === 0) return `no download since ${iso}`;
+    const kept = downloads.filter((download) => keep(download));
+    const total = `${downloads.length} ${downloads.length === 1 ? "download" : "downloads"} since ${iso}`;
+    if (kept.length === 0) return `${total}; none listed`;
+    const which =
+      kept.length > LISTED_MAX ? `the latest ${LISTED_MAX} of ${kept.length}` : `${kept.length}`;
+    const items = kept.slice(0, LISTED_MAX).map(describeDownload);
+    return `${total}; ${which} listed, latest first: ${items.join("; ")}`;
+  } catch (error: unknown) {
+    return `downloads not listed: ${messageOf(error)}`;
+  } finally {
+    timer.abort();
+  }
+}
+
+/** Reads the downloads in `context`, or in an options page opened for the read and closed after. */
+async function readIn(
+  firefox: Firefox,
+  context: string | undefined,
+  iso: string,
+): Promise<ListedDownload[]> {
+  if (context !== undefined) return readDownloads(firefox, context, iso);
+  const page = await firefox.openContext(firefox.extensionUrl("options.html"));
+  try {
+    return await readDownloads(firefox, page, iso);
+  } finally {
+    await firefox.closeContext(page).catch(() => undefined);
+  }
+}
+
+/** The downloads started after `iso`, newest first, with the file at each path on disk now. */
+async function readDownloads(
+  firefox: Firefox,
+  context: string,
+  iso: string,
+): Promise<ListedDownload[]> {
+  // The page cuts each address one character past URL_MAX, so that a long one is not sent whole
+  // and still reads as cut.
+  const json = await firefox.evaluate(
+    context,
+    `browser.downloads.search({ startedAfter: ${JSON.stringify(iso)} })` +
+      ".then((items) => JSON.stringify(items.map(" +
+      "({ id, url, state, error, exists, bytesReceived, totalBytes, filename }) =>" +
+      ` ({ id, url: url.slice(0, ${URL_MAX + 1}), state, error: error ?? "",` +
+      " exists, bytesReceived, totalBytes, filename }))))",
+  );
+  const items: unknown = JSON.parse(String(json));
+  if (!Array.isArray(items)) {
+    throw new Error(`downloads.search returned ${String(json).slice(0, QUOTED_MAX)}`);
+  }
+  const downloads = items.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "number" ||
+      typeof item.url !== "string" ||
+      typeof item.state !== "string" ||
+      typeof item.error !== "string" ||
+      !(typeof item.exists === "boolean" || item.exists === undefined) ||
+      typeof item.bytesReceived !== "number" ||
+      typeof item.totalBytes !== "number" ||
+      typeof item.filename !== "string"
+    ) {
+      throw new Error(`a download is ${String(JSON.stringify(item)).slice(0, QUOTED_MAX)}`);
+    }
+    return {
+      id: item.id,
+      url: item.url,
+      state: item.state,
+      error: item.error,
+      exists: item.exists,
+      bytesReceived: item.bytesReceived,
+      totalBytes: item.totalBytes,
+      filename: item.filename,
+    };
+  });
+  // Firefox's download ids grow with each download, so the highest is the newest.
+  downloads.sort((a, b) => b.id - a.id);
+  const seen = new Set<string>();
+  return downloads.map((download): ListedDownload => {
+    const latest = !seen.has(download.filename);
+    seen.add(download.filename);
+    if (!latest) return { ...download, latest, size: undefined, diskError: undefined };
+    // Checked on disk: Firefox's own `exists` can stay true after the guard removed the file.
+    try {
+      const size =
+        download.filename === ""
+          ? undefined
+          : statSync(download.filename, { throwIfNoEntry: false })?.size;
+      return { ...download, latest, size, diskError: undefined };
+    } catch (error: unknown) {
+      return { ...download, latest, size: undefined, diskError: messageOf(error) };
+    }
+  });
+}
+
+function describeDownload(download: ListedDownload): string {
+  const url = download.url.length > URL_MAX ? `${download.url.slice(0, URL_MAX)}...` : download.url;
+  const error = download.error === "" ? "" : ` (${download.error})`;
+  return (
+    `#${download.id} ${url} ${download.state}${error}, ` +
+    `Firefox exists ${String(download.exists)}, ` +
+    `${download.bytesReceived} of ${download.totalBytes} bytes received, ` +
+    `${diskOf(download)} (${basename(download.filename)})`
+  );
+}
+
+function diskOf(download: ListedDownload): string {
+  if (!download.latest) return "a later download has this path";
+  if (download.diskError !== undefined) return `disk not read: ${download.diskError}`;
+  return download.size === undefined ? "not on disk" : `on disk, ${download.size} bytes`;
+}

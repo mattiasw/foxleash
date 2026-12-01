@@ -1277,9 +1277,13 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
     }
     let gone = false;
     let item: DownloadItem | undefined;
+    // Which call a rejection came from, for the kept warning.
+    let step: "search" | "removeFile" = "search";
+    let failure: string | undefined;
     try {
       [item] = await browser.downloads.search({ id });
       if (item?.state === "complete") {
+        step = "removeFile";
         // Resolving means the file is gone; a search right after can still say it exists.
         await browser.downloads.removeFile(id);
         gone = true;
@@ -1288,11 +1292,18 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
         // no other download that is not complete.
         gone = item?.state === "interrupted" && item.exists !== true;
       }
-    } catch {
+    } catch (error: unknown) {
       // Not removed.
+      failure = String(error);
     }
     if (!gone) {
-      warn({ event: "file_guard_download_kept", id });
+      warn({
+        event: "file_guard_download_kept",
+        id,
+        state: item?.state,
+        exists: item?.exists,
+        ...(failure === undefined ? {} : { step, error: failure }),
+      });
       return false;
     }
     if (tie !== undefined && site !== undefined) {

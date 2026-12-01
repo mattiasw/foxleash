@@ -1532,7 +1532,9 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
     assert.deepEqual(fake.cancelledDownloads, [1]);
     assert.deepEqual(fake.removedFiles, []);
     assert.deepEqual(guard.refusedSince(tab.id, 0), []);
-    assert.deepEqual(warned(), [{ event: "file_guard_download_kept", id: 1 }]);
+    assert.deepEqual(warned(), [
+      { event: "file_guard_download_kept", id: 1, state: "interrupted", exists: true },
+    ]);
   });
 
   it("is matched with a load that reaches the guard after it, for HOP_GRACE_MS", async () => {
@@ -1865,7 +1867,12 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
 
   it("whose file is not removed is reported to nobody, and logged", async (t) => {
     const warned = warnings(t);
-    for (const how of ["removal fails", "gone from the list", "still in progress"] as const) {
+    for (const how of [
+      "removal fails",
+      "gone from the list",
+      "still in progress",
+      "search fails",
+    ] as const) {
       const { fake, clock, guard, tabIn } = setup();
       const tab = await tabIn("s1");
       const heard: unknown[][] = [];
@@ -1874,6 +1881,11 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
       clock.now = 1010;
       if (how === "removal fails") fake.failRemoveFile(new Error("Cannot remove"));
       if (how === "still in progress") fake.failCancel(new Error("Cancel failed"));
+      if (how === "search fails") {
+        t.mock.method(fake.browser.downloads, "search", async () => {
+          throw new Error("Cannot search");
+        });
+      }
       download(fake, {
         id: 7,
         started: 1004,
@@ -1886,9 +1898,16 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
       assert.deepEqual(heard, [], how);
     }
     assert.deepEqual(warned(), [
+      {
+        event: "file_guard_download_kept",
+        id: 7,
+        state: "complete",
+        step: "removeFile",
+        error: "Error: Cannot remove",
+      },
       { event: "file_guard_download_kept", id: 7 },
-      { event: "file_guard_download_kept", id: 7 },
-      { event: "file_guard_download_kept", id: 7 },
+      { event: "file_guard_download_kept", id: 7, state: "in_progress" },
+      { event: "file_guard_download_kept", id: 7, step: "search", error: "Error: Cannot search" },
     ]);
   });
 
@@ -2079,7 +2098,9 @@ describe("a load of a refused download's address heard after it", { timeout: 100
     assert.deepEqual(heard, []);
     assert.deepEqual(guard.refusedSince(second.id, 0), []);
     assert.deepEqual(fake.cancelledDownloads, [1]);
-    assert.deepEqual(warned(), [{ event: "file_guard_download_kept", id: 1 }]);
+    assert.deepEqual(warned(), [
+      { event: "file_guard_download_kept", id: 1, state: "interrupted", exists: true },
+    ]);
   });
 
   it("is told before the guard settles", async (t) => {

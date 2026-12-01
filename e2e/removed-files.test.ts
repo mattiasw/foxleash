@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
+import { DIAGNOSTIC_READ_MS, downloadsSince } from "./downloads.ts";
+import { describeOutput, type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { type FixtureServer, startFixtureServer } from "./fixture-server.ts";
 import {
   createHarness,
   EXTENSION_DIST,
   type Harness,
+  messageOf,
   parseResult,
   type Session,
   tabOf,
   tabsOf,
 } from "./harness.ts";
+
+/** The e2e script's --test-timeout: a failure message is complete before it. */
+const TEST_TIMEOUT_MS = 60_000;
 
 /** The name the other site's page gives the file it builds. */
 const BUILT_NAME = "built-page";
@@ -43,9 +48,14 @@ describe("the page that names the downloads Foxleash removed, in real Firefox", 
   const results: string[] = [];
   /** When Foxleash first selected the notice tab. */
   let firstSelect = 0;
+  /** When the setup began: a failure message lists the downloads since. */
+  let began = 0;
+  /** When the running test began, so that a failure message is complete before its timeout. */
+  let testStarted = 0;
 
   before(
     async () => {
+      began = Date.now();
       harness = createHarness();
       harness.install();
       fixtures = await startFixtureServer();
@@ -71,6 +81,10 @@ describe("the page that names the downloads Foxleash removed, in real Firefox", 
     },
     { timeout: 60_000 },
   );
+
+  beforeEach(() => {
+    testStarted = Date.now();
+  });
 
   test("a file a page builds on a site the session may not act on opens the page, in no group, last in its window", async () => {
     const tab = await removeBuiltFile();
@@ -158,21 +172,61 @@ describe("the page that names the downloads Foxleash removed, in real Firefox", 
     return harness.pageContext("removed.html");
   }
 
-  /** Waits until the page lists `count` removals, and returns its text. */
-  function waitForRows(context: string, count: number): Promise<string> {
-    return pollUntil(
-      async () => {
-        const rows = await firefox.evaluate(
-          context,
-          'document.querySelectorAll("#removals > li").length',
-        );
-        return rows === count
-          ? String(await firefox.evaluate(context, "document.body.innerText"))
-          : undefined;
-      },
-      PAGE_TIMEOUT_MS,
-      `the notice page to list ${count} removals`,
-    );
+  /**
+   * Waits until the page lists `count` removals, and returns its text. When it does not, the error
+   * says what the page lists, what Firefox downloaded since the setup began, and Firefox's output,
+   * where the extension's warnings are.
+   */
+  async function waitForRows(context: string, count: number): Promise<string> {
+    try {
+      return await pollUntil(
+        async () => {
+          const rows = await firefox.evaluate(
+            context,
+            'document.querySelectorAll("#removals > li").length',
+          );
+          return rows === count
+            ? String(await firefox.evaluate(context, "document.body.innerText"))
+            : undefined;
+        },
+        PAGE_TIMEOUT_MS,
+        `the notice page to list ${count} removals`,
+      );
+    } catch (error: unknown) {
+      const ms = Math.max(
+        0,
+        Math.min(DIAGNOSTIC_READ_MS, testStarted + TEST_TIMEOUT_MS - 2_000 - Date.now()),
+      );
+      // The settings page reads the downloads, so that no tab is opened or selected.
+      const [page, downloads] = await Promise.all([
+        rowsOf(context, ms),
+        downloadsSince(firefox, began, { context: settings, ms }),
+      ]);
+      throw new Error(
+        `${messageOf(error)}; ${page}; ${downloads}${describeOutput(firefox.output())}`,
+        { cause: error },
+      );
+    }
+  }
+
+  /** How many removals the notice page lists and its text, read within `ms`; never throws. */
+  async function rowsOf(context: string, ms: number): Promise<string> {
+    try {
+      const json = await pollUntil(
+        async () => {
+          const state = await firefox.evaluate(
+            context,
+            'JSON.stringify({ rows: document.querySelectorAll("#removals > li").length, text: document.body.innerText.slice(0, 2000) })',
+          );
+          return typeof state === "string" ? state : undefined;
+        },
+        ms,
+        "the notice page's rows",
+      );
+      return `the notice page: ${json}`;
+    } catch (error: unknown) {
+      return `the notice page not read: ${messageOf(error)}`;
+    }
   }
 
   function extensionTabs(): Promise<ExtensionTab[]> {
