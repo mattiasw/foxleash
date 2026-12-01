@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { ALL_WEBSITES_ACCESS_STEPS, NODE_REQUIREMENT, SETUP_COMMAND } from "@foxleash/protocol";
+import { ALL_WEBSITES_ACCESS_STEPS, NODE_REQUIREMENT, setupCommandFor } from "@foxleash/protocol";
 import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { createHarness, EXTENSION_DIST, type Harness } from "./harness.ts";
 
@@ -157,7 +157,7 @@ describe("the first-run page, in real Firefox", () => {
 });
 
 function assertMissing(state: ProgramState): void {
-  assert.equal(state.command, SETUP_COMMAND);
+  assert.equal(state.command, setupCommandFor(process.platform));
   assert.equal(state.requirement, NODE_REQUIREMENT);
   assert.equal(state.setupHidden, false);
   assert.equal(state.flatpakHidden, FLATPAK_HIDDEN);

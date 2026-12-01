@@ -165,7 +165,7 @@ async function packageJson(): Promise<string> {
     type: "module",
     bin: { foxleash: "foxleash.mjs" },
     engines: { node: ">=24" },
-    os: ["linux", "darwin"],
+    os: ["linux", "darwin", "win32"],
     repository: { type: "git", url: "git+https://github.com/mattiasw/foxleash.git" },
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;

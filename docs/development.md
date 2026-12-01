@@ -93,16 +93,19 @@ workspace packages: Node refuses to strip types from files it sees under `node_m
 
 `npm run e2e` builds the extension, then starts a pinned Firefox headless with a temporary
 home directory and a temporary `XDG_RUNTIME_DIR`, so it never touches your own Firefox, and on
-Linux never your own Foxleash either (on macOS it replaces your Foxleash registration, see
-below). It installs the native host into that home, installs the extension over WebDriver BiDi,
+Linux never your own Foxleash either (on macOS and Windows it replaces your Foxleash
+registration, see below). It installs the native host into that home, installs the extension over WebDriver BiDi,
 serves fixture pages from a local HTTP server, and calls the real MCP tools through
 `foxleash mcp`, as an MCP client would.
 
-The suite runs on linux x64 and on macOS arm64 (Apple silicon), on two pinned Firefox
-versions: the current release, pinned in `bin/firefox-version.json`, and the ESR, pinned in
-`bin/firefox-esr-version.json`. The ESR runs on Linux only. The first run on each downloads it
-into `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox` and checks it against its pin's sha256 (on
-macOS, the release pin's `macSha256`, for the disk image); later runs reuse it. `npm run e2e`
+The suite runs on linux x64, on macOS arm64 (Apple silicon) and on Windows x64, on two pinned
+Firefox versions: the current release, pinned in `bin/firefox-version.json`, and the ESR, pinned
+in `bin/firefox-esr-version.json`. The ESR runs on Linux only. The first run on each downloads it
+into `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox` (on Windows
+`%USERPROFILE%\.cache\foxleash-firefox` unless `XDG_CACHE_HOME` is set) and checks it against its
+pin's sha256 (on macOS, the release pin's `macSha256`, for the disk image; on Windows its
+`winSha256`, for the installer, which the suite unpacks with its `/ExtractDir=` option, so that
+folder's path must hold no space or `"`); later runs reuse it. `npm run e2e`
 runs the suite on the release, and `FOXLEASH_E2E_FIREFOX=esr npm run e2e` on the ESR. Unset,
 empty or `release` selects the release; any other value stops the run.
 
@@ -115,10 +118,23 @@ Foxleash registration from outside the suite exists, unless you set
 runs share that one manifest, and each run's cleanup deletes the launcher it may name for the
 other run.
 
+On Windows, Firefox reads the native manifest's path from the registry key
+`HKCU\Software\Mozilla\NativeMessagingHosts\foxleash` whatever `LOCALAPPDATA` says, so the suite
+points that key at a manifest in its own `LOCALAPPDATA` folder in the test root and replaces
+your own registration. The same guard applies there: outside CI the suite refuses to start while
+the key names a registration from outside the suite, unless you set
+`FOXLEASH_E2E_REPLACE_REGISTRATION=1`; run `npm run setup` again afterwards. Quit Firefox before
+running the suite on Windows: the suite's MCP servers look for hosts in your account's own host
+folder, where the Foxleash host of a running Firefox would answer. `npm run e2e` needs Git Bash
+as npm's script shell, since the script uses `$(...)` and `${VAR:-default}`, which cmd does not
+expand: `npm config set script-shell "C:\Program Files\Git\bin\bash.exe"` (CI sets
+`npm_config_script_shell` instead).
+
 To raise the release pin, set the new version in `bin/firefox-version.json` together with the
 sha256 of `linux-x86_64/en-US/firefox-<version>.tar.xz` from Mozilla's
-`https://archive.mozilla.org/pub/firefox/releases/<version>/SHA256SUMS`, and `macSha256` from
-the line for `mac/en-US/Firefox <version>.dmg` in the same file. Raise the ESR pin in
+`https://archive.mozilla.org/pub/firefox/releases/<version>/SHA256SUMS`, `macSha256` from
+the line for `mac/en-US/Firefox <version>.dmg` in the same file, and `winSha256` from the line
+for `win64/en-US/Firefox Setup <version>.exe`. Raise the ESR pin in
 `bin/firefox-esr-version.json` the same way, under its `<version>esr` name: for example
 `releases/153.8.0esr/SHA256SUMS` and `firefox-153.8.0esr.tar.xz`. When Mozilla's current ESR
 (`FIREFOX_ESR` in `https://product-details.mozilla.org/1.0/firefox_versions.json`) moves to
@@ -126,7 +142,7 @@ the next ESR major, the ESR pin moves to it, and a unit test in `bin/install-fir
 then requires the extension's minimum Firefox version (`strict_min_version` in
 `apps/extension/manifest.json`) to move to the same major version (ADR 0077). Each raise is a change of its own (see ADR 0003
 and ADR 0076), and also updates the exact version and sha256 (and, for the release,
-`macSha256`) in that pin's test in
+`macSha256` and `winSha256`) in that pin's test in
 `bin/install-firefox.test.ts`, "ships a pin that validates" or "ships an ESR pin that
 validates".
 
@@ -134,11 +150,13 @@ validates".
 only that shard of the test files. `bin/e2e-shard.ts` deals them out by measured duration:
 the longest file first, each to the shard with the least measured time so far. The durations
 are the seconds in `bin/e2e-durations.json`; a file without an entry there counts as the mean
-of the entries. CI runs the suite on both pins on Linux and on the release on macOS, as three
-shards each, in nine parallel jobs (six on Linux, three on macOS). Each job's end-to-end step
-stops itself after 15 minutes, inside the job's 20-minute limit, so a hung run ends with the
-report above of what was running. On macOS that needs GNU `timeout` or Homebrew's `gtimeout`;
-without either, the job's limit and the per-test timeout bound the run. The shard must go
+of the entries. CI runs the suite on both pins on Linux and on the release on macOS and Windows,
+as three shards each, in twelve parallel jobs (six on Linux, three on macOS, three on Windows).
+Each job's end-to-end step stops itself after 15 minutes, inside the job's 20-minute limit, so a
+hung run ends with the report above of what was running. On macOS that needs GNU `timeout` or
+Homebrew's `gtimeout`; without either, the job's limit and the per-test timeout bound the run.
+On Windows the step has no such limit, since a TERM ends a process there at once and the report
+would print nothing: the job's limit and the per-test timeout bound the run. The shard must go
 through the variable: `npm run e2e -- --test-shard=2/3` puts the flag after the test files,
 where Node reads it as one more pattern and runs every file.
 

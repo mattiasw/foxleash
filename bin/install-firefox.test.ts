@@ -66,6 +66,7 @@ const {
   ensureFirefox,
   extractArchive,
   extractDmg,
+  extractWindowsInstaller,
   firefoxBinaryPath,
   readPin,
   selectedPinPath,
@@ -78,6 +79,7 @@ else process.env[CACHE_HOME] = savedCacheHome;
 
 const LINUX = { platform: "linux", arch: "x64" };
 const MAC = { platform: "darwin", arch: "arm64" };
+const WINDOWS = { platform: "win32", arch: "x64" };
 // The discard port, where nothing listens.
 const REFUSING_PROXY = "http://127.0.0.1:9";
 const ANY_SHA = "a".repeat(64);
@@ -156,6 +158,7 @@ describe("bin/firefox-version.json and the pin checks", () => {
       version: "160.0.1",
       sha256: "844d8a77aa4672a08ded949b6206f84d91bb82f6637c090fd58c3126e9d44119",
       macSha256: "db9a522291d82cbe9a2b2922822def4db0a79d4fa3e614979039d705b13b1c25",
+      winSha256: "768e29619f3463c157f20c5ab1e4d480acfb0d84f1a39ee60ef3151fed91ceb2",
     });
     assert.ok(!readPin(PIN_PATHS.release).version.endsWith("esr"));
   });
@@ -221,6 +224,20 @@ describe("bin/firefox-version.json and the pin checks", () => {
     );
   });
 
+  test("returns the Windows sha256 too when the pin has one, with or without the macOS one", () => {
+    const mac = "c".repeat(64);
+    const win = "d".repeat(64);
+    assert.deepEqual(
+      validatePin({ version: "156.0.1", sha256: ANY_SHA, macSha256: mac, winSha256: win }),
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: mac, winSha256: win },
+    );
+    assert.deepEqual(validatePin({ version: "156.0.1", sha256: ANY_SHA, winSha256: win }), {
+      version: "156.0.1",
+      sha256: ANY_SHA,
+      winSha256: win,
+    });
+  });
+
   const rejected: Array<[string, unknown, RegExp]> = [
     ["a missing pin", null, /: expected an object with version and sha256\.$/],
     ["a non-object pin", "156.0.1", /: expected an object with version and sha256\.$/],
@@ -268,6 +285,36 @@ describe("bin/firefox-version.json and the pin checks", () => {
       { version: "156.0.1", sha256: ANY_SHA, macSha256: null },
       /: "macSha256" must be .* got null\.$/,
     ],
+    [
+      "a short Windows sha",
+      { version: "156.0.1", sha256: ANY_SHA, winSha256: "abc" },
+      /: "winSha256" must be .* got "abc"\.$/,
+    ],
+    [
+      "an uppercase Windows sha",
+      { version: "156.0.1", sha256: ANY_SHA, winSha256: "A".repeat(64) },
+      /: "winSha256" must be/,
+    ],
+    [
+      "a Windows sha with a suffix",
+      { version: "156.0.1", sha256: ANY_SHA, winSha256: `${ANY_SHA}0` },
+      /: "winSha256" must be/,
+    ],
+    [
+      "a Windows sha with a prefix",
+      { version: "156.0.1", sha256: ANY_SHA, winSha256: `0${ANY_SHA}` },
+      /: "winSha256" must be/,
+    ],
+    [
+      "a null Windows sha",
+      { version: "156.0.1", sha256: ANY_SHA, winSha256: null },
+      /: "winSha256" must be .* got null\.$/,
+    ],
+    [
+      "a bad Windows sha beside a valid mac sha",
+      { version: "156.0.1", sha256: ANY_SHA, macSha256: ANY_SHA, winSha256: "abc" },
+      /: "winSha256" must be .* got "abc"\.$/,
+    ],
   ];
   for (const [label, pin, pattern] of rejected) {
     test(`rejects ${label}, naming the file`, () => {
@@ -302,6 +349,16 @@ describe("bin/firefox-version.json and the pin checks", () => {
       {
         message:
           '/x/pin.json: "macSha256" must be 64 lowercase hex digits (the line for mac/en-US/Firefox 157.0.dmg in Mozilla\'s releases/157.0/SHA256SUMS), got 7.',
+      },
+    );
+  });
+
+  test("says which line of SHA256SUMS the Windows sha256 comes from", () => {
+    assert.throws(
+      () => validatePin({ version: "157.0", sha256: ANY_SHA, winSha256: 7 }, "/x/pin.json"),
+      {
+        message:
+          '/x/pin.json: "winSha256" must be 64 lowercase hex digits (the line for win64/en-US/Firefox Setup 157.0.exe in Mozilla\'s releases/157.0/SHA256SUMS), got 7.',
       },
     );
   });
@@ -433,6 +490,20 @@ describe("bin/install-firefox.ts paths", () => {
       "/c/foxleash-firefox/160.0.1/Firefox.app/Contents/MacOS/firefox",
     );
   });
+
+  test("derives Mozilla's win64 en-US installer URL, its spaces escaped", () => {
+    assert.equal(
+      archiveUrl("160.0.1", "win32"),
+      "https://archive.mozilla.org/pub/firefox/releases/160.0.1/win64/en-US/Firefox%20Setup%20160.0.1.exe",
+    );
+  });
+
+  test("puts the Windows binary in the installer's core folder", () => {
+    assert.equal(
+      firefoxBinaryPath("/c/foxleash-firefox", "160.0.1", "win32"),
+      join("/c/foxleash-firefox", "160.0.1", "core", "firefox.exe"),
+    );
+  });
 });
 
 describe("bin/install-firefox.ts platform check", () => {
@@ -444,18 +515,22 @@ describe("bin/install-firefox.ts platform check", () => {
     assert.doesNotThrow(() => assertSupportedPlatform(MAC));
   });
 
+  test("accepts win32 x64", () => {
+    assert.doesNotThrow(() => assertSupportedPlatform(WINDOWS));
+  });
+
   for (const [platform, arch] of [
     ["darwin", "x64"],
     ["linux", "arm64"],
-    ["win32", "x64"],
     ["win32", "arm64"],
+    ["win32", "ia32"],
   ] as const) {
     test(`refuses ${platform} ${arch} with a message saying why and how to extend it`, () => {
       assert.throws(() => assertSupportedPlatform({ platform, arch }), {
         message:
-          `Foxleash's end-to-end tests run only on linux x64 and darwin arm64, and this is ${platform} ${arch}. ` +
+          `Foxleash's end-to-end tests run only on linux x64, darwin arm64 and win32 x64, and this is ${platform} ${arch}. ` +
           "bin/firefox-version.json and bin/firefox-esr-version.json pin only the linux-x86_64 " +
-          "tarball and the macOS disk image. To extend them, pin another file's sha256 from Mozilla's " +
+          "tarball, the macOS disk image and the win64 installer. To extend them, pin another file's sha256 from Mozilla's " +
           "releases/<version>/SHA256SUMS and teach archiveUrl() in bin/install-firefox.ts to pick " +
           "it (see docs/development.md).",
       });
@@ -475,7 +550,7 @@ describe("bin/install-firefox.ts platform check", () => {
         download,
         log: silentLog().log,
       }),
-      /only on linux x64 and darwin arm64, and this is darwin x64\./,
+      /only on linux x64, darwin arm64 and win32 x64, and this is darwin x64\./,
     );
     assert.deepEqual(calls, []);
     assert.deepEqual(readdirSync(root), []);
@@ -1145,6 +1220,299 @@ describe("bin/install-firefox.ts extractDmg", () => {
     rmSync(mount, { recursive: true, force: true });
   });
 });
+
+describe("bin/install-firefox.ts ensureFirefox on Windows", () => {
+  /** Lays out what the installer's extraction leaves. */
+  function fakeInstallerExtract(content: string): (archive: string, directory: string) => void {
+    return (_archive, directory) => {
+      mkdirSync(join(directory, "core"));
+      writeFileSync(join(directory, "core", "firefox.exe"), content);
+    };
+  }
+
+  test("downloads the installer, checks it against winSha256 and returns core/firefox.exe", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+    const { download, calls } = copyingDownload(fixture.archive);
+    const { log, lines } = silentLog();
+
+    const binary = await ensureFirefox({
+      pin: {
+        version: "160.0.1",
+        sha256: "b".repeat(64),
+        macSha256: "c".repeat(64),
+        winSha256: fixture.sha256,
+      },
+      root,
+      ...WINDOWS,
+      download,
+      extract: fakeInstallerExtract("windows firefox"),
+      log,
+    });
+
+    assert.equal(binary, join(root, "160.0.1", "core", "firefox.exe"));
+    assert.equal(readFileSync(binary, "utf8"), "windows firefox");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, archiveUrl("160.0.1", "win32"));
+    assert.match(calls[0]?.destination ?? "", /\/\.download-\d+-[0-9a-f]{12}\.exe$/);
+    assert.deepEqual(readdirSync(root), ["160.0.1"]);
+    assert.deepEqual(lines, [
+      `downloading Firefox 160.0.1 from ${archiveUrl("160.0.1", "win32")}`,
+      `installed Firefox 160.0.1 at ${binary}`,
+    ]);
+  });
+
+  test("rejects an installer that matches only the Linux or the macOS sha256", async () => {
+    const fixture = makeFixtureArchive();
+    const wrong = "b".repeat(64);
+    for (const pin of [
+      { version: "160.0.1", sha256: fixture.sha256, winSha256: wrong },
+      { version: "160.0.1", sha256: wrong, macSha256: fixture.sha256, winSha256: wrong },
+    ]) {
+      const root = makeTempDirectory("install-firefox-root-");
+      await assert.rejects(
+        ensureFirefox({
+          pinPath: PIN_PATHS.release,
+          pin,
+          root,
+          ...WINDOWS,
+          download: copyingDownload(fixture.archive).download,
+          extract: fakeInstallerExtract("windows firefox"),
+          log: silentLog().log,
+        }),
+        {
+          message:
+            `Checksum mismatch for ${archiveUrl("160.0.1", "win32")}: expected ${wrong} (bin/firefox-version.json), ` +
+            `got ${fixture.sha256}. The download has been deleted and nothing was installed.`,
+        },
+      );
+      assert.deepEqual(readdirSync(root), []);
+    }
+  });
+
+  test("refuses a pin without winSha256 before looking at the cache or downloading", async () => {
+    const root = makeTempDirectory("install-firefox-root-");
+    const installed = makeInstalled(root, readPin(PIN_PATHS.esr).version, "installed", "win32");
+    const { download, calls } = copyingDownload("/nonexistent");
+
+    await assert.rejects(
+      ensureFirefox({
+        pinPath: PIN_PATHS.esr,
+        root,
+        ...WINDOWS,
+        download,
+        extract: fakeInstallerExtract("windows firefox"),
+        log: silentLog().log,
+      }),
+      {
+        message:
+          "bin/firefox-esr-version.json has no winSha256, so it cannot install Firefox on Windows; " +
+          "the ESR end-to-end tests run on Linux only.",
+      },
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(existsSync(installed), true);
+  });
+
+  test("refuses a pin with only macSha256 on Windows", async () => {
+    await assert.rejects(
+      ensureFirefox({
+        pinPath: PIN_PATHS.release,
+        pin: { version: "160.0.1", sha256: ANY_SHA, macSha256: ANY_SHA },
+        root: makeTempDirectory("install-firefox-root-"),
+        ...WINDOWS,
+        download: copyingDownload("/nonexistent").download,
+        log: silentLog().log,
+      }),
+      /^Error: bin\/firefox-version\.json has no winSha256, so it cannot install Firefox on Windows;/,
+    );
+  });
+
+  test("fails clearly when the installer layout changes", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+
+    await assert.rejects(
+      ensureFirefox({
+        pin: { version: "160.0.1", sha256: ANY_SHA, winSha256: fixture.sha256 },
+        root,
+        ...WINDOWS,
+        download: copyingDownload(fixture.archive).download,
+        // What the Linux tarball holds is not what Windows runs.
+        extract: (_archive, directory) => {
+          mkdirSync(join(directory, "firefox"));
+          writeFileSync(join(directory, "firefox", "firefox"), "");
+        },
+        log: silentLog().log,
+      }),
+      {
+        message: `${archiveUrl("160.0.1", "win32")} did not unpack to ${join("core", "firefox.exe")}; the installer layout changed, so bin/install-firefox.ts needs updating.`,
+      },
+    );
+    assert.deepEqual(readdirSync(root), []);
+  });
+
+  test("refuses a cache root holding a space before downloading anything", async () => {
+    const root = join(makeTempDirectory("install-firefox-root-"), "my cache");
+    const { download, calls } = copyingDownload("/nonexistent");
+
+    await assert.rejects(
+      ensureFirefox({
+        pin: { version: "160.0.1", sha256: ANY_SHA, winSha256: ANY_SHA },
+        root,
+        ...WINDOWS,
+        download,
+        log: silentLog().log,
+      }),
+      { message: refusedFolder(root) },
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(existsSync(root), false);
+  });
+
+  test("still returns an installed Firefox under a cache root holding a space", async () => {
+    const root = join(makeTempDirectory("install-firefox-root-"), "my cache");
+    const binary = makeInstalled(root, "160.0.1", "installed", "win32");
+
+    assert.equal(
+      await ensureFirefox({
+        pin: { version: "160.0.1", sha256: ANY_SHA, winSha256: ANY_SHA },
+        root,
+        ...WINDOWS,
+        download: copyingDownload("/nonexistent").download,
+        log: silentLog().log,
+      }),
+      binary,
+    );
+  });
+
+  test("unpacks with the installer itself by default", async () => {
+    const fixture = makeFixtureArchive();
+    const root = makeTempDirectory("install-firefox-root-");
+
+    // The fixture is no program, so running it fails at once on any machine.
+    await assert.rejects(
+      ensureFirefox({
+        pin: { version: "160.0.1", sha256: ANY_SHA, winSha256: fixture.sha256 },
+        root,
+        ...WINDOWS,
+        download: copyingDownload(fixture.archive).download,
+        log: silentLog().log,
+      }),
+      /^Error: (\S+\/\.download-\d+-[0-9a-f]{12}\.exe) \/ExtractDir=\S+\/\.extract-\w+ failed: spawnSync \1 EACCES$/,
+    );
+    assert.deepEqual(readdirSync(root), []);
+  });
+});
+
+describe("bin/install-firefox.ts extractWindowsInstaller", () => {
+  interface RunCall {
+    argv: string[];
+    timeout: number;
+    env: NodeJS.ProcessEnv | undefined;
+    input: string | undefined;
+  }
+
+  function fakeRun(outcome: {
+    status: number | null;
+    signal?: NodeJS.Signals;
+    error?: Error;
+    stderr?: string;
+  }): { calls: RunCall[]; run: RunCommand } {
+    const calls: RunCall[] = [];
+    return {
+      calls,
+      run: (command, args, options) => {
+        calls.push({
+          argv: [command, ...args],
+          timeout: options.timeout,
+          env: options.env,
+          input: options.input,
+        });
+        return {
+          status: outcome.status,
+          signal: outcome.signal ?? null,
+          stderr: outcome.stderr ?? "",
+          ...(outcome.error === undefined ? {} : { error: outcome.error }),
+        };
+      },
+    };
+  }
+
+  test("runs the installer with /ExtractDir= alone, without elevation, bounded", () => {
+    const { calls, run } = fakeRun({ status: 0 });
+
+    extractWindowsInstaller("C:\\c\\setup.exe", "C:\\c\\.extract-x", {
+      run,
+      timeoutMs: 1234,
+      env: { PATH: "C:\\Windows", HOME: "C:\\Users\\u" },
+    });
+
+    assert.deepEqual(calls, [
+      {
+        argv: ["C:\\c\\setup.exe", "/ExtractDir=C:\\c\\.extract-x"],
+        timeout: 1234,
+        env: { PATH: "C:\\Windows", HOME: "C:\\Users\\u", __COMPAT_LAYER: "RunAsInvoker" },
+        input: undefined,
+      },
+    ]);
+  });
+
+  test("passes this process's environment and the extraction bound by default", () => {
+    const { calls, run } = fakeRun({ status: 0 });
+
+    extractWindowsInstaller("/c/setup.exe", "/c/.extract-x", { run });
+
+    assert.equal(calls[0]?.timeout, EXTRACT_TIMEOUT_MS);
+    assert.deepEqual(calls[0]?.env, { ...process.env, __COMPAT_LAYER: "RunAsInvoker" });
+  });
+
+  test("reports what the installer said when it fails", () => {
+    const { run } = fakeRun({ status: 2, stderr: "bad archive\n" });
+
+    assert.throws(() => extractWindowsInstaller("/c/setup.exe", "/c/.extract-x", { run }), {
+      message: "/c/setup.exe /ExtractDir=/c/.extract-x exited 2: bad archive",
+    });
+  });
+
+  test("reports a spawn error with its cause", () => {
+    const timedOut = new Error("spawnSync /c/setup.exe ETIMEDOUT");
+    const { run } = fakeRun({ status: null, signal: "SIGTERM", error: timedOut });
+
+    assert.throws(
+      () => extractWindowsInstaller("/c/setup.exe", "/c/.extract-x", { run }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(
+          error.message,
+          "/c/setup.exe /ExtractDir=/c/.extract-x failed: spawnSync /c/setup.exe ETIMEDOUT",
+        );
+        assert.equal(error.cause, timedOut);
+        return true;
+      },
+    );
+  });
+
+  for (const directory of ["/c/my cache/.extract-x", '/c/a"b/.extract-x', "/c/tab\there"]) {
+    test(`refuses ${JSON.stringify(directory)} without running anything`, () => {
+      const { calls, run } = fakeRun({ status: 0 });
+
+      assert.throws(() => extractWindowsInstaller("/c/setup.exe", directory, { run }), {
+        message: refusedFolder(directory),
+      });
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
+function refusedFolder(directory: string): string {
+  return (
+    `Cannot extract the Firefox installer into ${directory}: the installer's /ExtractDir= cannot ` +
+    'take a path holding whitespace or ", since Node would quote the argument and the installer ' +
+    "reads /ExtractDir= to the end of its command line. Set XDG_CACHE_HOME to a folder whose path " +
+    "has neither."
+  );
+}
 
 describe("bin/install-firefox.ts sweepStaleTemps", () => {
   test("keeps an entry exactly at the age bound and removes one a millisecond past it", () => {

@@ -53,8 +53,7 @@ which Firefox starts. The program's two parts accept connections only from your 
   user may open it.
 - On Windows the host listens on a named pipe with a random name, and keeps that name and a random
   key in a file in a folder of your account's profile, where other accounts cannot read it. Before
-  anything else passes, each part proves to the other that it knows the key. Foxleash does not run
-  on Windows yet; this is the connection it will use there.
+  anything else passes, each part proves to the other that it knows the key.
 
 Another program running under your own account can still connect, as [The risk](#the-risk)
 describes.

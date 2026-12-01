@@ -84,7 +84,7 @@ jobs:
         run: npm run build:amo
 
   e2e:
-    name: e2e (${{ matrix.firefox }}, ${{ matrix.shard }}/3${{ matrix.os == 'macos-latest' && ', macOS' || '' }})
+    name: e2e (${{ matrix.firefox }}, ${{ matrix.shard }}/3${{ matrix.os == 'macos-latest' && ', macOS' || matrix.os == 'windows-latest' && ', Windows' || '' }})
     needs: gate-result
     if: ${{ !cancelled() && needs.gate-result.outputs.passed != 'true' }}
     runs-on: ${{ matrix.os }}
@@ -106,13 +106,29 @@ jobs:
           - os: macos-latest
             firefox: release
             shard: 3
+          - os: windows-latest
+            firefox: release
+            shard: 1
+          - os: windows-latest
+            firefox: release
+            shard: 2
+          - os: windows-latest
+            firefox: release
+            shard: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
+      # The e2e script uses $(...) and ${VAR:-default}, which cmd, npm's default script shell on
+      # Windows, does not expand.
+      - name: Run npm scripts in Git Bash
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'npm_config_script_shell=C:\Program Files\Git\bin\bash.exe' >> "$GITHUB_ENV"
       - run: npm ci
+        shell: bash
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/foxleash-firefox
@@ -122,9 +138,11 @@ jobs:
       # A limit of its own, inside the job's 20 minutes, ends a hung run with SIGTERM so that the
       # test reporter prints what was running. macOS has no GNU timeout (Homebrew's coreutils
       # installs it as gtimeout); without either, the job's limit and --test-timeout bound the run.
+      # So too on Windows, where Git Bash's own timeout would be found, but a TERM is a hard kill
+      # there, so the reporter would print nothing.
       - shell: bash
         run: |
-          if LIMIT=$(command -v timeout || command -v gtimeout); then
+          if [ "$RUNNER_OS" != Windows ] && LIMIT=$(command -v timeout || command -v gtimeout); then
             "$LIMIT" --signal=TERM --kill-after=30s 15m npm run e2e
           else
             npm run e2e

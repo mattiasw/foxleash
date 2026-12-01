@@ -180,7 +180,8 @@ describe("screenshot in real Firefox", () => {
     assert.equal(result.images.length, 1);
     const saved = await readFile(file);
     assert.deepEqual([...saved.subarray(0, 8)], PNG_SIGNATURE);
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    // Windows has no such mode bits: a saved file takes its folder's permissions there.
+    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
 
     const again = await harness.refused(saving, "screenshot", { tabId: tab, saveTo: "shot.png" });
     assert.ok(again.includes("already exists"), again);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -16,12 +16,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EXTENSION_ID, type TabInfo } from "@foxleash/protocol";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { readHostFiles, resolveHostFilesDir } from "../apps/server/src/host-files.ts";
+import { asciiLower, localAppDataOf, osHomeOf } from "../apps/server/src/platform.ts";
+import { readRegistryDefault } from "../apps/server/src/registry.ts";
+import { systemToolPath } from "../apps/server/src/run-command.ts";
 import { UNTRUSTED_FRAME } from "../apps/server/src/tools.ts";
+import { NATIVE_HOST_KEY, windowsHostPaths } from "../apps/server/src/windows-setup.ts";
 import { ensureFirefox } from "../bin/install-firefox.ts";
 import {
   describeOutput,
   type Firefox,
   isRecord,
+  killTreeSync,
   type LaunchOptions,
   launchFirefox,
   PAGE_TIMEOUT_MS,
@@ -55,6 +61,13 @@ export const TEMP_ROOT_PREFIX = "fh-e2e-";
 const LONGEST_SOCKET_TAIL = join(`${TEMP_ROOT_PREFIX}XXXXXX`, "run", "foxleash", "2147483647.sock");
 // ps reads one process; a few seconds is ample.
 const PS_TIMEOUT_MS = 5_000;
+// PowerShell's first start on a fresh Windows machine can take seconds.
+const CIM_TIMEOUT_MS = 30_000;
+/**
+ * The test's LOCALAPPDATA on Windows, under the temp root: setup then installs and Firefox starts
+ * the host through a path with `&`, `^`, a space and a letter outside ASCII.
+ */
+const WINDOWS_LOCAL_APP_DATA = "R&D^é x";
 const SOCKET_NAME = /^[1-9][0-9]*\.sock$/;
 const TAIL_BYTES = 8 * 1024;
 const POLL_MS = 100;
@@ -206,12 +219,19 @@ export function createHarness(): Harness {
   mkdirSync(downloads);
   mkdirSync(run, { mode: 0o700 });
   mkdirSync(profile);
-  const env = childEnv(home, run);
+  const localAppData =
+    process.platform === "win32" ? join(root, WINDOWS_LOCAL_APP_DATA) : undefined;
+  if (localAppData !== undefined) mkdirSync(localAppData);
+  const env = childEnv(home, run, localAppData);
 
   // Recorded before their first fallible step, so close() can always reach them.
   const sessions: Session[] = [];
   const firefoxes: Firefox[] = [];
   const hostPids = new Set<number>();
+  // Windows: the manifest install() registered, and what is known of the processes behind the
+  // account's host files, which never changes for one file (a new host writes a new file).
+  let registeredManifest: string | undefined;
+  const settledHosts = new Map<string, SettledHost>();
   // A setup hook that times out gets its after() hook at once, while its own awaits run on.
   let closed = false;
 
@@ -321,6 +341,22 @@ export function createHarness(): Harness {
 
   async function waitForHost(): Promise<number> {
     const deadline = Date.now() + HOST_TIMEOUT_MS;
+    if (process.platform === "win32") {
+      for (;;) {
+        const lookup = await newestWindowsHost(settledHosts);
+        if (lookup.pid !== undefined) {
+          hostPids.add(lookup.pid);
+          return lookup.pid;
+        }
+        if (Date.now() > deadline) {
+          throw new Error(
+            `no foxleash host of ${MAIN} wrote its file in ${lookup.dir} within ${HOST_TIMEOUT_MS} ms; ` +
+              `skipped: ${lookup.skipped.join("; ") || "none"}${diagnostics()}`,
+          );
+        }
+        await sleep(POLL_MS);
+      }
+    }
     const socketDir = join(run, "foxleash");
     for (;;) {
       const pid = newestHost(socketDir);
@@ -345,6 +381,15 @@ export function createHarness(): Harness {
       `${extensionDir} holds no built extension: run npm run build`,
     );
     const binary = await ensureFirefox();
+    if (registeredManifest !== undefined) {
+      // Firefox reads the manifest's path from this key, whatever LOCALAPPDATA says.
+      const named = await readRegistryDefault(NATIVE_HOST_KEY, { env: process.env });
+      assert.equal(
+        named,
+        registeredManifest,
+        `${NATIVE_HOST_KEY} names ${named ?? "no manifest"}, not the one install() registered, so Firefox would start another host`,
+      );
+    }
     assertOpen();
     const firefox = await launchFirefox({
       binary,
@@ -391,6 +436,16 @@ export function createHarness(): Harness {
 
     install() {
       assertOpen();
+      if (localAppData !== undefined) {
+        const osHome = osHomeOf();
+        assert.equal(
+          localAppDataOf(env, osHome),
+          localAppData,
+          `install would ignore the test's LOCALAPPDATA ${localAppData} and write into ` +
+            `${localAppDataOf(env, osHome)}: setup takes LOCALAPPDATA only as a normalized long ` +
+            `drive path inside the account's profile, ${osHome}, so the test root must lie there`,
+        );
+      }
       const result = spawnSync(
         process.execPath,
         [MAIN, "install", "--no-claude", "--no-extension"],
@@ -405,6 +460,9 @@ export function createHarness(): Harness {
         0,
         `foxleash install --no-claude --no-extension failed (${result.error?.message ?? `status ${result.status}`}):\n${result.stdout}${result.stderr}`,
       );
+      if (localAppData !== undefined) {
+        registeredManifest = windowsHostPaths(localAppData).manifest;
+      }
     },
 
     startFirefox,
@@ -691,8 +749,15 @@ export function createHarness(): Harness {
       for (const session of sessions) await step(() => session.close());
       for (const firefox of firefoxes) await step(() => firefox.close());
       // Normally gone already, with Firefox's group or when its stdin ended.
-      for (const pid of hostPids) await step(() => killHostIfOurs(pid, run));
-      await step(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+      for (const pid of hostPids) {
+        await step(() =>
+          process.platform === "win32" ? killWindowsHostIfOurs(pid) : killHostIfOurs(pid, run),
+        );
+      }
+      // Windows keeps an ended process's files locked for a moment.
+      const retries =
+        process.platform === "win32" ? { maxRetries: 10, retryDelay: 200 } : { maxRetries: 3 };
+      await step(() => rmSync(root, { recursive: true, force: true, ...retries }));
       if (errors.length > 0) throw errors[0];
     },
   };
@@ -729,15 +794,25 @@ export async function stillPending(promise: Promise<unknown>, ms: number): Promi
  * build.
  */
 function tempBase(): string {
+  // Windows has no socket path to fit. Its temp folder can be an 8.3 path (C:\Users\RUNNER~1\...),
+  // which setup does not take as LOCALAPPDATA; only the native realpath expands it.
+  if (process.platform === "win32") return realpathSync.native(tmpdir());
   const base = realpathSync(tmpdir());
   const longest = join(base, LONGEST_SOCKET_TAIL);
   return Buffer.byteLength(longest) <= MAX_SOCKET_PATH_BYTES ? base : realpathSync("/tmp");
 }
 
-function childEnv(home: string, run: string): Record<string, string> {
+function childEnv(
+  home: string,
+  run: string,
+  localAppData: string | undefined,
+): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[name] = value;
+    if (value === undefined) continue;
+    // Windows names variables in any case, so the child must get one LOCALAPPDATA only.
+    if (localAppData !== undefined && name.toUpperCase() === "LOCALAPPDATA") continue;
+    env[name] = value;
   }
   return {
     ...env,
@@ -747,6 +822,7 @@ function childEnv(home: string, run: string): Record<string, string> {
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local", "state"),
+    ...(localAppData === undefined ? {} : { LOCALAPPDATA: localAppData }),
   };
 }
 
@@ -851,6 +927,156 @@ function killHostIfOurs(pid: number, run: string): void {
   } catch (error: unknown) {
     if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
   }
+}
+
+/** What a host file's process turned out to be, once that can no longer change. */
+type SettledHost = { kind: "gone" } | { kind: "foreign"; commandLine: string | undefined };
+
+interface WindowsHostLookup {
+  /** The newest host file's pid whose process runs this checkout's host. */
+  pid: number | undefined;
+  dir: string;
+  /** The newer files passed over, with why. */
+  skipped: string[];
+}
+
+/**
+ * The account's own host folder on Windows, which every test file of a run shares, so killed
+ * hosts leave files behind and their pids get reused: a file whose process is gone or runs
+ * anything but this checkout's host is skipped. `settled` keeps those verdicts across lookups; a
+ * host that is ours is checked again each time, since it can end with its Firefox.
+ */
+async function newestWindowsHost(settled: Map<string, SettledHost>): Promise<WindowsHostLookup> {
+  const { dir, parent } = resolveHostFilesDir(osHomeOf());
+  const { entries } = readHostFiles({ dir, parent });
+  const ours = new Set<string>();
+  const unsettled = entries.filter((entry) => !settled.has(hostKey(entry)));
+  if (unsettled.length > 0) {
+    // One query for every file, not one per pid: a powershell start takes about a second.
+    const processes = new Map((await windowsProcesses()).map((found) => [found.pid, found]));
+    for (const entry of unsettled) {
+      const found = processes.get(entry.pid);
+      if (found === undefined) settled.set(hostKey(entry), { kind: "gone" });
+      else if (isOurWindowsHost(found.commandLine)) ours.add(hostKey(entry));
+      else settled.set(hostKey(entry), { kind: "foreign", commandLine: found.commandLine });
+    }
+  }
+  const skipped: string[] = [];
+  for (const entry of entries) {
+    if (ours.has(hostKey(entry))) return { pid: entry.pid, dir, skipped };
+    const verdict = settled.get(hostKey(entry));
+    skipped.push(
+      verdict?.kind === "foreign"
+        ? `pid ${entry.pid} runs ${verdict.commandLine ?? "a command line it cannot read"}`
+        : `pid ${entry.pid} is gone`,
+    );
+  }
+  return { pid: undefined, dir, skipped };
+}
+
+function hostKey(entry: { pid: number; mtimeMs: number }): string {
+  return `${entry.pid}:${entry.mtimeMs}`;
+}
+
+/**
+ * From source the launcher names this checkout's main.ts literally
+ * (`"<node>" "<main>" host`). NTFS folds the case of ASCII letters only.
+ */
+function isOurWindowsHost(commandLine: string | undefined): boolean {
+  if (commandLine === undefined) return false;
+  const line = asciiLower(commandLine.trimEnd());
+  const mains = [MAIN];
+  try {
+    mains.push(realpathSync.native(MAIN));
+  } catch {
+    // MAIN as written is still checked.
+  }
+  return mains.some((main) => line.endsWith(asciiLower(`"${main}" host`)));
+}
+
+/** Ends `pid`'s tree only while it still runs this checkout's host. */
+async function killWindowsHostIfOurs(pid: number): Promise<void> {
+  // The host's job object ends with Firefox, so this is normally a no-op after the Firefox kill.
+  const [found] = await windowsProcesses(pid);
+  if (found !== undefined && isOurWindowsHost(found.commandLine)) killTreeSync(pid);
+}
+
+export interface WindowsProcess {
+  pid: number;
+  parent: number;
+  workingSetBytes: number;
+  commandLine: string | undefined;
+}
+
+/**
+ * Every process on Windows, or only `pid`, from one CIM Win32_Process query through
+ * powershell.exe. A query that fails, times out or prints anything but the JSON throws.
+ */
+export async function windowsProcesses(pid?: number): Promise<WindowsProcess[]> {
+  if (pid !== undefined && !(Number.isSafeInteger(pid) && pid > 0)) {
+    throw new Error(`not a process id: ${pid}`);
+  }
+  const query = `the CIM query for ${pid === undefined ? "every process" : `process ${pid}`}`;
+  const powershell = systemToolPath(process.env, "WindowsPowerShell\\v1.0\\powershell.exe");
+  if (powershell === undefined) {
+    throw new Error(`${query} cannot run: SystemRoot names no Windows folder for powershell.exe`);
+  }
+  // No double quote: Node quotes the argument with them.
+  const script =
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+    `Get-CimInstance Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId=${pid}'`}` +
+    " | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress";
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(
+      powershell,
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        encoding: "utf8",
+        timeout: CIM_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, out, stderr) => {
+        if (error === null) {
+          resolve(out);
+          return;
+        }
+        reject(new Error(`${query} failed: ${error.message} ${stderr.trim()}`, { cause: error }));
+      },
+    );
+  });
+  return parseWindowsProcesses(stdout, query);
+}
+
+function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] {
+  // trim() also drops the byte order mark PowerShell's UTF-8 output can start with.
+  const text = stdout.trim();
+  if (text === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error: unknown) {
+    throw new Error(`${query} printed no JSON: ${text.slice(0, 500)}`, { cause: error });
+  }
+  // Windows PowerShell does not wrap a single result in an array.
+  const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  return items.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.ProcessId !== "number" ||
+      typeof item.ParentProcessId !== "number" ||
+      typeof item.WorkingSetSize !== "number" ||
+      !(item.CommandLine === null || typeof item.CommandLine === "string")
+    ) {
+      throw new Error(`${query} printed an unexpected process: ${JSON.stringify(item)}`);
+    }
+    return {
+      pid: item.ProcessId,
+      parent: item.ParentProcessId,
+      workingSetBytes: item.WorkingSetSize,
+      commandLine: item.CommandLine ?? undefined,
+    };
+  });
 }
 
 /**

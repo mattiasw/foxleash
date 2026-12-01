@@ -7,6 +7,8 @@ import { after, before, describe, test } from "node:test";
 import { promisify } from "node:util";
 import type { ProbeCheck } from "@foxleash/protocol";
 import { Bridge } from "../apps/server/src/bridge.ts";
+import { resolveHostFilesDir } from "../apps/server/src/host-files.ts";
+import { osHomeOf } from "../apps/server/src/platform.ts";
 import { resolveSocketDir } from "../apps/server/src/socket-dir.ts";
 import { SERVER_VERSION } from "../apps/server/src/version.ts";
 import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
@@ -195,16 +197,8 @@ describe("foxleash probe, in real Firefox", () => {
   async function probeFilledIn(path: string, prepare?: string): Promise<unknown[]> {
     await firefox.saveLogin(fixtures.site, AUTOFILL_LOGIN.username, AUTOFILL_LOGIN.password);
     try {
-      const uid = process.getuid?.();
-      assert.ok(uid !== undefined);
       // A client of the native host's socket in a session of its own, as any program can be.
-      const bridge = new Bridge({
-        socketDir: resolveSocketDir(harness.env, uid).dir,
-        uid,
-        version: SERVER_VERSION,
-        session: randomUUID(),
-        log: () => {},
-      });
+      const bridge = ownBridge();
       try {
         // tab_open makes the tab active: login autofill waits for a visible document.
         const tabId = tabOf(await bridge.call("tab_open", {})).id;
@@ -238,6 +232,20 @@ describe("foxleash probe, in real Firefox", () => {
     } finally {
       await firefox.removeLogins();
     }
+  }
+
+  /**
+   * A Bridge where `foxleash mcp` finds the host: the run's socket folder, or on Windows the
+   * account's own host folder.
+   */
+  function ownBridge(): Bridge {
+    const common = { version: SERVER_VERSION, session: randomUUID(), log: () => {} };
+    if (process.platform === "win32") {
+      return new Bridge({ pipe: resolveHostFilesDir(osHomeOf()), ...common });
+    }
+    const uid = process.getuid?.();
+    assert.ok(uid !== undefined);
+    return new Bridge({ socketDir: resolveSocketDir(harness.env, uid).dir, uid, ...common });
   }
 
   function find(check: string, target: string, strategy: string): ProbeCheck {

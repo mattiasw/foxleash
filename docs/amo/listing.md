@@ -69,7 +69,7 @@ Foxleash
 
 ## Summary
 
-Lets an AI agent on your computer, such as Claude Code, use your own Firefox for you: it opens tabs, and reads pages, clicks, types and fills in forms on the sites you approve. Needs the Foxleash program on the same computer. Runs on Linux and macOS.
+Lets an AI agent on your computer, such as Claude Code, use your own Firefox: it opens tabs, and reads pages, clicks, types and fills in forms on sites you approve. Needs the Foxleash program on the same computer. Runs on Linux, macOS and Windows.
 
 ## Description
 
@@ -77,7 +77,7 @@ Foxleash lets an AI agent on your own computer, such as Claude Code, use your Fi
 
 Install steps, the full list of tools and every safeguard with its exceptions are in the project on GitHub: https://github.com/mattiasw/foxleash
 
-Foxleash needs two things on the same computer: the Foxleash program, which needs Node.js 24 or later, and an AI agent. It runs on Linux and macOS, with Firefox desktop 153 or later. macOS is less tested than Linux; please report a problem there on GitHub. When you install the extension, it opens a page that shows the command that installs the program and whether the program is connected.
+Foxleash needs two things on the same computer: the Foxleash program, which needs Node.js 24 or later, and an AI agent. It runs on Linux, macOS and Windows, with Firefox desktop 153 or later. macOS and Windows are less tested than Linux; please report a problem there on GitHub. When you install the extension, it opens a page that shows the command that installs the program and whether the program is connected.
 
 The main risk: Foxleash acts in your logged-in browser, and a web page can contain instructions aimed at the AI model, such as an instruction to send the contents of the page somewhere. This is called prompt injection. Models can be fooled by these, and no defense is complete.
 
@@ -138,7 +138,7 @@ Firefox for Android: not supported.
 
 The native messaging host is the foxleash program (apps/server/): not extension code, not in the source archive, but in the same public repository, https://github.com/mattiasw/foxleash
 
-To test: Linux or macOS, Node.js 24 or later and an MCP client such as Claude Code; npx foxleash setup installs the program. Foxleash needs no account.
+To test: Linux, macOS or Windows, Node.js 24 or later and an MCP client such as Claude Code; npx foxleash setup installs the program (npx.cmd foxleash setup on Windows). Foxleash needs no account.
 
 ## Data collection and handling
 
@@ -172,8 +172,8 @@ A web page can fool the agent, and no defense is complete. Foxleash's safeguards
 
 ## Compatibility
 
-Foxleash works on Firefox desktop 153 or later (`gecko.strict_min_version` `153.0`), on Linux
-and macOS: the local program runs on those two.
+Foxleash works on Firefox desktop 153 or later (`gecko.strict_min_version` `153.0`), on Linux,
+macOS and Windows: the local program runs on those three.
 
 It does not work on Firefox for Android. Firefox for Android has no `nativeMessaging` or
 `tabGroups` API, and there is no local Foxleash program for the extension to talk to.

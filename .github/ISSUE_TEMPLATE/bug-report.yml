@@ -55,13 +55,14 @@ body:
         - Flatpak
         - An archive from mozilla.org
         - A disk image (.dmg) from mozilla.org
+        - An installer (.exe) from mozilla.org
         - Homebrew
         - Not sure
   - type: input
     id: os
     attributes:
       label: Operating system and version
-      description: "Give the system and its version: the Linux distribution, or the macOS version."
+      description: "Give the system and its version: the Linux distribution, the macOS version or the Windows version."
       placeholder: Ubuntu 26.04
   - type: input
     id: mcp-client

@@ -1,16 +1,18 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { connect as connectTcp } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EXTENSION_ID } from "@foxleash/protocol";
+import { systemToolPath } from "../apps/server/src/run-command.ts";
 
 /**
- * Firefox's own lifetime, enforced by a watchdog inside its process group (LIFETIME_WRAPPER).
- * Above the sum of a test file's deadlines (the longest: setup hook 120 s, eight tests at 60 s
- * and one at 90 s, teardown hook 60 s = 750 s), so it never cuts a slow run short. It fires
- * only when the harness could not clean up, for example when node was killed with SIGKILL and
- * none of its handlers ran.
+ * Firefox's own lifetime, enforced by a watchdog inside its process group (LIFETIME_WRAPPER), and
+ * on Windows, which has neither `sh` nor process groups, by a timer in node that ends Firefox's
+ * process tree. Above the sum of a test file's deadlines (the longest: setup hook 120 s, eight
+ * tests at 60 s and one at 90 s, teardown hook 60 s = 750 s), so it never cuts a slow run short.
+ * It fires only when the harness could not clean up. The `sh` watchdog also fires when node was
+ * killed with SIGKILL and none of its handlers ran; the Windows timer dies with node.
  */
 export const FIREFOX_LIFETIME_SECONDS = 900;
 
@@ -34,6 +36,7 @@ const LISTEN_TIMEOUT_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 const CLOSE_TIMEOUT_MS = 5_000;
+const TASKKILL_TIMEOUT_MS = 10_000;
 /** How long a page may take to load, or to show what a test waits for. */
 export const PAGE_TIMEOUT_MS = 15_000;
 /** WebDriver key values for the keys tests press with `keys`. */
@@ -410,39 +413,35 @@ export async function launchFirefox({
     mkdirSync(join(profileDir, "chrome"), { recursive: true });
     writeFileSync(join(profileDir, "chrome", "userChrome.css"), HIDE_REMOTE_CONTROL);
   }
-  const child = spawn(
-    "sh",
-    [
-      "-c",
-      LIFETIME_WRAPPER,
-      "foxleash-e2e",
-      String(lifetimeSeconds),
-      binary,
-      ...(headless ? ["--headless"] : []),
-      "--no-remote",
-      "--profile",
-      profileDir,
-      "--remote-debugging-port=0",
-      "--marionette",
-      // WebDriver may open and script extension pages only with system access. Firefox 159 and
-      // later also need MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 in their environment (set below).
-      "--remote-allow-system-access",
-    ],
-    {
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      // No crash reporter: its helper process puts itself in a session and process group of its
-      // own, out of reach of the group kill and the watchdog, and a crash would write a minidump
-      // outside the throwaway profile and try to upload it.
-      env: {
-        ...env,
-        MOZ_CRASHREPORTER_DISABLE: "1",
-        MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1",
-        // Firefox then draws on the X display in DISPLAY, also when started from a Wayland session.
-        ...(headless ? {} : { MOZ_ENABLE_WAYLAND: "0" }),
-      },
-    },
-  );
+  const firefoxArgs = [
+    ...(headless ? ["--headless"] : []),
+    "--no-remote",
+    "--profile",
+    profileDir,
+    "--remote-debugging-port=0",
+    "--marionette",
+    // WebDriver may open and script extension pages only with system access. Firefox 159 and
+    // later also need MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 in their environment (set below).
+    "--remote-allow-system-access",
+  ];
+  // No crash reporter: its helper process puts itself in a session and process group of its own,
+  // out of reach of the group kill and the watchdog, and a crash would write a minidump outside
+  // the throwaway profile and try to upload it.
+  const firefoxEnv = {
+    ...env,
+    MOZ_CRASHREPORTER_DISABLE: "1",
+    MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1",
+    // Firefox then draws on the X display in DISPLAY, also when started from a Wayland session.
+    ...(headless ? {} : { MOZ_ENABLE_WAYLAND: "0" }),
+  };
+  const child =
+    process.platform === "win32"
+      ? spawnWindowsFirefox(binary, firefoxArgs, firefoxEnv, lifetimeSeconds)
+      : spawn(
+          "sh",
+          ["-c", LIFETIME_WRAPPER, "foxleash-e2e", String(lifetimeSeconds), binary, ...firefoxArgs],
+          { detached: true, stdio: ["ignore", "pipe", "pipe"], env: firefoxEnv },
+        );
   track(child);
 
   const stdoutTail = tailBuffer();
@@ -1070,6 +1069,35 @@ function buildUserJs(
     .join("");
 }
 
+/**
+ * Starts Firefox on Windows, which has neither `sh` nor process groups: the binary itself, with a
+ * timer for its lifetime. Unlike the `sh` watchdog the timer dies with node; Firefox runs each
+ * native host in a job object that ends with Firefox, so no host outlives it.
+ */
+function spawnWindowsFirefox(
+  binary: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  lifetimeSeconds: number,
+): ChildProcess {
+  // Without it firefox.exe may hand over to the browser process and exit at once.
+  const child = spawn(binary, [...args, "--wait-for-browser"], {
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
+  const watchdog = setTimeout(() => {
+    try {
+      killGroupSync(child);
+    } catch (error: unknown) {
+      process.stderr.write(`Could not end Firefox after its lifetime: ${messageOf(error)}\n`);
+    }
+  }, lifetimeSeconds * 1000);
+  watchdog.unref();
+  child.once("exit", () => clearTimeout(watchdog));
+  return child;
+}
+
 // Every launched group, killed by the exit and signal handlers below while it is running.
 const running = new Set<ChildProcess>();
 
@@ -1105,14 +1133,48 @@ function removeHandlers(): void {
   process.off("SIGTERM", onSignal);
 }
 
-/** Kills Firefox's whole process group: Firefox, its content processes and the watchdog. */
+/**
+ * Kills Firefox's whole process group: Firefox, its content processes and the watchdog. On
+ * Windows it ends Firefox's process tree instead, while Firefox still runs.
+ */
 export function killGroupSync(child: ChildProcess): void {
   // No pid: the spawn itself failed, so there is no group to kill.
   if (child.pid === undefined) return;
+  if (process.platform === "win32") {
+    // An exited process's pid may already name another process, and taskkill /T finds the
+    // children only through a live parent.
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    killTreeSync(child.pid);
+    return;
+  }
   try {
     process.kill(-child.pid, "SIGKILL");
   } catch (error: unknown) {
     if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+  }
+}
+
+/**
+ * Ends a Windows process and its descendants with taskkill. Its exit status is ignored: taskkill
+ * /T also fails when a child exits while the tree is being ended, so whether the process ended is
+ * the caller's to check. Throws only when taskkill cannot be run.
+ */
+export function killTreeSync(pid: number): void {
+  const taskkill = systemToolPath(process.env, "taskkill.exe");
+  if (taskkill === undefined) {
+    throw new Error(
+      `Cannot end process ${pid}: SystemRoot names no Windows folder for taskkill.exe`,
+    );
+  }
+  const result = spawnSync(taskkill, ["/pid", String(pid), "/T", "/F"], {
+    encoding: "utf8",
+    timeout: TASKKILL_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  if (result.error !== undefined) {
+    throw new Error(`${taskkill} /pid ${pid} /T /F failed: ${result.error.message}`, {
+      cause: result.error,
+    });
   }
 }
 

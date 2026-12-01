@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
   ADDON_PAGE_URL,
+  npxCommand,
   OLDEST_SERVED_PROTOCOL,
   PROTOCOL_VERSION,
   protocolMismatch,
-  UPDATE_COMMAND,
+  updateCommandFor,
 } from "@foxleash/protocol";
 import { SERVER_VERSION } from "../apps/server/src/version.ts";
 import { type Firefox, isRecord, pollUntil } from "./firefox.ts";
@@ -20,8 +21,7 @@ import {
 } from "./harness.ts";
 
 // Copied from apps/server/src/bridge.ts, where it is private.
-const NO_HOST =
-  "No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run `npx foxleash doctor` (in a Foxleash checkout, `npm run doctor`) if it still fails.";
+const NO_HOST = `No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run \`${npxCommand(process.platform, "foxleash doctor")}\` (in a Foxleash checkout, \`npm run doctor\`) if it still fails.`;
 
 // Copied from apps/extension/src/program-status.ts, which the e2e type check cannot load.
 const TOO_OLD =
@@ -206,7 +206,7 @@ describe("with a program too old for the extension", () => {
   }, async () => {
     const settings = await harness.settingsPage();
     const place = await waitForProgram(firefox, settings, TOO_OLD);
-    assert.equal(place.updateCommand, UPDATE_COMMAND);
+    assert.equal(place.updateCommand, updateCommandFor(process.platform));
     assert.equal(place.updateHidden, false);
     assert.equal(place.setupHidden, true);
     assert.equal(place.addonUpdateHidden, true);

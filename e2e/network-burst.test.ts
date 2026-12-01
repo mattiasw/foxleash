@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_NETWORK_BODY_FIELDS, type NetworkRequestRead, type TabInfo } from "@foxleash/protocol";
-import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
+import { type Firefox, isRecord, killTreeSync, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
 import {
   createHarness,
@@ -14,6 +14,8 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  type WindowsProcess,
+  windowsProcesses,
 } from "./harness.ts";
 
 const SINK = "/api/burst-sink";
@@ -42,6 +44,11 @@ const CALL_TIMEOUT_MS = 30_000;
 const BURST_DEADLINE_MS = 30_000;
 const PAUSE_MS = 100;
 const MEMORY_SAMPLE_MS = 500;
+/**
+ * On Windows each sample starts powershell.exe for a CIM query, which takes about a second of a
+ * core while the tests time tool calls.
+ */
+const WINDOWS_MEMORY_SAMPLE_MS = 5_000;
 /**
  * Counts memory that processes share once for each, so it reads high: it is there to stop a
  * runaway, not to measure.
@@ -193,7 +200,8 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
       const bytes = await firefox.evaluate(context, `buildJson(${JSON_BYTES})`);
       assert.ok(typeof bytes === "number" && bytes >= JSON_BYTES, String(bytes));
       // The shaping of these bodies holds the background up: the most a backlog can build up.
-      const watch = watchProcess(pid);
+      // Only a diagnostic, which Windows cannot sample often enough to give.
+      const watch = process.platform === "win32" ? undefined : watchProcess(pid);
       try {
         assert.equal(
           await firefox.evaluate(context, `fetchBurst(${BURST}, ${FETCH_EVERY_MS})`),
@@ -201,7 +209,7 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
         );
         await listTabsDuring(t, context, 0, INSIDE_LIMIT_MS);
       } finally {
-        reportGrowth(t, watch.stop());
+        if (watch !== undefined) reportGrowth(t, watch.stop());
       }
       const bodies = (await readSink(tab, BURST)).map(({ requestBody }) => requestBody);
       const shaped = bodies.filter((body) => body?.kind === "json");
@@ -220,7 +228,11 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
     }
   });
 
-  test("a burst of many-name form posts from a tab outside the session leaves the extension's process its memory", async (t) => {
+  test("a burst of many-name form posts from a tab outside the session leaves the extension's process its memory", {
+    skip:
+      process.platform === "win32" &&
+      `its measurement samples the extension's process every ${PROCESS_SAMPLE_MS} ms, and on Windows one sample is a CIM query that takes about a second`,
+  }, async (t) => {
     const guard = guardOf(memory);
     guard.resetPeak();
     try {
@@ -451,20 +463,45 @@ function requestsOf(value: unknown): NetworkRequestRead[] {
  * bounded as it should be cannot take the machine down.
  */
 function startMemoryGuard(pid: number): MemoryGuard {
+  const windows = process.platform === "win32";
   let peak = 0;
   let fired = false;
-  const timer = setInterval(sample, MEMORY_SAMPLE_MS);
+  let stopped = false;
+  let querying = false;
+  const timer = windows
+    ? setInterval(sampleWindows, WINDOWS_MEMORY_SAMPLE_MS)
+    : setInterval(sample, MEMORY_SAMPLE_MS);
   return {
     peakMib: () => Math.round(peak),
     resetPeak: () => {
       peak = 0;
     },
     fired: () => fired,
-    stop: () => clearInterval(timer),
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
   };
 
   function sample(): void {
-    const mib = treeMemoryMib(pid);
+    record(treeMemoryMib(pid));
+  }
+
+  // Never two queries at once. Not caught: a failed query surfaces as an unhandled rejection, as
+  // a failed ps throws, so sampling never stops early on a failure.
+  function sampleWindows(): void {
+    if (querying) return;
+    querying = true;
+    void windowsProcesses()
+      .then((listed) => {
+        if (!stopped) record(treeMemoryMib(pid, windowsStatuses(listed)));
+      })
+      .finally(() => {
+        querying = false;
+      });
+  }
+
+  function record(mib: number | undefined): void {
     // Gone: from now on its id can name another process, which is never sampled or killed.
     if (mib === undefined) {
       clearInterval(timer);
@@ -474,6 +511,10 @@ function startMemoryGuard(pid: number): MemoryGuard {
     if (mib <= MEMORY_LIMIT_MIB) return;
     fired = true;
     clearInterval(timer);
+    if (windows) {
+      killTreeSync(pid);
+      return;
+    }
     try {
       // Firefox leads its own process group (see killGroupSync in firefox.ts).
       process.kill(-pid, "SIGKILL");
@@ -484,11 +525,13 @@ function startMemoryGuard(pid: number): MemoryGuard {
 }
 
 /**
- * The memory of the process and its descendants in MiB, resident and (on Linux) swapped out;
- * undefined once it is gone.
+ * The memory of the process and its descendants in MiB, resident and (on Linux) swapped out, or
+ * their working sets on Windows; undefined once it is gone.
  */
-function treeMemoryMib(root: number): number | undefined {
-  const processes = process.platform === "darwin" ? listedStatuses(["-A"]) : procStatuses();
+function treeMemoryMib(
+  root: number,
+  processes = process.platform === "darwin" ? listedStatuses(["-A"]) : procStatuses(),
+): number | undefined {
   if (!processes.has(root)) return undefined;
   const children = new Map<number, number[]>();
   for (const [pid, { parent }] of processes) {
@@ -511,9 +554,16 @@ interface ProcessStatus {
   parent: number;
   /**
    * Resident and, on Linux, swapped out: under memory pressure a runaway grows in swap. macOS
-   * gives no swap figure.
+   * gives no swap figure. On Windows the working set, what of the process is in memory now.
    */
   kb: number;
+}
+
+/** The processes one CIM query listed on Windows, which has neither /proc nor ps. */
+function windowsStatuses(listed: readonly WindowsProcess[]): Map<number, ProcessStatus> {
+  return new Map(
+    listed.map(({ pid, parent, workingSetBytes }) => [pid, { parent, kb: workingSetBytes / 1024 }]),
+  );
 }
 
 function procStatuses(): Map<number, ProcessStatus> {

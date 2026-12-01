@@ -6,6 +6,8 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DEFAULT_BLOCKLIST } from "../apps/extension/src/default-blocklist.ts";
 import { Bridge } from "../apps/server/src/bridge.ts";
+import { resolveHostFilesDir } from "../apps/server/src/host-files.ts";
+import { osHomeOf } from "../apps/server/src/platform.ts";
 import { resolveSocketDir } from "../apps/server/src/socket-dir.ts";
 import { SERVER_VERSION } from "../apps/server/src/version.ts";
 import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
@@ -276,14 +278,15 @@ describe("session end in real Firefox", () => {
 
   /** A connection whose requests name `session`, as an MCP server that kept its id would. */
   function connectAs(session: string): Bridge {
-    const uid = process.getuid?.() ?? 0;
-    const bridge = new Bridge({
-      socketDir: resolveSocketDir(harness.env, uid).dir,
-      uid,
-      version: SERVER_VERSION,
-      session,
-      log: () => {},
-    });
+    const common = { version: SERVER_VERSION, session, log: () => {} };
+    let bridge: Bridge;
+    if (process.platform === "win32") {
+      // Where `foxleash mcp` finds hosts on Windows: the account's own host folder.
+      bridge = new Bridge({ pipe: resolveHostFilesDir(osHomeOf()), ...common });
+    } else {
+      const uid = process.getuid?.() ?? 0;
+      bridge = new Bridge({ socketDir: resolveSocketDir(harness.env, uid).dir, uid, ...common });
+    }
     bridges.push(bridge);
     return bridge;
   }

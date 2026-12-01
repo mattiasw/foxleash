@@ -6,8 +6,9 @@
 // bin/firefox-esr-version.json for the ESR. FOXLEASH_E2E_FIREFOX=esr selects the ESR; unset,
 // empty or release selects the release. Each is plain JSON so CI can key its cache on hashFiles()
 // of it. Each is raised by hand, as its own change (ADR 0003, ADR 0076); docs/development.md says
-// how. The sha256 (and the release pin's macSha256, for the macOS disk image) comes from
-// Mozilla's SHA256SUMS for that release, never from the downloaded file.
+// how. The sha256 (and the release pin's macSha256, for the macOS disk image, and winSha256, for
+// the Windows installer) comes from Mozilla's SHA256SUMS for that release, never from the
+// downloaded file.
 //
 // Usage: node bin/install-firefox.ts   (prints the Firefox binary path)
 //        FOXLEASH_E2E_FIREFOX=esr node bin/install-firefox.ts
@@ -37,6 +38,8 @@ export interface Pin {
   sha256: string;
   /** The macOS disk image's; only a pin the macOS suite runs on has one. */
   macSha256?: string;
+  /** The Windows installer's; only a pin the Windows suite runs on has one. */
+  winSha256?: string;
 }
 
 export const PIN_PATHS = {
@@ -47,7 +50,10 @@ export const PIN_PATHS = {
 /** The whole download, body included. The tarball is about 85 MB. */
 export const DOWNLOAD_TIMEOUT_MS = 300_000;
 
-/** `tar -xJf` of that tarball, or each step of copying Firefox out of the macOS disk image. */
+/**
+ * `tar -xJf` of that tarball, each step of copying Firefox out of the macOS disk image, or the
+ * Windows installer's extraction.
+ */
 export const EXTRACT_TIMEOUT_MS = 180_000;
 
 /**
@@ -85,7 +91,7 @@ export async function ensureFirefox({
   platform = process.platform,
   arch = process.arch,
   download = downloadArchive,
-  extract = platform === "darwin" ? extractDmg : extractArchive,
+  extract = defaultExtract(platform),
   log = defaultLog,
 }: EnsureOptions = {}): Promise<string> {
   assertSupportedPlatform({ platform, arch });
@@ -95,7 +101,13 @@ export async function ensureFirefox({
       `${pinName} has no macSha256, so it cannot install Firefox on macOS; the ESR end-to-end tests run on Linux only.`,
     );
   }
-  const expected = platform === "darwin" ? pin.macSha256 : pin.sha256;
+  if (platform === "win32" && pin.winSha256 === undefined) {
+    throw new Error(
+      `${pinName} has no winSha256, so it cannot install Firefox on Windows; the ESR end-to-end tests run on Linux only.`,
+    );
+  }
+  const expected = expectedSha256(pin, platform);
+  const { suffix, what } = packageOf(platform);
 
   function sweep(): void {
     for (const name of sweepStaleTemps(root)) {
@@ -111,11 +123,12 @@ export async function ensureFirefox({
     return binary;
   }
 
+  // The extract folder lies in root, so a root the installer cannot take costs no download.
+  if (platform === "win32") assertExtractablePath(root);
   mkdirSync(root, { recursive: true });
   sweep();
 
   const url = archiveUrl(pin.version, platform);
-  const suffix = platform === "darwin" ? ".dmg" : ".tar.xz";
   const archive = join(root, `.download-${process.pid}-${randomBytes(6).toString("hex")}${suffix}`);
   let extractDir: string | null = null;
   try {
@@ -134,7 +147,6 @@ export async function ensureFirefox({
     extract(archive, extractDir);
     const inside = installedBinary(platform);
     if (!existsSync(join(extractDir, inside))) {
-      const what = platform === "darwin" ? "disk image" : "tarball";
       throw new Error(
         `${url} did not unpack to ${inside}; the ${what} layout changed, so bin/install-firefox.ts needs updating.`,
       );
@@ -156,9 +168,32 @@ export async function ensureFirefox({
     log(`installed Firefox ${pin.version} at ${binary}`);
     return binary;
   } finally {
-    rmSync(archive, { force: true });
-    if (extractDir !== null) rmSync(extractDir, { recursive: true, force: true });
+    // On Windows a virus scanner can hold the installer it just saw run for a moment. Node retries
+    // only a recursive removal.
+    const removal =
+      platform === "win32" ? { recursive: true, force: true, maxRetries: 10 } : undefined;
+    rmSync(archive, removal ?? { force: true });
+    if (extractDir !== null) rmSync(extractDir, removal ?? { recursive: true, force: true });
   }
+}
+
+function defaultExtract(platform: string): (archive: string, directory: string) => void {
+  if (platform === "darwin") return extractDmg;
+  if (platform === "win32") return extractWindowsInstaller;
+  return extractArchive;
+}
+
+function expectedSha256(pin: Pin, platform: string): string | undefined {
+  if (platform === "darwin") return pin.macSha256;
+  if (platform === "win32") return pin.winSha256;
+  return pin.sha256;
+}
+
+/** The download's file suffix, and what the layout check calls it. */
+function packageOf(platform: string): { suffix: string; what: string } {
+  if (platform === "darwin") return { suffix: ".dmg", what: "disk image" };
+  if (platform === "win32") return { suffix: ".exe", what: "installer" };
+  return { suffix: ".tar.xz", what: "tarball" };
 }
 
 /**
@@ -204,6 +239,7 @@ export function validatePin(pin: unknown, source = PIN_PATHS.release): Pin {
   const version: unknown = Reflect.get(pin, "version");
   const sha256: unknown = Reflect.get(pin, "sha256");
   const macSha256: unknown = Reflect.get(pin, "macSha256");
+  const winSha256: unknown = Reflect.get(pin, "winSha256");
   if (typeof version !== "string" || !/^\d+\.\d+(\.\d+)?(esr)?$/.test(version)) {
     throw new Error(
       `${source}: "version" must be a Firefox release number such as 160.0.1 or 153.7.0esr, got ${JSON.stringify(version)}.`,
@@ -214,20 +250,35 @@ export function validatePin(pin: unknown, source = PIN_PATHS.release): Pin {
       `${source}: "sha256" must be 64 lowercase hex digits (from Mozilla's releases/${version}/SHA256SUMS), got ${JSON.stringify(sha256)}.`,
     );
   }
-  if (macSha256 === undefined) return { version, sha256 };
-  if (typeof macSha256 !== "string" || !/^[0-9a-f]{64}$/.test(macSha256)) {
-    throw new Error(
-      `${source}: "macSha256" must be 64 lowercase hex digits (the line for mac/en-US/Firefox ${version}.dmg in Mozilla's releases/${version}/SHA256SUMS), got ${JSON.stringify(macSha256)}.`,
-    );
+  const validated: Pin = { version, sha256 };
+  if (macSha256 !== undefined) {
+    if (typeof macSha256 !== "string" || !/^[0-9a-f]{64}$/.test(macSha256)) {
+      throw new Error(
+        `${source}: "macSha256" must be 64 lowercase hex digits (the line for mac/en-US/Firefox ${version}.dmg in Mozilla's releases/${version}/SHA256SUMS), got ${JSON.stringify(macSha256)}.`,
+      );
+    }
+    validated.macSha256 = macSha256;
   }
-  return { version, sha256, macSha256 };
+  if (winSha256 !== undefined) {
+    if (typeof winSha256 !== "string" || !/^[0-9a-f]{64}$/.test(winSha256)) {
+      throw new Error(
+        `${source}: "winSha256" must be 64 lowercase hex digits (the line for win64/en-US/Firefox Setup ${version}.exe in Mozilla's releases/${version}/SHA256SUMS), got ${JSON.stringify(winSha256)}.`,
+      );
+    }
+    validated.winSha256 = winSha256;
+  }
+  return validated;
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox`; an empty XDG_CACHE_HOME counts as unset. */
+/**
+ * `${XDG_CACHE_HOME:-~/.cache}/foxleash-firefox`; an empty XDG_CACHE_HOME counts as unset. On
+ * Windows that is `%USERPROFILE%\.cache\foxleash-firefox`, the folder CI's cache step names
+ * `~/.cache/foxleash-firefox`.
+ */
 export function cacheRoot({
   env = process.env,
   homedir = osHomedir(),
@@ -244,9 +295,9 @@ function defaultLog(message: string): void {
 }
 
 /**
- * Only the linux-x86_64 tarball and the macOS disk image are pinned, and CI runs the macOS suite
- * only on Apple silicon. Failing loudly rather than skipping: a suite that silently does nothing
- * on some machines is a green that proves nothing.
+ * Only the linux-x86_64 tarball, the macOS disk image and the win64 installer are pinned, and CI
+ * runs the macOS suite only on Apple silicon. Failing loudly rather than skipping: a suite that
+ * silently does nothing on some machines is a green that proves nothing.
  */
 export function assertSupportedPlatform({
   platform = process.platform,
@@ -257,10 +308,11 @@ export function assertSupportedPlatform({
 } = {}): void {
   if (platform === "linux" && arch === "x64") return;
   if (platform === "darwin" && arch === "arm64") return;
+  if (platform === "win32" && arch === "x64") return;
   throw new Error(
-    `Foxleash's end-to-end tests run only on linux x64 and darwin arm64, and this is ${platform} ${arch}. ` +
+    `Foxleash's end-to-end tests run only on linux x64, darwin arm64 and win32 x64, and this is ${platform} ${arch}. ` +
       "bin/firefox-version.json and bin/firefox-esr-version.json pin only the linux-x86_64 " +
-      "tarball and the macOS disk image. To extend them, pin another file's sha256 from Mozilla's " +
+      "tarball, the macOS disk image and the win64 installer. To extend them, pin another file's sha256 from Mozilla's " +
       "releases/<version>/SHA256SUMS and teach archiveUrl() in bin/install-firefox.ts to pick " +
       "it (see docs/development.md).",
   );
@@ -299,18 +351,21 @@ export function firefoxBinaryPath(root: string, version: string, platform: strin
 
 /** The Firefox binary inside an install folder. */
 function installedBinary(platform: string): string {
-  return platform === "darwin"
-    ? join("Firefox.app", "Contents", "MacOS", "firefox")
-    : join("firefox", "firefox");
+  if (platform === "darwin") return join("Firefox.app", "Contents", "MacOS", "firefox");
+  if (platform === "win32") return join("core", "firefox.exe");
+  return join("firefox", "firefox");
 }
 
 /**
- * The en-US download on Mozilla's release archive: the universal disk image on macOS, the
- * linux-x86_64 tarball elsewhere.
+ * The en-US download on Mozilla's release archive: the universal disk image on macOS, the win64
+ * installer on Windows, the linux-x86_64 tarball elsewhere.
  */
 export function archiveUrl(version: string, platform: string): string {
   if (platform === "darwin") {
     return `https://archive.mozilla.org/pub/firefox/releases/${version}/mac/en-US/Firefox%20${version}.dmg`;
+  }
+  if (platform === "win32") {
+    return `https://archive.mozilla.org/pub/firefox/releases/${version}/win64/en-US/Firefox%20Setup%20${version}.exe`;
   }
   return `https://archive.mozilla.org/pub/firefox/releases/${version}/linux-x86_64/en-US/firefox-${version}.tar.xz`;
 }
@@ -357,11 +412,11 @@ export function extractArchive(
   }
 }
 
-/** The seam `extractDmg` spawns through; `spawnSync` satisfies it. */
+/** The seam `extractDmg` and `extractWindowsInstaller` spawn through; `spawnSync` satisfies it. */
 export type RunCommand = (
   command: string,
   args: readonly string[],
-  options: { encoding: "utf8"; timeout: number; input?: string },
+  options: { encoding: "utf8"; timeout: number; input?: string; env?: NodeJS.ProcessEnv },
 ) => { status: number | null; signal: NodeJS.Signals | null; error?: Error; stderr: string };
 
 /**
@@ -396,7 +451,7 @@ export function extractDmg(
           archive,
         ],
         timeoutMs,
-        "Y\n",
+        { input: "Y\n" },
       );
       const app = join(mount, "Firefox.app");
       runChecked(run, `ditto ${app}`, ["ditto", app, join(directory, "Firefox.app")], timeoutMs);
@@ -440,19 +495,56 @@ function detach(run: RunCommand, mount: string, timeoutMs: number): void {
   }
 }
 
+/**
+ * The default extraction on Windows: the installer unpacks itself into `directory` when given
+ * `/ExtractDir=`, without installing anything.
+ */
+export function extractWindowsInstaller(
+  archive: string,
+  directory: string,
+  {
+    run = spawnSync,
+    timeoutMs = EXTRACT_TIMEOUT_MS,
+    env = process.env,
+  }: { run?: RunCommand; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
+): void {
+  assertExtractablePath(directory);
+  const argument = `/ExtractDir=${directory}`;
+  // Windows asks to elevate a program it takes for an installer; RunAsInvoker runs it with the
+  // user's own rights instead.
+  runChecked(run, `${archive} ${argument}`, [archive, argument], timeoutMs, {
+    env: { ...env, __COMPAT_LAYER: "RunAsInvoker" },
+  });
+}
+
+/**
+ * The installer reads `/ExtractDir=` to the end of its command line, and Node quotes an argument
+ * holding whitespace or `"`, so such a folder cannot be passed.
+ */
+function assertExtractablePath(directory: string): void {
+  if (!/[\s"]/.test(directory)) return;
+  throw new Error(
+    `Cannot extract the Firefox installer into ${directory}: the installer's /ExtractDir= cannot ` +
+      'take a path holding whitespace or ", since Node would quote the argument and the installer ' +
+      "reads /ExtractDir= to the end of its command line. Set XDG_CACHE_HOME to a folder whose " +
+      "path has neither.",
+  );
+}
+
 /** Runs `argv` within `timeoutMs`; a spawn error or a non-zero exit throws, worded by `label`. */
 function runChecked(
   run: RunCommand,
   label: string,
   argv: readonly [string, ...string[]],
   timeoutMs: number,
-  input?: string,
+  { input, env }: { input?: string; env?: NodeJS.ProcessEnv } = {},
 ): void {
   const [command, ...args] = argv;
   const result = run(command, args, {
     encoding: "utf8",
     timeout: timeoutMs,
     ...(input === undefined ? {} : { input }),
+    ...(env === undefined ? {} : { env }),
   });
   if (result.error !== undefined) {
     throw new Error(`${label} failed: ${result.error.message}`, { cause: result.error });

@@ -10,8 +10,8 @@ and which needs Node.js 24 or later, and with an AI agent, all on the same compu
 works with any MCP client.
 
 **Status:** early releases (0.x): the tool names agents use may still change between versions.
-Linux and macOS. macOS is less tested than Linux. If something does not work there, please
-[open an issue](https://github.com/mattiasw/foxleash/issues); help with testing is welcome.
+Linux, macOS and Windows. macOS and Windows are less tested than Linux. If something does not
+work there, please [open an issue](https://github.com/mattiasw/foxleash/issues); help with testing is welcome.
 
 ## How it works
 
@@ -27,7 +27,7 @@ server, and from there to the agent.
 
 ## Requirements
 
-- Linux or macOS
+- Linux, macOS or Windows
 - Firefox 153 or later. On Linux, installed from Mozilla's package or tarball, as the Snap, or
   as the Flatpak from Flathub. The Snap and the Flatpak need a desktop that can start
   WebExtension backends, such as Ubuntu's, and the Flatpak needs
@@ -41,16 +41,23 @@ server, and from there to the agent.
 npx foxleash setup
 ```
 
+On Windows, type `npx.cmd` wherever this README says `npx` (`npx.cmd foxleash setup`):
+PowerShell's default policy refuses `npx.ps1` ("running scripts is disabled on this system"), and
+`npx.cmd` works in PowerShell and in Command Prompt.
+
 If npx says `No versions available for foxleash`, see
 [With an npm release-age limit](#with-an-npm-release-age-limit).
 
 `npx foxleash setup` does four things:
 
 1. It copies the Foxleash program to `~/.local/share/foxleash/` (on macOS
-   `~/Library/Application Support/foxleash/`), where it stays when npm clears its cache.
+   `~/Library/Application Support/foxleash/`, on Windows `%LOCALAPPDATA%\foxleash\native host\`),
+   where it stays when npm clears its cache.
 2. It writes a small launcher script next to it and registers that with Firefox as the native
    host (`~/.mozilla/native-messaging-hosts/foxleash.json`, on macOS
-   `~/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json`).
+   `~/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json`; on Windows the
+   manifest lies next to the program, and the registry key
+   `HKCU\Software\Mozilla\NativeMessagingHosts\foxleash` names it).
 3. It registers the MCP server with Claude Code (`claude mcp add -s user foxleash`).
 4. It names the add-on's page on Firefox Add-ons, where you install the extension.
 
@@ -63,7 +70,8 @@ If npx says `No versions available for foxleash`, see
 When `claude` is not on your PATH, setup prints the command to run yourself; when `firefox` is
 not, it prints the file to open in Firefox. For another MCP client, setup prints the stdio server
 to register: the absolute path of `node` and of `~/.local/share/foxleash/foxleash.mjs` (on macOS
-`~/Library/Application Support/foxleash/foxleash.mjs`), then `mcp`. Use the absolute paths
+`~/Library/Application Support/foxleash/foxleash.mjs`, on Windows
+`%LOCALAPPDATA%\foxleash\native host\foxleash.mjs`), then `mcp`. Use the absolute paths
 setup prints, not `~`: MCP clients start the server without a shell, so nothing expands it.
 
 Once the extension is installed, Firefox opens a Foxleash page that shows whether the program on
@@ -343,6 +351,10 @@ Foxleash does not run in Firefox's private windows (the add-ons manager shows it
 there): the agent's tabs open in normal windows, and with Firefox set to never remember history
 every window is private, so Foxleash does not work. See
 [docs/security.md](docs/security.md#private-windows) for the details.
+
+On Windows, the Foxleash program and the agent must run in Windows itself, not in WSL: a
+program in WSL cannot reach the native host's connection. Windows on ARM and Firefox from the
+Microsoft Store may work but are untested.
 
 ## The name
 

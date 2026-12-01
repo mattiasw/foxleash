@@ -293,7 +293,8 @@ describe("tools", () => {
     for (const words of [
       "With ref of a file field, Foxleash sets the field's files. With ref of a button or link that opens a file picker, such as an Attach files button, Foxleash clicks it as click does and puts the files into the file field the page asks to open, instead of a file picker; if the page asks for none within 5 seconds, the call is refused, but the click has happened. Any other element gets the files dropped on it at its visible centre, onto the drop area a page shows over it once a drag starts, if any; a drop the page does not take is refused.",
       "by default the folder Foxleash was started in",
-      "(unless it is the home folder or contains it, lies in a folder whose name starts with a dot, or, on macOS, lies in ~/Library), and the desktop's download folder (on Linux XDG_DOWNLOAD_DIR in user-dirs.dirs, or ~/Downloads when that names none; on macOS ~/Downloads)",
+      "(unless it is the home folder or contains it, lies in a folder whose name starts with a dot, or lies in the folder where apps keep their data: ~/Library on macOS, AppData in the home folder on Windows), and the desktop's download folder (on Linux XDG_DOWNLOAD_DIR in user-dirs.dirs, or ~/Downloads when that names none; on macOS ~/Downloads; on Windows the Downloads folder as Windows keeps it for you)",
+      String.raw`On Windows, network paths outside a network folder the user added, and paths starting with \\?\, \\.\ or \??\, are refused too.`,
       "FOXLEASH_UPLOAD_DIRS in the MCP client's configuration; no tool can change them",
       "Files and folders whose names start with a dot, and files named like keys",
       "and so is a file that holds a PEM, OpenSSH, PuTTY, PGP or age private key, whatever its name",
