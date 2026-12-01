@@ -121,7 +121,7 @@ Why Foxleash requests each permission:
 - nativeMessaging: talks to the Foxleash program on this computer, which relays to the agent.
 - tabs: reads the address and title of the agent's tabs.
 - tabGroups: keeps each agent session's tabs in their own tab group.
-- scripting: runs bundled scripts in the agent's tabs to read and act in pages, and adds a style sheet hiding protected fields' and drop-downs' text in screenshots. It never runs code received from outside the extension.
+- scripting: runs bundled scripts in the agent's tabs to read and act in pages, and adds a style sheet hiding protected fields' and drop-downs' text in screenshots. It never runs code received from outside the extension. Two of the scripts run in the page's own world (world MAIN): one wraps console methods to record messages, the other wraps file fields' click() and showPicker() to catch the picker a page opens during upload_file.
 - webRequest: lets the agent read its tabs' network requests.
 - webRequestBlocking: Firefox requires it for reading responses. Also cancels some loads, such as a file from a blocked or unapproved site in the agent's tabs.
 - webRequestFilterResponse: reads fetch and XHR responses from approved sites for the agent.
@@ -133,7 +133,7 @@ Why Foxleash requests each permission:
 
 The manifest sets content_security_policy for extension pages to script-src 'self', without Manifest V3's default upgrade-insecure-requests, so that a download of an http:// address on a site the user approved is requested over http, for example from a device on the user's network.
 
-The extension bundles an input probe (apps/extension/src/probe-page.ts), which the program's probe command runs in a tab on a site the user approved. It types short test words into the page's first text field and editors and clicks an expand or collapse toggle and a same-page link, to measure which simulated input the page accepts, and reports each element's tag, type, role and class names, never page text.
+The extension bundles an input probe (apps/extension/src/probe-page.ts), which the program's probe command runs in a tab on a site the user approved. It types short test words into the page's first text field and editors and clicks an expand or collapse toggle and a same-page link, to measure which simulated input the page accepts, and reports each element's tag, type, role and class names, never page text. It tests Enter, Tab and form submission only on elements of its own, which it adds and removes again, and cancels any form submission while it runs.
 
 Firefox for Android: not supported.
 

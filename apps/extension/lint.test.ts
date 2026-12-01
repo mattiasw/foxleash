@@ -328,6 +328,9 @@ describe("the extension's source", () => {
   // docs/amo/listing.md says what the extension keeps, in local storage and with a tab: another
   // write changes that sentence too.
   const STORAGE_WRITE = /\bstorage\.\w+\.set\(|\b(session|local)Storage\.setItem\(/;
+  // docs/amo/listing.md tells Mozilla's reviewers which scripts run in the page's own world:
+  // another one changes that sentence too.
+  const MAIN_WORLD = /\bworld: "MAIN"/;
 
   // The one exception: the welcome and settings pages read the operating system to show the
   // Flatpak step only on Linux, and it never leaves the page (ADR 0104).
@@ -359,6 +362,13 @@ describe("the extension's source", () => {
       "settings.ts: return browser.storage.local.set(",
       "settings.ts: return browser.storage.local.set({ [BLOCKLIST_KEY]: [...patterns] });",
       "settings.ts: return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });",
+    ]);
+  });
+
+  test("runs only the console recorder and the file picker catcher in the page's own world", async () => {
+    assert.deepEqual(await sourceLines(MAIN_WORLD), [
+      'console-recording.ts: world: "MAIN",',
+      'handlers.ts: world: "MAIN",',
     ]);
   });
 });
