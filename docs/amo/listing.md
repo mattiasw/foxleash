@@ -129,6 +129,7 @@ Why Foxleash requests each permission:
 - downloads: saves files the agent asks for, and cancels and removes some others, such as one from a blocked or unapproved site in the agent's tabs.
 - storage: keeps settings, such as approved sites and the blocklist.
 - <all_urls>: the user may approve any site, so none can be listed beforehand.
+- notifications: optional, off until the user turns it on in Foxleash's settings, where Firefox asks to confirm, or in the add-ons manager. Shows a desktop notification, naming no site, when a question's window stays behind other windows.
 
 The manifest sets content_security_policy for extension pages to script-src 'self', without Manifest V3's default upgrade-insecure-requests, so that a download of an http:// address on a site the user approved is requested over http, for example from a device on the user's network.
 

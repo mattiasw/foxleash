@@ -1,6 +1,7 @@
 import { MAX_RECIPES, type Recipe, type RecipeFields } from "@foxleash/protocol";
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { DEFAULT_BLOCKLIST } from "./default-blocklist.ts";
+import { watchNotificationSetting } from "./notification-setting.ts";
 import {
   announce,
   announced,
@@ -37,7 +38,10 @@ import { watchWebsiteAccess } from "./website-access.ts";
 
 declare const browser: SettingsBrowser & {
   runtime: Pick<BrowserApi["runtime"], "sendMessage" | "getPlatformInfo">;
-  permissions: Pick<BrowserApi["permissions"], "contains" | "request" | "onAdded" | "onRemoved">;
+  permissions: Pick<
+    BrowserApi["permissions"],
+    "contains" | "request" | "remove" | "onAdded" | "onRemoved"
+  >;
   management: Pick<BrowserApi["management"], "getSelf">;
 };
 
@@ -81,6 +85,8 @@ const blocklistErrors = element("blocklist-errors");
 const blocklistStatus = element("blocklist-status");
 const sessionWindow = input("session-window");
 const sessionWindowStatus = element("session-window-status");
+const notificationSetting = input("notification-setting");
+const notificationSettingStatus = element("notification-setting-status");
 const recipeList = element("recipes");
 const recipesEmpty = element("recipes-empty");
 const recipesStatus = element("recipes-status");
@@ -158,6 +164,11 @@ watchWebsiteAccess({
   beforeChange: (hiding) => {
     if (hiding && websiteAccess.contains(document.activeElement)) websiteAccessStatus.focus();
   },
+});
+watchNotificationSetting({
+  elements: { checkbox: notificationSetting },
+  browser,
+  announce: (text) => announce(notificationSettingStatus, text),
 });
 void showTemporaryRelease({
   elements: {

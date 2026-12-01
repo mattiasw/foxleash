@@ -55,6 +55,11 @@ Amended 2026-11-30: the early end stays; the call after it waits up to 10 minute
 repeating it while the extension marks its `approval_timeout` as a join on a question still open.
 Why: the agent ended its turn after 30 s, and the user had to tell it the question was answered.
 
+Amended 2026-12-01: when the user turned on the optional notifications permission, the early end
+also shows a desktop notification naming no site; a click on it focuses the question's window and
+selects its tab while the question is open. Why: the early end tells only the agent, which may not
+pass it on to the user; optional so existing users get no permission prompt on update.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
@@ -77,10 +82,10 @@ work against each.
   listing say so.
 - `SessionGroups.showPromptWindow` gets the window a question was just selected in, from `show`
   (`site-access.ts`) and `propose` and `askForSites` (`recipe-prompts.ts`). For the window Foxleash
-  opened for the session, whatever the setting is now, it calls `windows.update` with
-  `focused: true`, plus `state: "normal"` only when `windows.get` reports it minimized (a failed
-  read still focuses); otherwise `drawAttention`. Never both, and neither for a session stopped or
-  ended while the page loaded; it never rejects.
+  opened for the session, whatever the setting is now, it calls `focusWindow` (`session-groups.ts`):
+  `windows.update` with `focused: true`, plus `state: "normal"` only when `windows.get` reports it
+  minimized (a failed read still focuses); otherwise `drawAttention`. Never both, and neither for a
+  session stopped or ended while the page loaded; it never rejects.
 - A request that joins an open question (`join`) only draws attention and selects no tab: nothing
   limits joins. Its `approval_timeout` while the question is still open carries
   `data: { join: true }`, and the MCP server repeats such a call of `tab_open`, `navigate`,
@@ -93,6 +98,13 @@ work against each.
   that call with `approval_timeout`; the question stays open, and nothing is granted, refused,
   closed or charged to a budget. What stops the call's `APPROVAL_WAIT_MS` (30 s) timer stops the
   check. Joins and the propose page, which has no waiting call, get none.
+- With the optional `notifications` permission granted, which only the user's click on the settings
+  page requests (`notification-setting.ts`), the early end also calls `show` of
+  `createQuestionNotices` (`question-notices.ts`): one notification per question, with fixed text
+  naming no site and carrying nothing from the agent or the page, cleared when the question leaves
+  the open set. Its click clears it and, while the question is open, selects the question's tab and
+  focuses the window `tabs.update` reports through `focusWindow`, each checked in the same turn as
+  its call; a click after the question ended only clears it.
 
 Focusing grants nothing: only input on the armed page answers. No page focuses an answer button: a
 page focuses its heading when the question first shows, its resting element after a refused press
@@ -102,7 +114,10 @@ warning about Firefox's access to all websites hides with focus in it, and a pro
 user's own save. Focus pulls are bounded per session: one question at a time, no close or load over
 its tab, and `PROMPT_BUDGET` (three refused or closed site prompts) and `RECIPE_PROMPT_BUDGET`
 (three discarded, refused or closed recipe pages) end the asking; a new MCP session starts new
-budgets. No call focuses the user's window; no permission is added.
+budgets. No automatic call focuses the user's window; a click on the question's desktop
+notification focuses the window holding the question's tab, whichever window that is (with the
+session-window setting off, the user's own). The only permission added is the optional
+`notifications`, granted only by the user, on the settings page or in the add-ons manager.
 
 ### The arming and the keys
 
@@ -175,7 +190,9 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   read in the same turn as the call. It is created at the window's end (`index` past the last tab),
   where it joins no group also when Firefox opens new tabs next to the current one
   ([measured](../measurements/file-guard.md#where-firefox-puts-a-tab-an-extension-page-creates-beside-a-tab-group-2026-11-28));
-  one Firefox puts in a group anyway is closed.
+  one Firefox puts in a group anyway is closed. A click on the question's desktop notification
+  selects that question's own tab and focuses its window only while the question is open, checked
+  in the same turn as each call; it is the user's own request.
 - **The checkpoint is `browser-api.ts`**: `tabs.create`'s `active` and `windows.create`'s `focused`
   are required, there is no `tabs.move`, `tabs.highlight` or `tabs.duplicate`, and five calls can
   select or focus without them (`runtime.openOptionsPage`, `tabs.remove`, `windows.remove`,
@@ -202,8 +219,9 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   [0030](0030-approval-prompt-tab-created-unloaded-on-the-prompt.md)'s prompt tab, needs tabs moved
   between windows, and changes the user's selected tab.
 - **A toolbar badge**: as passive as `drawAttention`, which the user did not notice.
-- **A desktop notification**: the `notifications` permission, a listing change and the
-  maintainer's decision; the next step if the early end is not enough.
+- **`notifications` as a required permission**: Firefox asks every user to accept it on update.
+- **Naming the site in the notification**: notification centres keep a history outside Firefox,
+  and some mirror it to a phone.
 - **Minimizing the new window**: unmeasured, and it hides the first question.
 - **Focusing the user's window again**: misfires when the user switched windows, and Wayland may
   refuse it.
@@ -281,6 +299,9 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   wait. With the setting off and a terminal in front, every new question ends the call at about 2 s;
   a user who allows while no call of the agent waits is told to ask the agent to retry, whose
   `tab_open` leaves the answered question's tab behind.
+- Whether a desktop shows the notification, and raises the window on its click, is not measured
+  (Wayland may refuse the focus, do-not-disturb may hold the notification); a notification shown
+  before the user turned the setting off may stay in the desktop's list.
 - A keyboard user who Tabs during the second, or after a resize, is refused once and starts again
   from the question (on the propose page with no current version, from the top of the page); Save
   answers a second after the last key typed. A screen reader's own activation answers when armed;

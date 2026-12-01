@@ -25,9 +25,11 @@ export interface BrowserApi {
     onClicked: BrowserEvent<(tab: Tab) => void>;
   };
   permissions: {
-    contains(permissions: { origins: string[] }): Promise<boolean>;
+    contains(permissions: Permissions): Promise<boolean>;
     /** Firefox allows this only while it handles the user's input, such as a click. */
-    request(permissions: { origins: string[] }): Promise<boolean>;
+    request(permissions: Permissions): Promise<boolean>;
+    /** Resolves to whether anything was removed. */
+    remove(permissions: Permissions): Promise<boolean>;
     onAdded: BrowserEvent<(permissions: Permissions) => void>;
     onRemoved: BrowserEvent<(permissions: Permissions) => void>;
   };
@@ -89,6 +91,18 @@ export interface BrowserApi {
     getAll(getInfo: { windowTypes: "normal"[]; populate: true }): Promise<BrowserWindow[]>;
     onRemoved: BrowserEvent<(windowId: number) => void>;
   };
+  /**
+   * Defined only while the optional `notifications` permission is granted: Firefox adds it to a
+   * running page on a grant and deletes it, with its listeners, on a removal. Read it at each use.
+   */
+  notifications?:
+    | {
+        create(id: string, options: NotificationOptions): Promise<string>;
+        /** Resolves to whether a notification with that id was cleared. */
+        clear(id: string): Promise<boolean>;
+        onClicked: BrowserEvent<(id: string) => void>;
+      }
+    | undefined;
   tabGroups: {
     get(groupId: number): Promise<TabGroup>;
     update(groupId: number, updateProperties: { title: string; color: string }): Promise<TabGroup>;
@@ -400,6 +414,13 @@ export interface BrowserEvent<Listener> {
 export interface Permissions {
   permissions?: string[];
   origins?: string[];
+}
+
+/** The part of Firefox's `notifications.NotificationOptions` that Foxleash sets. */
+export interface NotificationOptions {
+  type: "basic";
+  title: string;
+  message: string;
 }
 
 /** Firefox's `storage.StorageChange`. */

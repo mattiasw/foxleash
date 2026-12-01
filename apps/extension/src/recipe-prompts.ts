@@ -10,6 +10,7 @@ import {
 } from "@foxleash/protocol";
 import type { BrowserApi, Port, RuntimePort, Tab, Timers } from "./browser-api.ts";
 import { recipeNotFound, ToolError } from "./handlers.ts";
+import type { QuestionNotices } from "./question-notices.ts";
 import { checkRecipe, findRecipe, lookOf, readRecipes, saveRecipe } from "./recipes.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { isRecord } from "./settings.ts";
@@ -54,6 +55,8 @@ export interface RecipePromptsDeps<Handle> {
     "openPrompt" | "siteStates" | "allowForSession" | "refuseIfStoppedAsking" | "stopped"
   >;
   timers: Timers<Handle>;
+  /** Desktop notifications for questions whose window stayed behind other windows. */
+  notices?: Pick<QuestionNotices, "show" | "clear">;
 }
 
 export interface RecipePrompts {
@@ -169,6 +172,7 @@ export function createRecipePrompts<Handle>({
   groups,
   access,
   timers,
+  notices,
 }: RecipePromptsDeps<Handle>): RecipePrompts {
   // Maps throughout: session ids and recipe names may be "__proto__".
   const open = new Map<string, RecipePage<Handle>>();
@@ -498,6 +502,7 @@ export function createRecipePrompts<Handle>({
           : `Foxleash is asking the user to allow the recipe's sites ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${askAgain(prompt)}`,
       ),
     );
+    notices?.show({ tabId: prompt.tabId, open: () => isLive(prompt) });
   }
 
   function timeOut(prompt: RunPrompt<Handle>, waiter: RunWaiter<Handle>): void {
@@ -586,6 +591,7 @@ export function createRecipePrompts<Handle>({
     if (prompt === undefined) return;
     open.delete(session);
     if (prompt.kind === "run") {
+      notices?.clear(prompt.tabId);
       rejectWaiters(prompt, recipePageClosed(prompt));
       postTo(prompt, { type: "ended" });
       return;
@@ -875,6 +881,7 @@ export function createRecipePrompts<Handle>({
   function forget(prompt: RecipePage<Handle>): void {
     if (prompt.detached) detached.delete(prompt.pageUrl);
     else open.delete(prompt.session);
+    notices?.clear(prompt.tabId);
   }
 
   function charge(prompt: RecipePage<Handle>): void {

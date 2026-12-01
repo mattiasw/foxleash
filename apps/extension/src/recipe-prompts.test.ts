@@ -20,6 +20,13 @@ import {
   flush,
 } from "./fake-browser.ts";
 import { ToolError } from "./handlers.ts";
+import {
+  createQuestionNotices,
+  NOTICE_MESSAGE,
+  NOTICE_TITLE,
+  type Question,
+  type QuestionNotices,
+} from "./question-notices.ts";
 import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { deleteRecipe, readRecipes } from "./recipes.ts";
 import { createSessionGroups } from "./session-groups.ts";
@@ -2400,6 +2407,155 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
   });
 });
 
+describe("a desktop notification for a run page whose window is not in front", {
+  timeout: 10000,
+}, () => {
+  it("is shown once, for the page's tab, when a request_sites call ends early", async () => {
+    const notices = recordNotices();
+    const { fake, recipes, timers } = setup(notices.create);
+    const { page, answer, tabId } = await shownRequest(fake, recipes);
+    fake.currentWindowId = 2;
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assertRejected(answer, "approval_timeout");
+    assert.deepEqual(
+      notices.shown.map((question) => question.tabId),
+      [tabId],
+    );
+    assert.equal(notices.shown[0]?.open(), true);
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assert.equal(notices.shown.length, 1);
+    page.deliver({ type: "answer", answer: "allow" });
+    await flush();
+    assert.equal(notices.shown[0]?.open(), false);
+    assert.deepEqual(notices.cleared, [tabId]);
+  });
+
+  it("is shown once when a start_recipe call ends early", async () => {
+    const notices = recordNotices();
+    const { fake, recipes, timers } = setup(notices.create);
+    await seed(fake, TRIP);
+    const { answer, tabId } = await shownRun(fake, recipes);
+    fake.currentWindowId = 2;
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assertRejected(answer, "approval_timeout");
+    assert.deepEqual(
+      notices.shown.map((question) => question.tabId),
+      [tabId],
+    );
+  });
+
+  it("is not shown when the page's window is in front, nor for a call that joined", async () => {
+    const notices = recordNotices();
+    const { fake, recipes, timers } = setup(notices.create);
+    await seed(fake, TRIP);
+    const { answer } = await shownRun(fake, recipes);
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assertRejected(answer, "approval_timeout");
+    fake.currentWindowId = 2;
+    const joined = track(recipes.run("s1", "Trip"));
+    await flush();
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assertRejected(joined, "approval_timeout", undefined, { join: true });
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("is not shown for a call joining after an early end", async () => {
+    const notices = recordNotices();
+    const { fake, recipes, timers } = setup(notices.create);
+    await seed(fake, TRIP);
+    await shownRun(fake, recipes);
+    fake.currentWindowId = 2;
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    const joined = track(recipes.run("s1", "Trip"));
+    await flush();
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assertRejected(joined, "approval_timeout", undefined, { join: true });
+    assert.equal(notices.shown.length, 1);
+  });
+
+  it("is not shown after an answer given before the check", async () => {
+    const notices = recordNotices();
+    const { fake, recipes, timers } = setup(notices.create);
+    const { page } = await shownRequest(fake, recipes);
+    fake.currentWindowId = 2;
+    page.deliver({ type: "answer", answer: "no" });
+    await flush();
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("is cleared when the page is answered or closes", async () => {
+    const closes = {
+      allowed: (_fake: FakeBrowser, _recipes: Recipes, page: FakePort) =>
+        page.deliver({ type: "answer", answer: "allow" }),
+      refused: (_fake: FakeBrowser, _recipes: Recipes, page: FakePort) =>
+        page.deliver({ type: "answer", answer: "no" }),
+      "tab closed": (fake: FakeBrowser, _recipes: Recipes, _page: FakePort, tabId: number) =>
+        fake.removeTab(tabId),
+      "tab left": (fake: FakeBrowser, _recipes: Recipes, _page: FakePort, tabId: number) =>
+        fake.navigateByUser(tabId, "https://c.example/"),
+      "session ended": (_fake: FakeBrowser, recipes: Recipes) => recipes.endSession("s1"),
+    };
+    for (const [how, close] of Object.entries(closes)) {
+      const notices = recordNotices();
+      const { fake, recipes, timers } = setup(notices.create);
+      const { page, tabId } = await shownRequest(fake, recipes);
+      fake.currentWindowId = 2;
+      timers.advance(FRONT_CHECK_MS);
+      await flush();
+      close(fake, recipes, page, tabId);
+      await flush();
+      assert.equal(recipes.openPrompt("s1"), undefined, how);
+      assert.deepEqual(notices.cleared, [tabId], how);
+      assert.equal(notices.shown[0]?.open(), false, how);
+    }
+  });
+
+  it("shows the fixed text with the permission, and the call ends the same with or without it", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    for (const permission of ["granted", "missing", "failing"] as const) {
+      const { fake, recipes, timers } = setup((browser) => {
+        if (permission !== "missing") browser.grantedPermissions.add("notifications");
+        if (permission === "failing" && browser.browser.notifications !== undefined) {
+          browser.browser.notifications.create = async () => {
+            throw new Error("Notifications are off.");
+          };
+        }
+        return createQuestionNotices({ browser: browser.browser });
+      });
+      const { answer, tabId } = await shownRequest(fake, recipes);
+      fake.currentWindowId = 2;
+      timers.advance(FRONT_CHECK_MS);
+      await flush();
+      assertRejected(
+        answer,
+        "approval_timeout",
+        `Foxleash is asking the user to allow the sites ${pageIn(tabId, RUN_PAGE_TITLE)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${ASK_SITES_AGAIN}`,
+      );
+      assert.deepEqual(
+        fake.notificationsCreated,
+        permission === "granted"
+          ? [
+              {
+                id: `question-${tabId}`,
+                options: { type: "basic", title: NOTICE_TITLE, message: NOTICE_MESSAGE },
+              },
+            ]
+          : [],
+        permission,
+      );
+    }
+  });
+});
+
 describe("ending a run page", { timeout: 10000 }, () => {
   it("rejects every call when its tab closes, charging once the page connected", async () => {
     const { fake, recipes, timers } = setup();
@@ -3112,7 +3268,7 @@ describe("isBlankPage", { timeout: 10000 }, () => {
 
 const NEW = { name: RECIPE.name, savedAt: null };
 
-function setup() {
+function setup(notices?: (fake: FakeBrowser) => Pick<QuestionNotices, "show" | "clear">) {
   const fake = createFakeBrowser();
   const timers = createFakeTimers();
   const groups = createSessionGroups(fake.browser, undefined, (url) => recipes.isBlankPage(url));
@@ -3129,6 +3285,7 @@ function setup() {
     groups,
     access,
     timers,
+    ...(notices === undefined ? {} : { notices: notices(fake) }),
   });
   // Keeps the window open, so a group of only blank tabs can close.
   fake.openTab({ url: "https://user.example/" });
@@ -3136,6 +3293,21 @@ function setup() {
 }
 
 type Recipes = ReturnType<typeof setup>["recipes"];
+
+/** A notices stub recording what it was asked to show and clear. */
+function recordNotices() {
+  const shown: Question[] = [];
+  const cleared: number[] = [];
+  const notices = {
+    show: (question: Question) => {
+      shown.push(question);
+    },
+    clear: (tabId: number) => {
+      cleared.push(tabId);
+    },
+  };
+  return { create: () => notices, shown, cleared };
+}
 
 /** The page in `tabId` connecting from the URL that tab shows. */
 function connect(fake: FakeBrowser, tabId: number): FakePort {

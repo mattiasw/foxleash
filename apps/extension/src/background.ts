@@ -12,6 +12,7 @@ import { createNetworkLog } from "./network-log.ts";
 import { createPageScripts } from "./page-scripts.ts";
 import { createPageViews } from "./page-view.ts";
 import { probePage } from "./probe-page.ts";
+import { createQuestionNotices } from "./question-notices.ts";
 import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { createRemovedFiles } from "./removed-files.ts";
 import { answerAs } from "./served-protocols.ts";
@@ -39,14 +40,16 @@ const indicator = createIndicator({
   stopped: (session) => access.stopped(session),
   running: (session) => access.running(session),
 });
+const notices = createQuestionNotices({ browser });
 const access = createSiteAccess({
   browser,
   groups,
   sessions: new Map(),
   timers,
   otherPrompt: (session) => recipes.openPrompt(session),
+  notices,
 });
-const recipes: RecipePrompts = createRecipePrompts({ browser, groups, access, timers });
+const recipes: RecipePrompts = createRecipePrompts({ browser, groups, access, timers, notices });
 access.onStop((session) => {
   recipes.endSession(session);
   void indicator.refreshSession(session);

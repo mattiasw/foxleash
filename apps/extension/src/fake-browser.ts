@@ -13,6 +13,7 @@ import type {
   InstalledDetails,
   MessageSender,
   NavigationDetails,
+  NotificationOptions,
   Permissions,
   Port,
   RuntimePort,
@@ -48,9 +49,22 @@ export interface FakeBrowser {
   permissionRequests: string[][];
   /**
    * What `permissions.request` resolves to, or rejects with when an Error; true grants
-   * `<all_urls>` as `setAllUrls(true)` does when the request names it.
+   * `<all_urls>` as `setAllUrls(true)` does when the request names it, and the API permissions it
+   * names.
    */
   requestAnswer: boolean | Error;
+  /** The API permissions, such as "notifications", that are granted; none by default. */
+  grantedPermissions: Set<string>;
+  /** Every `permissions.contains`, `request` and `remove` call that names API permissions. */
+  apiPermissionCalls: { method: "contains" | "request" | "remove"; permissions: string[] }[];
+  /** The user granting or revoking an API permission in about:addons. */
+  setPermission(name: string, granted: boolean): void;
+  /** Every `notifications.create` call, in order. */
+  notificationsCreated: { id: string; options: NotificationOptions }[];
+  /** Every `notifications.clear` call's id, in order. */
+  notificationsCleared: string[];
+  /** The user clicking a desktop notification: fires `notifications.onClicked`. */
+  clickNotification(id: string): void;
   /** What `management.getSelf` resolves to, or rejects with when an Error. */
   self: { id: string; installType: string } | Error;
   version: string;
@@ -405,6 +419,9 @@ export function createFakeBrowser(): FakeBrowser {
   let nextGroupId = 1;
   const onAdded = createEvent<(permissions: Permissions) => void>();
   const onRemoved = createEvent<(permissions: Permissions) => void>();
+  const onNotificationClicked = createEvent<(id: string) => void>();
+  // The ids of notifications created and not cleared yet.
+  const shownNotifications = new Set<string>();
   const stored = new Map<string, unknown>();
   const onStorageChanged =
     createEvent<(changes: Record<string, StorageChange>, areaName: string) => void>();
@@ -497,19 +514,59 @@ export function createFakeBrowser(): FakeBrowser {
       onClicked,
     },
     permissions: {
-      contains: async ({ origins }) => {
-        fake.permissionChecks.push([...origins]);
-        return fake.allUrls || origins.every((origin) => fake.grantedOrigins.has(origin));
+      contains: async ({ origins, permissions }) => {
+        let granted = true;
+        if (origins !== undefined) {
+          fake.permissionChecks.push([...origins]);
+          granted = fake.allUrls || origins.every((origin) => fake.grantedOrigins.has(origin));
+        }
+        if (permissions !== undefined) {
+          fake.apiPermissionCalls.push({ method: "contains", permissions: [...permissions] });
+          granted &&= permissions.every((name) => fake.grantedPermissions.has(name));
+        }
+        return granted;
       },
-      request: ({ origins }) => {
-        fake.permissionRequests.push([...origins]);
+      request: ({ origins, permissions }) => {
+        if (origins !== undefined) fake.permissionRequests.push([...origins]);
+        if (permissions !== undefined) {
+          fake.apiPermissionCalls.push({ method: "request", permissions: [...permissions] });
+        }
         const answer = fake.requestAnswer;
         if (answer instanceof Error) return Promise.reject(answer);
-        if (answer && origins.includes("<all_urls>") && !fake.allUrls) fake.setAllUrls(true);
+        if (answer && origins?.includes("<all_urls>") === true && !fake.allUrls) {
+          fake.setAllUrls(true);
+        }
+        if (answer && permissions !== undefined) {
+          const added = permissions.filter((name) => !fake.grantedPermissions.has(name));
+          for (const name of added) fake.grantedPermissions.add(name);
+          if (added.length > 0) firePermissions(onAdded, added);
+        }
         return Promise.resolve(answer);
+      },
+      // Origins are not modelled here: no test removes one.
+      remove: async ({ origins, permissions }) => {
+        if (origins !== undefined) throw new Error("The fake removes API permissions only.");
+        const named = permissions ?? [];
+        fake.apiPermissionCalls.push({ method: "remove", permissions: [...named] });
+        const removed = named.filter((name) => fake.grantedPermissions.has(name));
+        for (const name of removed) fake.grantedPermissions.delete(name);
+        if (removed.length > 0) firePermissions(onRemoved, removed);
+        return removed.length > 0;
       },
       onAdded,
       onRemoved,
+    },
+    notifications: {
+      create: async (id, options) => {
+        fake.notificationsCreated.push({ id, options: { ...options } });
+        shownNotifications.add(id);
+        return id;
+      },
+      clear: async (id) => {
+        fake.notificationsCleared.push(id);
+        return shownNotifications.delete(id);
+      },
+      onClicked: onNotificationClicked,
     },
     tabs: {
       query: async ({ groupId, windowId }) =>
@@ -800,6 +857,19 @@ export function createFakeBrowser(): FakeBrowser {
     permissionChecks: [],
     permissionRequests: [],
     requestAnswer: true,
+    grantedPermissions: new Set(),
+    apiPermissionCalls: [],
+    setPermission: (name, granted) => {
+      if (fake.grantedPermissions.has(name) === granted) return;
+      if (granted) fake.grantedPermissions.add(name);
+      else fake.grantedPermissions.delete(name);
+      firePermissions(granted ? onAdded : onRemoved, [name]);
+    },
+    notificationsCreated: [],
+    notificationsCleared: [],
+    clickNotification: (id) => {
+      for (const listener of [...onNotificationClicked.listeners]) listener(id);
+    },
     self: { id: FAKE_EXTENSION_ID, installType: "normal" },
     version: "0.1.0",
     optionsPageOpened: 0,
@@ -1391,6 +1461,16 @@ function createEvent<Listener>(): BrowserEvent<Listener> & { listeners: Set<List
     addListener: (listener) => listeners.add(listener),
     removeListener: (listener) => listeners.delete(listener),
   };
+}
+
+/** Fires a permission event for API permissions, as Firefox does with no origins. */
+function firePermissions(
+  event: { listeners: Set<(permissions: Permissions) => void> },
+  permissions: string[],
+): void {
+  for (const listener of [...event.listeners]) {
+    listener({ permissions: [...permissions], origins: [] });
+  }
 }
 
 function titleOf(url: string): string {

@@ -9,6 +9,7 @@ import {
 import type { BrowserApi, MessageSender, Port, RuntimePort, Tab, Timers } from "./browser-api.ts";
 import { ToolError } from "./handlers.ts";
 import { capText } from "./page-messages.ts";
+import type { QuestionNotices } from "./question-notices.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { effectiveBlocklist, grantSite, readSettings } from "./settings.ts";
 import { hasPlainHost, hostOf, MAX_SITE_HOST, matchesDomain, redactedUrl, siteOf } from "./site.ts";
@@ -92,6 +93,8 @@ export interface SiteAccessDeps<Handle> {
    * asks, such as "whether to save a recipe", and `place` where it is, as `promptPlace` says it.
    */
   otherPrompt?: (session: string) => { tabId: number; question: string; place: string } | undefined;
+  /** Desktop notifications for questions whose window stayed behind other windows. */
+  notices?: Pick<QuestionNotices, "show" | "clear">;
 }
 
 export interface SiteAccess {
@@ -271,6 +274,7 @@ export function createSiteAccess<Handle>({
   sessions,
   timers,
   otherPrompt,
+  notices,
 }: SiteAccessDeps<Handle>): SiteAccess {
   // The open prompt of each session; at most one.
   const prompts = new Map<string, Prompt<Handle>>();
@@ -724,6 +728,7 @@ export function createSiteAccess<Handle>({
     } catch (error) {
       if (prompts.get(session) === prompt) {
         prompts.delete(session);
+        notices?.clear(prompt.tabId);
         stopWaiting(prompt);
       }
       throw error;
@@ -801,6 +806,7 @@ export function createSiteAccess<Handle>({
         `Foxleash is asking the user whether to allow ${prompt.site} ${placeOf(prompt)}, but that tab's Firefox window is not in front, so the user may not have seen the question. ${retryInPromptTab(prompt.tabId)}`,
       ),
     );
+    notices?.show({ tabId: prompt.tabId, open: () => prompts.get(prompt.session) === prompt });
   }
 
   function timeOut(prompt: Prompt<Handle>, waiter: Waiter<Handle>): void {
@@ -943,6 +949,7 @@ export function createSiteAccess<Handle>({
 
   function settle(prompt: Prompt<Handle>, given: Answer): void {
     prompts.delete(prompt.session);
+    notices?.clear(prompt.tabId);
     const { session, promptUrl, url } = prompt;
     answered.set(prompt.tabId, { session, promptUrl, url });
     const waiter = stopWaiting(prompt);
@@ -973,6 +980,7 @@ export function createSiteAccess<Handle>({
   function drop(prompt: Prompt<Handle>, counted: boolean, error?: ToolError): void {
     if (prompts.get(prompt.session) !== prompt) return;
     prompts.delete(prompt.session);
+    notices?.clear(prompt.tabId);
     if (counted && prompt.seen && !prompt.answering) stateOf(prompt.session).closed += 1;
     stopWaiting(prompt)?.reject(
       error ??

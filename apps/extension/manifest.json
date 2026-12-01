@@ -41,6 +41,7 @@
     "storage",
     "downloads"
   ],
+  "optional_permissions": ["notifications"],
   "host_permissions": ["<all_urls>"],
   "icons": {
     "48": "icons/foxleash.svg",

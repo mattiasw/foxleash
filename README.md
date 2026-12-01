@@ -213,7 +213,9 @@ The extension's settings page, in the Firefox add-ons manager, has:
 - your recipes, which you write, edit and delete there,
 - the setting "Open each agent session in its own window", off by default. When it is on, a
   session's tabs open in a new window beside yours, so the tab selected in your window stays as
-  it is.
+  it is,
+- the setting "Show a desktop notification when a question's window stays behind other windows",
+  off until you turn it on, when Firefox asks you to confirm. The notification names no site.
 
 ### Recipes
 

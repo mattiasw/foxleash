@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Foxleash runs on macOS and Windows: `npx foxleash setup` installs the program there
   (`npx.cmd foxleash setup` on Windows). macOS and Windows are less tested than Linux. The add-on's
   welcome and settings pages show the step for Firefox from Flatpak only on Linux.
+- Foxleash can show a desktop notification when its question about sites (whether to allow a
+  site, a recipe's sites or the sites an agent asks for) stays in a window behind other windows.
+  Turn it on in Foxleash's settings, where Firefox asks you to confirm. The notification names no
+  site, and clicking it brings the question to the front.
 
 ### Changed
 

@@ -17,6 +17,13 @@ import {
   flush,
 } from "./fake-browser.ts";
 import { ToolError } from "./handlers.ts";
+import {
+  createQuestionNotices,
+  NOTICE_MESSAGE,
+  NOTICE_TITLE,
+  type Question,
+  type QuestionNotices,
+} from "./question-notices.ts";
 import { createSessionGroups, type SessionGroups } from "./session-groups.ts";
 import { grantSite, readSettings } from "./settings.ts";
 import { redactedUrl } from "./site.ts";
@@ -1864,6 +1871,182 @@ describe("a question whose window is not in front", () => {
   });
 });
 
+describe("a desktop notification for a question whose window is not in front", () => {
+  it("is shown once, for the prompt's tab, when the wait ends early", async () => {
+    const notices = recordNotices();
+    const { fake, timers, tab, ask } = setup(undefined, notices.create);
+    fake.currentWindowId = 2;
+    const { answer } = await ask();
+    const page = connect(fake, tab.id);
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assertRejected(answer, "approval_timeout", behind(tab.id));
+    assert.deepEqual(
+      notices.shown.map((question) => question.tabId),
+      [tab.id],
+    );
+    assert.equal(notices.shown[0]?.open(), true);
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assert.equal(notices.shown.length, 1);
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.equal(notices.shown[0]?.open(), false);
+    assert.deepEqual(notices.cleared, [tab.id]);
+  });
+
+  it("is not shown when the window is in front, nor for a request that joined", async () => {
+    const notices = recordNotices();
+    const { fake, timers, tab, ask } = setup(undefined, notices.create);
+    const { answer } = await ask();
+    connect(fake, tab.id);
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assert.equal(answer.state, "pending");
+    timers.advance(APPROVAL_WAIT_MS - FRONT_CHECK_MS);
+    await flush();
+    assertRejected(answer, "approval_timeout", timedOut(tab.id));
+    fake.currentWindowId = 2;
+    const joined = await ask("s1", "https://a.example/page", tab.id);
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id), { join: true });
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("is not shown for a request joining after an early end", async () => {
+    const notices = recordNotices();
+    const { fake, timers, tab, ask } = setup(undefined, notices.create);
+    fake.currentWindowId = 2;
+    await ask();
+    connect(fake, tab.id);
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assert.equal(notices.shown.length, 1);
+    const joined = await ask("s1", "https://a.example/page");
+    timers.advance(APPROVAL_WAIT_MS);
+    await flush();
+    assertRejected(joined.answer, "approval_timeout", timedOut(tab.id), { join: true });
+    assert.equal(notices.shown.length, 1);
+  });
+
+  it("is not shown after an answer given before the check", async () => {
+    const notices = recordNotices();
+    const { fake, timers, tab, ask } = setup(undefined, notices.create);
+    fake.currentWindowId = 2;
+    await ask();
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("is not shown for a prompt closed while the window is read", async () => {
+    const notices = recordNotices();
+    const { fake, timers, tab, ask } = setup(undefined, notices.create);
+    fake.currentWindowId = 2;
+    const { answer } = await ask();
+    connect(fake, tab.id);
+    const read = holdWindowReads(fake);
+    timers.advance(FRONT_CHECK_MS);
+    await flush();
+    fake.removeTab(tab.id);
+    read.release();
+    await flush();
+    assertRejected(answer, "approval_closed");
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("is cleared when the question is answered", async () => {
+    for (const given of ["once", "always", "no"] as const) {
+      const notices = recordNotices();
+      const { fake, timers, tab, ask } = setup(undefined, notices.create);
+      fake.currentWindowId = 2;
+      await ask();
+      const page = connect(fake, tab.id);
+      timers.advance(FRONT_CHECK_MS);
+      await flush();
+      page.deliver({ type: "answer", answer: given });
+      await flush();
+      assert.deepEqual(notices.cleared, [tab.id], given);
+      assert.equal(notices.shown[0]?.open(), false, given);
+    }
+  });
+
+  it("is cleared when the question closes without an answer", async () => {
+    const closes = {
+      "tab closed": (fake: FakeBrowser, _access: SiteAccess, tabId: number) =>
+        fake.removeTab(tabId),
+      "tab left": (fake: FakeBrowser, _access: SiteAccess, tabId: number) =>
+        fake.navigateByUser(tabId, "https://b.example/"),
+      "session ended": (_fake: FakeBrowser, access: SiteAccess) => access.endSession("s1"),
+      "session stopped": (_fake: FakeBrowser, access: SiteAccess) => access.stop("s1"),
+    };
+    for (const [how, close] of Object.entries(closes)) {
+      const notices = recordNotices();
+      const { fake, access, timers, tab, ask } = setup(undefined, notices.create);
+      fake.currentWindowId = 2;
+      await ask();
+      connect(fake, tab.id);
+      timers.advance(FRONT_CHECK_MS);
+      await flush();
+      close(fake, access, tab.id);
+      await flush();
+      assert.equal(access.openPrompt("s1"), undefined, how);
+      assert.deepEqual(notices.cleared, [tab.id], how);
+      assert.equal(notices.shown[0]?.open(), false, how);
+    }
+  });
+
+  it("is cleared, never shown, when the prompt cannot be loaded", async () => {
+    const notices = recordNotices();
+    const { fake, access, tab } = setup(undefined, notices.create);
+    fake.browser.tabs.update = async () => {
+      throw new Error("Invalid tab ID");
+    };
+    await assert.rejects(
+      access.ask("s1", "https://a.example/page", tab.id, { generation: access.generation("s1") }),
+    );
+    assert.deepEqual(notices.cleared, [tab.id]);
+    assert.deepEqual(notices.shown, []);
+  });
+
+  it("shows the fixed text with the permission, and the call ends the same with or without it", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    for (const permission of ["granted", "missing", "failing"] as const) {
+      const { fake, timers, tab, ask } = setup(undefined, (browser) => {
+        if (permission !== "missing") browser.grantedPermissions.add("notifications");
+        if (permission === "failing" && browser.browser.notifications !== undefined) {
+          browser.browser.notifications.create = async () => {
+            throw new Error("Notifications are off.");
+          };
+        }
+        return createQuestionNotices({ browser: browser.browser });
+      });
+      fake.currentWindowId = 2;
+      const { answer } = await ask();
+      connect(fake, tab.id);
+      timers.advance(FRONT_CHECK_MS);
+      await flush();
+      assertRejected(answer, "approval_timeout", behind(tab.id));
+      assert.deepEqual(
+        fake.notificationsCreated,
+        permission === "granted"
+          ? [
+              {
+                id: `question-${tab.id}`,
+                options: { type: "basic", title: NOTICE_TITLE, message: NOTICE_MESSAGE },
+              },
+            ]
+          : [],
+        permission,
+      );
+    }
+  });
+});
+
 describe("closing a prompt", () => {
   it("fails the request when the user closes the prompt's tab", async () => {
     const { fake, access, sessions, tab, ask } = setup();
@@ -2732,12 +2915,21 @@ async function rejectsWith(promise: Promise<unknown>, code: string): Promise<voi
   );
 }
 
-function setup(onWithdraw?: (session: string, site: string, cause: WithdrawCause) => void) {
+function setup(
+  onWithdraw?: (session: string, site: string, cause: WithdrawCause) => void,
+  notices?: (fake: FakeBrowser) => Pick<QuestionNotices, "show" | "clear">,
+) {
   const fake = createFakeBrowser();
   const sessions: SessionMemory = new Map();
   const timers = createFakeTimers();
   const groups = createSessionGroups(fake.browser);
-  const access = createSiteAccess({ browser: fake.browser, groups, sessions, timers });
+  const access = createSiteAccess({
+    browser: fake.browser,
+    groups,
+    sessions,
+    timers,
+    ...(notices === undefined ? {} : { notices: notices(fake) }),
+  });
   if (onWithdraw !== undefined) access.onWithdraw(onWithdraw);
   const tab = fake.openTab({ active: true });
 
@@ -2753,6 +2945,21 @@ function setup(onWithdraw?: (session: string, site: string, cause: WithdrawCause
   }
 
   return { fake, sessions, access, timers, groups, tab, ask };
+}
+
+/** A notices stub recording what it was asked to show and clear. */
+function recordNotices() {
+  const shown: Question[] = [];
+  const cleared: number[] = [];
+  const notices = {
+    show: (question: Question) => {
+      shown.push(question);
+    },
+    clear: (tabId: number) => {
+      cleared.push(tabId);
+    },
+  };
+  return { create: () => notices, shown, cleared };
 }
 
 function settingsPage(fake: FakeBrowser): MessageSender {

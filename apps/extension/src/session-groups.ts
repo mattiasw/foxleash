@@ -246,16 +246,7 @@ export function createSessionGroups(
         await browser.windows.update(windowId, { drawAttention: true });
         return;
       }
-      const state = await browser.windows.get(windowId).then(
-        (window) => window.state,
-        () => undefined,
-      );
-      if (!wanted()) return;
-      // Only for a minimized window: "normal" would also un-maximize one or leave full screen.
-      await browser.windows.update(
-        windowId,
-        state === "minimized" ? { focused: true, state: "normal" } : { focused: true },
-      );
+      await focusWindow(browser, windowId, wanted);
     } catch {}
   }
 
@@ -623,6 +614,27 @@ export function createSessionGroups(
       }).catch(() => {});
     }
   }
+}
+
+/**
+ * Brings the window to the front, restoring it only when minimized, unless `wanted()` is false
+ * after its state was read. A failed read still focuses. Rejects when the update does.
+ */
+export async function focusWindow(
+  browser: { windows: Pick<BrowserApi["windows"], "get" | "update"> },
+  windowId: number,
+  wanted: () => boolean,
+): Promise<void> {
+  const state = await browser.windows.get(windowId).then(
+    (window) => window.state,
+    () => undefined,
+  );
+  if (!wanted()) return;
+  // Only for a minimized window: "normal" would also un-maximize one or leave full screen.
+  await browser.windows.update(
+    windowId,
+    state === "minimized" ? { focused: true, state: "normal" } : { focused: true },
+  );
 }
 
 interface OwnWindow {

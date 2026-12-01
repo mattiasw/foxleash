@@ -337,6 +337,18 @@ cannot close the question's tab either, or load another page in it before you an
 resize the window: `resize_window` is refused, also after you moved the question's tab out of the
 session's group.
 
+If you turn on the desktop notification on Foxleash's settings page, Foxleash shows one desktop
+notification for a question about sites (whether to allow a site, a recipe's sites or the sites an
+agent asks for) whose window is still not in front about 2 seconds after the question showed, if
+your desktop allows it; the question whether to save a recipe gets none. Turning it on asks Firefox
+for the optional `notifications` permission, which Firefox asks you to confirm; the setting is that
+permission, which you can also switch in the add-ons manager, and no update asks for it. The
+notification names no site and shows nothing from the agent or the page: notification
+centres keep their history outside Firefox, and some mirror it to a phone. Clicking it selects the
+question's tab and brings the window that holds it to the front if your desktop allows it, only
+while the question is still open, and answers nothing. While the setting is on, Foxleash removes
+the notification when the question is answered or closed.
+
 Foxleash's page that names the downloads it removed (see
 [Files a page loads in the agent's tabs](#files-a-page-loads-in-the-agents-tabs)) is selected when
 it opens, or when another download is removed while it is open but not selected, only while no
