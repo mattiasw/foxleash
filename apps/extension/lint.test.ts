@@ -325,6 +325,9 @@ describe("the extension's source", () => {
   // docs/amo/listing.md says which network connections Foxleash makes itself: another one
   // changes that sentence too.
   const CONNECTION = /\bfetch\(|\b(XMLHttpRequest|WebSocket|EventSource)\(|\bsendBeacon\b/;
+  // docs/amo/listing.md says what the extension keeps, in local storage and with a tab: another
+  // write changes that sentence too.
+  const STORAGE_WRITE = /\bstorage\.\w+\.set\(|\b(session|local)Storage\.setItem\(/;
 
   // The one exception: the welcome and settings pages read the operating system to show the
   // Flatpak step only on Linux, and it never leaves the page (ADR 0104).
@@ -343,6 +346,19 @@ describe("the extension's source", () => {
     assert.deepEqual(await sourceLines(CONNECTION), [
       "background.ts: fetch: (url, init) => fetch(url, init),",
       'downloads.ts: response = await fetch(url, { credentials: "include", cache: "no-store", signal });',
+    ]);
+  });
+
+  test("stores only what the listing says it keeps", async () => {
+    assert.deepEqual(await sourceLines(STORAGE_WRITE), [
+      "first-run.ts: await browser.storage.local.set({ [TEMPORARY_WARNING_KEY]: true });",
+      "page-scripts.ts: await logged(browser.storage.local.set({ [TAG_MARK_KEY]: next }));",
+      "propose.ts: sessionStorage.setItem(id, JSON.stringify({ fields: edits, shown: token }));",
+      "recipes.ts: await browser.storage.local.set({ [RECIPE_KEY_PREFIX + name]: recipe });",
+      "session-groups.ts: await browser.storage.local.set({",
+      "settings.ts: return browser.storage.local.set(",
+      "settings.ts: return browser.storage.local.set({ [BLOCKLIST_KEY]: [...patterns] });",
+      "settings.ts: return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });",
     ]);
   });
 });
