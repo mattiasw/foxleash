@@ -150,6 +150,8 @@ jobs:
         env:
           FOXLEASH_E2E_FIREFOX: ${{ matrix.firefox }}
           FOXLEASH_E2E_SHARD: ${{ matrix.shard }}/3
+          # Firefox's WebDriver and add-on logs reach the job's output only in a failure message.
+          FOXLEASH_E2E_FIREFOX_LOGS: ${{ matrix.os == 'windows-latest' && '1' || '' }}
 
   unit:
     name: unit (${{ matrix.os }})

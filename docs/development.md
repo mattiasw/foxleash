@@ -160,6 +160,12 @@ would print nothing: the job's limit and the per-test timeout bound the run. The
 through the variable: `npm run e2e -- --test-shard=2/3` puts the flag after the test files,
 where Node reads it as one more pattern and runs every file.
 
+`FOXLEASH_E2E_FIREFOX_LOGS=1 npm run e2e` makes Firefox log each WebDriver command it receives
+and each answer it sends, and the add-on manager's steps for each extension install. A failure
+the test harness reports (a Firefox start or extension install, or a tool call or wait that
+fails) then shows the last 64 KB of Firefox's output instead of the last 8 KB. CI sets it on
+Windows.
+
 To refresh the durations, run the suite with the durations reporter:
 `FOXLEASH_TEST_REPORTER=./bin/e2e-durations-reporter.ts npm run e2e`.
 It writes `bin/e2e-durations.json`, and drops the entries of test files that no longer exist.

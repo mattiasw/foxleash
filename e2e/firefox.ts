@@ -32,6 +32,8 @@ const LIFETIME_WRAPPER =
   'lifetime=$1; shift; (sleep "$lifetime"; kill -s KILL -- "-$$") </dev/null >/dev/null 2>&1 & exec "$@"';
 
 const TAIL_BYTES = 8 * 1024;
+// Holds a whole start and extension install with FOXLEASH_E2E_FIREFOX_LOGS on.
+const FIREFOX_LOGS_TAIL_BYTES = 64 * 1024;
 const LISTEN_TIMEOUT_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 30_000;
@@ -71,6 +73,13 @@ const login = Cc["@mozilla.org/login-manager/loginInfo;1"].createInstance(Ci.nsI
 login.init(origin, "", null, username, password, "", "");
 return Services.logins.addLoginAsync(login).then(() => null);`;
 const REMOVE_LOGINS = "return Services.logins.removeAllUserFacingLoginsAsync().then(() => null);";
+// Firefox's add-on manager logs only to the Browser Console; this gives its logger the stdout
+// appender the remote agent's loggers have, once however often it runs.
+const DUMP_ADDON_LOG = `const { Log } = ChromeUtils.importESModule("resource://gre/modules/Log.sys.mjs");
+const addons = Log.repository.getLogger("addons");
+if (!addons.ownAppenders.some((appender) => appender instanceof Log.DumpAppender)) {
+  addons.addAppender(new Log.DumpAppender(new Log.BasicFormatter()));
+}`;
 // Fills or previews a card through the tab's form autofill actor with `method`: autofillFields is
 // what a pick from Firefox's card pop-up calls, previewFields what highlighting an entry in it
 // calls. A stored card's number is encrypted with the OS key store: none on a machine without a
@@ -224,6 +233,8 @@ export const LAN_HOST = "lan.test";
 export interface FirefoxOutput {
   stdout: string;
   stderr: string;
+  /** How much of each stream the tails keep. */
+  tailBytes: number;
 }
 
 /** A browsing context, a tab or a frame, and the URL of its document. */
@@ -407,9 +418,17 @@ export async function launchFirefox({
   withholdSiteAccess = false,
   headless = true,
 }: LaunchOptions): Promise<Firefox> {
+  const firefoxLogs = env.FOXLEASH_E2E_FIREFOX_LOGS === "1";
   writeFileSync(
     join(profileDir, "user.js"),
-    buildUserJs(downloadDir, holdBeforeUnloadPrompts, restoreSession, withholdSiteAccess, headless),
+    buildUserJs(
+      downloadDir,
+      holdBeforeUnloadPrompts,
+      restoreSession,
+      withholdSiteAccess,
+      headless,
+      firefoxLogs,
+    ),
   );
   if (!headless) {
     mkdirSync(join(profileDir, "chrome"), { recursive: true });
@@ -446,8 +465,9 @@ export async function launchFirefox({
         );
   track(child);
 
-  const stdoutTail = tailBuffer();
-  const stderrTail = tailBuffer();
+  const tailBytes = firefoxLogs ? FIREFOX_LOGS_TAIL_BYTES : TAIL_BYTES;
+  const stdoutTail = tailBuffer(tailBytes);
+  const stderrTail = tailBuffer(tailBytes);
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => stdoutTail.push(chunk));
   child.stderr?.setEncoding("utf8");
@@ -462,7 +482,7 @@ export async function launchFirefox({
   });
 
   function output(): FirefoxOutput {
-    return { stdout: stdoutTail.read(), stderr: stderrTail.read() };
+    return { stdout: stdoutTail.read(), stderr: stderrTail.read(), tailBytes };
   }
 
   let marionette: Marionette | undefined;
@@ -716,6 +736,7 @@ export async function launchFirefox({
   return {
     pid,
     async installExtension(path) {
+      if (firefoxLogs) await chrome(DUMP_ADDON_LOG, []);
       const result = await session.send("webExtension.install", {
         extensionData: { type: "path", path },
       });
@@ -985,6 +1006,7 @@ function buildUserJs(
   restoreSession: boolean,
   withholdSiteAccess: boolean,
   headless: boolean,
+  firefoxLogs: boolean,
 ): string {
   const prefs: Array<[string, string | number | boolean, string]> = [
     restoreSession
@@ -1088,6 +1110,18 @@ function buildUserJs(
       "toolkit.legacyUserProfileCustomizations.stylesheets",
       true,
       "Load the profile's chrome/userChrome.css, which hides the striped address bar and robot icon Firefox shows while WebDriver controls it, so a screenshot shows Firefox as users see it.",
+    ]);
+  }
+  if (firefoxLogs) {
+    prefs.push([
+      "remote.log.level",
+      "Trace",
+      "Log each WebDriver command Firefox receives and each answer it sends, so a start that gets no answer shows the last command Firefox took.",
+    ]);
+    prefs.push([
+      "extensions.logging.enabled",
+      true,
+      "Log the add-on manager's steps at Debug level, so an extension install that gets no answer shows how far it got.",
     ]);
   }
   return prefs
@@ -1212,11 +1246,11 @@ interface Tail {
   read(): string;
 }
 
-function tailBuffer(): Tail {
+function tailBuffer(size: number): Tail {
   let text = "";
   return {
     push(chunk) {
-      text = (text + chunk).slice(-TAIL_BYTES);
+      text = (text + chunk).slice(-size);
     },
     read: () => text,
   };
@@ -1591,9 +1625,9 @@ function messageOf(error: unknown): string {
 }
 
 /** The output tails, for a failure message. */
-export function describeOutput({ stdout, stderr }: FirefoxOutput): string {
+export function describeOutput({ stdout, stderr, tailBytes }: FirefoxOutput): string {
   return (
-    `\n--- Firefox stderr (last ${TAIL_BYTES} bytes) ---\n${stderr || "(empty)"}` +
-    `\n--- Firefox stdout (last ${TAIL_BYTES} bytes) ---\n${stdout || "(empty)"}`
+    `\n--- Firefox stderr (last ${tailBytes} bytes) ---\n${stderr || "(empty)"}` +
+    `\n--- Firefox stdout (last ${tailBytes} bytes) ---\n${stdout || "(empty)"}`
   );
 }
