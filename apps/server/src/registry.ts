@@ -1,5 +1,4 @@
-import path from "node:path";
-import { type Run, runCommand } from "./run-command.ts";
+import { type Run, runCommand, systemToolPath } from "./run-command.ts";
 
 export interface RegistryValue {
   type: "REG_SZ" | "REG_EXPAND_SZ";
@@ -20,20 +19,14 @@ export async function queryRegistryValue(
   name: string,
   ctx: { env: NodeJS.ProcessEnv; run?: Run },
 ): Promise<RegistryValue | undefined> {
-  const systemRoot = ctx.env.SystemRoot;
-  if (
-    systemRoot === undefined ||
-    !/^[A-Za-z]:\\/.test(systemRoot) ||
-    path.win32.normalize(systemRoot) !== systemRoot
-  ) {
+  const reg = systemToolPath(ctx.env, "reg.exe");
+  if (reg === undefined) {
     return undefined;
   }
   const run = ctx.run ?? runCommand;
-  const result = await run(
-    path.win32.join(systemRoot, "System32", "reg.exe"),
-    ["query", key, "/v", name],
-    { timeoutMs: QUERY_TIMEOUT_MS },
-  ).catch(() => undefined);
+  const result = await run(reg, ["query", key, "/v", name], { timeoutMs: QUERY_TIMEOUT_MS }).catch(
+    () => undefined,
+  );
   if (result?.status !== "ok") return undefined;
   const values: RegistryValue[] = [];
   for (const line of result.stdout.split("\n")) {

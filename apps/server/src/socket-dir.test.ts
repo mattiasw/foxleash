@@ -23,10 +23,12 @@ import {
   SocketDirError,
   socketPath,
 } from "./socket-dir.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 
 const LINUX: System = { platform: "linux" };
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+const UNIX_SOCKETS = process.platform === "win32" && "Unix sockets, uids and mode bits";
 const servers: net.Server[] = [];
 
 after(async () => {
@@ -34,7 +36,7 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("resolveSocketDir", () => {
+describe("resolveSocketDir", { skip: UNIX_SOCKETS }, () => {
   it("uses a private XDG_RUNTIME_DIR", () => {
     const xdg = privateDir("xdg-ok");
     assert.deepEqual(resolveSocketDir({ XDG_RUNTIME_DIR: xdg }, uid, LINUX, missing("run-a")), {
@@ -159,7 +161,7 @@ describe("resolveSocketDir", () => {
   });
 });
 
-describe("resolveSocketDir on macOS", () => {
+describe("resolveSocketDir on macOS", { skip: UNIX_SOCKETS }, () => {
   it("uses a private XDG_RUNTIME_DIR first, without a parent", () => {
     const xdg = privateDir("mac-xdg");
     const system = darwin(missing("mac-xdg-home"));
@@ -339,7 +341,7 @@ describe("resolveSocketDir on macOS", () => {
   });
 });
 
-describe("checkSocketDir", () => {
+describe("checkSocketDir", { skip: UNIX_SOCKETS }, () => {
   it("accepts a private directory of the user", () => {
     assert.deepEqual(checkSocketDir(privateDir("check-ok"), uid), { ok: true });
   });
@@ -422,7 +424,7 @@ describe("checkSocketDir", () => {
   });
 });
 
-describe("ensureSocketDir", () => {
+describe("ensureSocketDir", { skip: UNIX_SOCKETS }, () => {
   it("creates the directory with mode 0700, and accepts it on a second call", () => {
     const dir = path.join(privateDir("ensure-new"), "foxleash");
     ensureSocketDir(dir, uid);
@@ -473,7 +475,7 @@ describe("ensureSocketDir", () => {
   });
 });
 
-describe("listSockets", () => {
+describe("listSockets", { skip: UNIX_SOCKETS }, () => {
   it("lists the user's sockets newest first and ignores everything else", async () => {
     const dir = privateDir("list");
     const older = await listen(path.join(dir, "200.sock"));
@@ -565,7 +567,7 @@ describe("listSockets", () => {
   });
 });
 
-describe("listSockets with a parent", () => {
+describe("listSockets with a parent", { skip: UNIX_SOCKETS }, () => {
   it("returns [] while the parent is missing, whatever the folder holds", async () => {
     const dir = privateDir("parent-missing-run");
     await listen(path.join(dir, "850.sock"));
@@ -600,7 +602,7 @@ describe("listSockets with a parent", () => {
   });
 });
 
-describe("socketPath and isAlive", () => {
+describe("socketPath and isAlive", { skip: UNIX_SOCKETS }, () => {
   it("names a socket <dir>/<pid>.sock", () => {
     assert.equal(socketPath("/run/user/1000/foxleash", 4242), "/run/user/1000/foxleash/4242.sock");
   });
@@ -619,6 +621,9 @@ describe("socketPath and isAlive", () => {
 });
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

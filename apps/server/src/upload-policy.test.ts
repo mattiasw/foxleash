@@ -16,6 +16,7 @@ import {
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Run, RunResult } from "./run-command.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import {
   FRESH_FILE_MS,
   fileType,
@@ -31,6 +32,9 @@ const LIMIT = { timeout: 10_000 };
 const PROC_ONLY =
   process.platform === "linux" ? false : "reads /proc/self/fd, which only Linux has";
 const CASE_SENSITIVE = caseSensitiveTmp();
+// Posix file names, modes, symlinks and descriptors; Windows' own rules run in their describes.
+const POSIX_FILES = process.platform === "win32" && "posix files, symlinks and descriptors";
+const ON_WINDOWS = process.platform !== "win32" && "Windows' own file system";
 const BUDGET = 10 * 1024 * 1024;
 const DOT =
   "has a folder or file name starting with a dot below its upload folder; Foxleash never uploads those.";
@@ -71,7 +75,7 @@ let outside = "";
 
 before(async () => {
   // Not tmpdir(), which may lie in a dot folder, where no default folder is allowed.
-  root = await realpath(await mkdtemp("/tmp/fh-policy-"));
+  root = await realpath(await mkdtemp(join(TEMP_ROOT, "fh-policy-")));
   home = join(root, "home");
   work = join(home, "work");
   outside = join(root, "outside");
@@ -94,7 +98,7 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe("uploadFolders", () => {
+describe("uploadFolders", { skip: POSIX_FILES }, () => {
   it("defaults to the working folder and ~/Downloads when no user-dirs.dirs names one", async () => {
     assert.deepEqual(await uploadFolders({ env: {}, cwd: work, home }), {
       folders: [work, join(home, "Downloads")],
@@ -370,7 +374,7 @@ describe("uploadFolders", () => {
   });
 });
 
-describe("readAllowedFile accepts", () => {
+describe("readAllowedFile accepts", { skip: POSIX_FILES }, () => {
   it("a file in an upload folder, with its real path, name and bytes", LIMIT, async () => {
     assert.deepEqual(await read(join(work, "ok.txt")), {
       ok: true,
@@ -560,7 +564,7 @@ describe("readAllowedFile accepts", () => {
   });
 });
 
-describe("readAllowedFile refuses", () => {
+describe("readAllowedFile refuses", { skip: POSIX_FILES }, () => {
   it("a file outside every folder, naming the folders", LIMIT, async () => {
     assert.deepEqual(await read(join(outside, "x.txt"), [work, join(home, "Downloads")]), {
       ok: false,
@@ -790,7 +794,7 @@ users:
   });
 });
 
-describe("readAllowedFile before it opens", () => {
+describe("readAllowedFile before it opens", { skip: POSIX_FILES }, () => {
   it(
     "refuses without opening an outside file, a device, a FIFO, a folder or a key",
     LIMIT,
@@ -832,7 +836,7 @@ describe("readAllowedFile before it opens", () => {
   });
 });
 
-describe("readAllowedFile on the open descriptor", () => {
+describe("readAllowedFile on the open descriptor", { skip: POSIX_FILES }, () => {
   it("refuses a link swapped after the check to outside, a key, a dot folder or a file holding a key", {
     ...LIMIT,
     skip: PROC_ONLY,
@@ -972,7 +976,7 @@ describe("readAllowedFile on the open descriptor", () => {
   });
 });
 
-describe("readAllowedFile by the file's age", () => {
+describe("readAllowedFile by the file's age", { skip: POSIX_FILES }, () => {
   /** A real handle on ok.txt whose stat gives these times, in ms since the epoch. */
   function dated(times: { mtimeMs: number; ctimeMs: number; birthtimeMs: number }) {
     return async (file: string, flags: number): Promise<ReadHandle> => {
@@ -1154,7 +1158,10 @@ describe("readAllowedFile on Windows, by string", () => {
     assert.match(reasonOf(await read("~/x.txt", [work])), /^is outside the upload folders/);
   });
 
-  it("leaves names Windows reserves alone on other systems", LIMIT, async () => {
+  it("leaves names Windows reserves alone on other systems", {
+    ...LIMIT,
+    skip: POSIX_FILES,
+  }, async () => {
     const folder = join(work, "windows-names");
     await mkdir(folder);
     const names = ["con.txt", "a:b.txt", "trailing. ", "NUL"];
@@ -1203,7 +1210,7 @@ describe("readAllowedFile on Windows, by string", () => {
   });
 });
 
-describe("readAllowedFile where the file system folds case", () => {
+describe("readAllowedFile where the file system folds case", { skip: POSIX_FILES }, () => {
   it("refuses key names that fold to one, and only there", LIMIT, async () => {
     for (const name of ["ſecring.gpg", "ıd_rsa"]) {
       assert.equal(reasonOf(await read(join(work, name), [work], { platform: "darwin" })), KEY);
@@ -1223,7 +1230,7 @@ describe("readAllowedFile where the file system folds case", () => {
   });
 });
 
-describe("readAllowedFile without /proc", () => {
+describe("readAllowedFile without /proc", { skip: POSIX_FILES }, () => {
   const darwin = { platform: "darwin" } as const;
 
   it("accepts a plain file with its real path, name and bytes", LIMIT, async () => {
@@ -1366,6 +1373,45 @@ describe("readAllowedFile without /proc", () => {
 
   it("refuses a macOS resource fork as a dot name", LIMIT, async () => {
     assert.equal(reasonOf(await read(join(work, "ok.txt", "..namedfork", "rsrc"))), DOT);
+  });
+});
+
+describe("readAllowedFile on Windows, for real", { skip: ON_WINDOWS }, () => {
+  it("accepts a plain file in its folder", LIMIT, async () => {
+    assert.equal(reasonOrAccepted(await read(join(work, "ok.txt"))), "accepted");
+  });
+
+  it("refuses the paths Win32 would rewrite or pass on, as it does by string", LIMIT, async () => {
+    const file = join(work, "ok.txt");
+    const cases: [string, string][] = [
+      [`${file}:s`, STREAM],
+      [`${file}::$DATA`, STREAM],
+      [`${file}.`, TRAILING],
+      [`${file} `, TRAILING],
+      [`${join(work, "dir")}.\\ok.txt`, TRAILING],
+      [join(work, "NUL.txt"), DEVICE_NAME],
+      [join(work, "con"), DEVICE_NAME],
+      [join(work, "COM1.png"), DEVICE_NAME],
+      [`\\\\?\\${file}`, DEVICE_PATH],
+      [`\\\\.\\${file}`, DEVICE_PATH],
+      [`//?/${file}`, DEVICE_PATH],
+    ];
+    const outcomes: string[] = [];
+    for (const [requested] of cases) {
+      outcomes.push(`${requested}: ${reasonOrAccepted(await read(requested))}`);
+    }
+    assert.deepEqual(
+      outcomes,
+      cases.map(([requested, reason]) => `${requested}: ${reason}`),
+    );
+  });
+
+  it("refuses a network path outside a network folder it was given", LIMIT, async () => {
+    // The administrative share of the drive the file is on, which names the same file.
+    const unc = `\\\\localhost\\${work.slice(0, 1)}$${work.slice(2)}\\ok.txt`;
+    const share = ["\\\\localhost\\other$\\"];
+    assert.equal(reasonOrAccepted(await read(unc)), winOutside([work]));
+    assert.equal(reasonOrAccepted(await read(unc, share)), winOutside(share));
   });
 });
 
@@ -1532,7 +1578,7 @@ describe("uploadFolders on Windows", () => {
   });
 });
 
-describe("uploadFolders on macOS", () => {
+describe("uploadFolders on macOS", { skip: POSIX_FILES }, () => {
   it("takes ~/Downloads whatever user-dirs.dirs names", LIMIT, async () => {
     const env = await userDirs('XDG_DOWNLOAD_DIR="$HOME/Hämtningar"\n');
     assert.deepEqual(await uploadFolders({ env, cwd: work, home, platform: "darwin" }), {
@@ -1704,6 +1750,10 @@ async function onWindows(
   return result.ok ? "accepted" : result.reason;
 }
 
+function reasonOrAccepted(result: ReadResult): string {
+  return result.ok ? "accepted" : result.reason;
+}
+
 function winOutside(folders: readonly string[]): string {
   return `is outside the upload folders (${folders.join(", ")}); the user can change them with FOXLEASH_UPLOAD_DIRS.`;
 }
@@ -1738,7 +1788,7 @@ function ok(stdout: string): RunResult {
 
 /** Whether a fresh file named `A` in /tmp is not found as `a`. */
 function caseSensitiveTmp(): boolean {
-  const folder = mkdtempSync("/tmp/fh-case-");
+  const folder = mkdtempSync(join(TEMP_ROOT, "fh-case-"));
   try {
     writeFileSync(join(folder, "A"), "");
     return !existsSync(join(folder, "a"));

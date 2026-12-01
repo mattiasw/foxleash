@@ -678,6 +678,13 @@
           "contains": "opens no network connection of its own"
         }
       ]
+    },
+    {
+      "listing": "The program's two parts accept connections only from your own account",
+      "evidence": [
+        { "file": "apps/server/src/socket-dir.ts", "contains": "export function checkSocketDir" },
+        { "file": "apps/server/src/pipe-auth.ts", "contains": "timingSafeEqual(" }
+      ]
     }
   ]
 }

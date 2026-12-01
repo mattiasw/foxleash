@@ -42,8 +42,12 @@ The repository is an npm workspaces monorepo run by Turborepo:
 CI (`.github/workflows/ci.yml`) runs them on pushes to `main` and `gate/**` branches, on pull
 requests and on demand. A push to `main` of a commit whose CI already passed on a `gate/`
 branch skips them: a first job finds that green run, and the run passes without testing again.
-The `unit (<os>)` jobs also run the workspaces' unit tests on macOS (all three workspaces) and on
-Windows (`packages/protocol` and `apps/extension`), and the end-to-end tests also run on macOS,
+The `unit (<os>)` jobs also run the workspaces' unit tests on macOS and on Windows (all three
+workspaces each). On Windows the server's tests that use the named-pipe connection run over real
+pipes, and `apps/server/src/windows-pipes.test.ts` measures what another account and a
+low-integrity process can reach: it runs only with `FOXLEASH_WINDOWS_USER_MEASUREMENTS=1`, which
+only the Windows job sets, because it creates and deletes two local accounts and so needs an
+administrator on a throwaway machine. The end-to-end tests also run on macOS,
 on the release Firefox in three shards; lint, type checks, the `bin/` tests, release checks and
 the AMO source archive run on Ubuntu only. `.gitattributes` keeps
 LF line endings in every checkout, Windows included. The test-integrity check compares a pull

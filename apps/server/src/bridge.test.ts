@@ -1,13 +1,31 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { PROTOCOL_VERSION } from "@foxleash/protocol";
 import { Bridge, BridgeError, connectToHost, HostError } from "./bridge.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT, NATIVE_MESSAGE_LIMIT } from "./framing.ts";
-import { type FakeHost, type FakeHostOptions, startFakeHost } from "./testing/fake-host.ts";
+import { type Endpoint, newPipeName, windowsPipePath, writeHostFile } from "./host-files.ts";
+import { AUTH_FRAME_LIMIT, type AuthSecret, proof } from "./pipe-auth.ts";
+import {
+  type FakeHost,
+  type FakeHostOptions,
+  startFakeHost,
+  testEndpoint,
+} from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface LogLine {
@@ -35,7 +53,17 @@ interface Peer {
 type OnFrame = (socket: net.Socket, value: unknown, index: number) => void;
 
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+const UNIX_SOCKETS = process.platform === "win32" && "Unix sockets";
+const pipeDir = path.join(root, "p");
+mkdirSync(pipeDir);
+const endpoint: Endpoint = testEndpoint(pipeDir) ?? windowsPipePath;
+// Host files are offered only for live pids.
+const LIVE_PIDS = [process.pid, process.ppid] as const;
+const DEAD_PID = 2147483647;
+// An unreadable host file's pid: never the test process's or its parent's, whose files
+// the same tests write.
+const BAD_PID = DEAD_PID - 1;
 const VERSION = "1.2.3";
 const SESSION = "session-1";
 // As in production: a stall in the test process must not skip a live host.
@@ -76,7 +104,7 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("Bridge, finding the host", () => {
+describe("Bridge, finding the host", { skip: UNIX_SOCKETS }, () => {
   it("connects to the newest answering socket", LIMIT, async () => {
     const dir = privateDir();
     const older = await fakeHost({ dir, pid: 11, respond: ok("older") });
@@ -230,7 +258,7 @@ describe("Bridge, finding the host", () => {
   });
 });
 
-describe("Bridge, the handshake", () => {
+describe("Bridge, the handshake", { skip: UNIX_SOCKETS }, () => {
   it("gives the errno code of a refused connect", LIMIT, async () => {
     const dir = privateDir();
     const stale = await staleSocket(dir, 101);
@@ -407,7 +435,7 @@ describe("Bridge, the handshake", () => {
   });
 });
 
-describe("Bridge, requests", () => {
+describe("Bridge, requests", { skip: UNIX_SOCKETS }, () => {
   it("sends the hello and the request and resolves the result", LIMIT, async () => {
     const dir = privateDir();
     const host = await fakeHost({ dir, pid: 101, respond: ok({ tab: { id: 5 } }) });
@@ -627,7 +655,7 @@ describe("Bridge, requests", () => {
   });
 });
 
-describe("Bridge, losing and closing the connection", () => {
+describe("Bridge, losing and closing the connection", { skip: UNIX_SOCKETS }, () => {
   it("rejects a pending call when the host drops it, and reconnects", LIMIT, async () => {
     const dir = privateDir();
     let answering = false;
@@ -703,6 +731,310 @@ describe("Bridge, losing and closing the connection", () => {
     await rejectsWith(h.bridge.call("tabs_list", {}), CLOSING);
   });
 });
+
+describe("Bridge, the named-pipe kind", () => {
+  it("connects to the newest host file whose host proves itself", LIMIT, async () => {
+    const dir = privateDir();
+    const older = await fakeHost(pipeHost(dir, LIVE_PIDS[0], ok("older")));
+    const newer = await fakeHost(pipeHost(dir, LIVE_PIDS[1], ok("newer")));
+    age(String(older.hostFile), 100);
+    const h = startPipe(dir);
+    assert.equal(await h.bridge.call("tabs_list", {}), "newer");
+    assert.equal(older.connections, 0);
+    assert.equal(newer.connections, 1);
+    assert.equal(newer.hellos.length, 1);
+    assert.deepEqual(h.logs, [
+      {
+        message: "connected to the native host",
+        detail: { path: newer.hostFile, version: SERVER_VERSION, protocol: PROTOCOL_VERSION },
+      },
+    ]);
+  });
+
+  it("skips a host that cannot prove its key, having sent it only a nonce", LIMIT, async () => {
+    const dir = privateDir();
+    const live = await fakeHost(pipeHost(dir, LIVE_PIDS[0], ok("live")));
+    age(String(live.hostFile), 100);
+    const wrong = await fakeHost({
+      ...pipeHost(dir, LIVE_PIDS[1], ok("wrong")),
+      pipe: { endpoint, wrongKey: true },
+    });
+    const h = startPipe(dir);
+    assert.equal(await h.bridge.call("tabs_list", {}), "live");
+    assert.equal(wrong.connections, 0);
+    // The bridge closed after the host's answer: it never sent its own proof.
+    await until(() => wrong.refusals.length > 0);
+    assert.deepEqual(wrong.refusals, [["refused a connection: closed during the handshake"]]);
+    assert.deepEqual(h.logs[0], {
+      message: "skipped a host file",
+      detail: {
+        path: wrong.hostFile,
+        error: `The Foxleash native host at ${wrong.path} did not authenticate.`,
+      },
+    });
+  });
+
+  it("skips host files that cannot be read and those of dead processes", LIMIT, async () => {
+    const dir = privateDir();
+    const live = await fakeHost(pipeHost(dir, LIVE_PIDS[0], ok("live")));
+    age(String(live.hostFile), 100);
+    writeFileSync(path.join(dir, `${BAD_PID}.json`), "{");
+    // A pipe someone serves, named by the newest host file, whose pid no process holds.
+    const squatter = await rawPipePeer(dir, DEAD_PID, () => {});
+    const stale = path.join(dir, `${DEAD_PID}.json`);
+    const h = startPipe(dir);
+    assert.equal(await h.bridge.call("tabs_list", {}), "live");
+    assert.equal(live.connections, 1);
+    assert.equal(squatter.connections(), 0);
+    assert.deepEqual(h.logs.slice(0, 2), [
+      {
+        message: "skipped a host file",
+        detail: { path: path.join(dir, `${BAD_PID}.json`), error: "is not JSON" },
+      },
+      { message: "skipped a host file", detail: { path: stale, error: `no process ${DEAD_PID}` } },
+    ]);
+  });
+
+  it("finds no host in an empty or missing folder", LIMIT, async () => {
+    await rejectsWith(startPipe(privateDir()).bridge.call("tabs_list", {}), NO_HOST);
+    await rejectsWith(startPipe(path.join(root, "missing")).bridge.call("tabs_list", {}), NO_HOST);
+  });
+
+  it("refuses a runtime folder that is a link", LIMIT, async () => {
+    const dir = path.join(root, `link-${counter}`);
+    symlinkSync(privateDir(), dir, process.platform === "win32" ? "junction" : "dir");
+    await rejectsWith(
+      startPipe(dir).bridge.call("tabs_list", {}),
+      `The Foxleash runtime folder ${dir} is a link, not a folder; remove it and try again.`,
+    );
+  });
+
+  it("sends only its nonce until the host has proved itself", LIMIT, async () => {
+    const dir = privateDir();
+    const frames: unknown[] = [];
+    const peer = await rawPipePeer(dir, LIVE_PIDS[0], (socket, value) => {
+      frames.push(value);
+      if (frames.length === 1) {
+        socket.end();
+      }
+    });
+    await rejectsWith(startPipe(dir).bridge.call("tabs_list", {}), NO_HOST);
+    assert.equal(frames.length, 1);
+    assert.equal(field(frames[0], "type"), "auth_nonce");
+    assert.match(String(field(frames[0], "nonce")), /^[0-9a-f]{64}$/);
+    assert.equal(peer.connections(), 1);
+  });
+
+  it("gives up on a host that answers the nonce with something else", LIMIT, async () => {
+    const dir = privateDir();
+    const peer = await rawPipePeer(dir, LIVE_PIDS[0], (socket) => writeFrame(socket, welcome()));
+    const error = await caught(
+      connectToHost(peer.path, { version: VERSION, log: () => {}, auth: peer.secret }),
+    );
+    assertBridgeError(error, `The Foxleash native host at ${peer.path} did not authenticate.`);
+  });
+
+  it("gives up on an oversize answer from its header alone", LIMIT, async () => {
+    const dir = privateDir();
+    const peer = await rawPipePeer(dir, LIVE_PIDS[0], (socket) =>
+      socket.write(header(AUTH_FRAME_LIMIT + 1)),
+    );
+    const error = await caught(
+      connectToHost(peer.path, { version: VERSION, log: () => {}, auth: peer.secret }),
+    );
+    assertBridgeError(error, `The Foxleash native host at ${peer.path} did not authenticate.`);
+  });
+
+  it("times the handshake and the welcome with one timer", LIMIT, async () => {
+    const dir = privateDir();
+    const peer = await rawPipePeer(dir, LIVE_PIDS[0], () => {});
+    const error = await caught(
+      connectToHost(peer.path, {
+        version: VERSION,
+        log: () => {},
+        auth: peer.secret,
+        handshakeTimeoutMs: SHORT_HANDSHAKE_MS,
+      }),
+    );
+    assertBridgeError(
+      error,
+      `The Foxleash native host at ${peer.path} did not answer within ${SHORT_HANDSHAKE_MS} ms.`,
+    );
+  });
+
+  it("reads a welcome that arrives in the same write as the host's proof", LIMIT, async () => {
+    const dir = privateDir();
+    const hostNonce = "ab".repeat(32);
+    let secret: AuthSecret = { key: Buffer.alloc(0), pipe: "" };
+    const peer = await rawPipePeer(dir, LIVE_PIDS[0], (socket, value) => {
+      if (field(value, "type") !== "auth_nonce") {
+        return;
+      }
+      const answer = {
+        type: "auth_host",
+        nonce: hostNonce,
+        proof: proof(secret, "host", String(field(value, "nonce")), hostNonce),
+      };
+      socket.write(
+        Buffer.concat([
+          encodeFrame(JSON.stringify(answer)),
+          encodeFrame(JSON.stringify(welcome())),
+        ]),
+      );
+    });
+    secret = peer.secret;
+    const connection = await connectToHost(peer.path, {
+      version: VERSION,
+      log: () => {},
+      auth: peer.secret,
+    });
+    assert.deepEqual(connection.welcome, welcome());
+    connection.socket.destroy();
+  });
+});
+
+describe("Bridge, requests over the named-pipe kind", () => {
+  it("resolves a result and rejects with the extension's error", LIMIT, async () => {
+    const dir = privateDir();
+    await fakeHost(
+      pipeHost(dir, LIVE_PIDS[0], (request) =>
+        field(request, "method") === "tabs_list"
+          ? { type: "response", id: field(request, "id"), ok: true, result: { tabs: [] } }
+          : {
+              type: "response",
+              id: field(request, "id"),
+              ok: false,
+              error: { code: "no_tab", message: "No such tab." },
+            },
+      ),
+    );
+    const h = startPipe(dir);
+    assert.deepEqual(await h.bridge.call("tabs_list", {}), { tabs: [] });
+    const error = await caught(h.bridge.call("tab_close", { tabId: 1 }));
+    assert.ok(error instanceof HostError);
+    assert.equal(error.code, "no_tab");
+    assert.equal(error.message, "No such tab.");
+  });
+
+  it("refuses a request over 1 MB before it sends it", LIMIT, async () => {
+    const dir = privateDir();
+    const host = await fakeHost(pipeHost(dir, LIVE_PIDS[0], ok("x")));
+    const h = startPipe(dir);
+    const error = await caught(
+      h.bridge.call("navigate", {
+        tabId: 1,
+        url: `https://a.example/${"a".repeat(NATIVE_MESSAGE_LIMIT)}`,
+      }),
+    );
+    assert.ok(error instanceof BridgeError);
+    assert.match(
+      error.message,
+      /^The request is \d+ bytes; Firefox accepts at most 1 MB per message\.$/,
+    );
+    assert.deepEqual(host.requests, []);
+  });
+
+  it(
+    "times out a request the host leaves unanswered, and ignores what it cannot use",
+    LIMIT,
+    async () => {
+      const dir = privateDir();
+      const host = await fakeHost(pipeHost(dir, LIVE_PIDS[0], silence));
+      const h = startPipe(dir, SHORT_REQUEST_MS);
+      const pending = h.bridge.call("tabs_list", {});
+      await until(() => host.requests.length === 1);
+      host.send(welcomeOfHost());
+      host.send({ type: "response", id: "r99", ok: true, result: null });
+      host.send({ type: "response" });
+      await rejectsWith(pending, TIMEOUT);
+      assert.deepEqual(
+        h.logs.slice(1).map((line) => line.message),
+        [
+          "ignored a message",
+          "ignored a response with an unknown id",
+          "ignored a malformed message from the native host",
+        ],
+      );
+    },
+  );
+
+  it("rejects what is pending when the host goes away, then finds it again", LIMIT, async () => {
+    const dir = privateDir();
+    const host = await fakeHost(pipeHost(dir, LIVE_PIDS[0], silence));
+    const h = startPipe(dir);
+    const pending = h.bridge.call("tabs_list", {});
+    await until(() => host.requests.length === 1);
+    host.dropAll();
+    await rejectsWith(pending, HOST_CLOSED);
+    assert.equal(h.logs.at(-1)?.message, "lost the native host");
+    const again = h.bridge.call("tabs_list", {});
+    await until(() => host.requests.length === 2);
+    host.send({ type: "response", id: field(host.requests[1], "id"), ok: true, result: "again" });
+    assert.equal(await again, "again");
+    assert.equal(host.connections, 2);
+  });
+
+  it("rejects what is pending, and every later call, once closed", LIMIT, async () => {
+    const dir = privateDir();
+    const host = await fakeHost(pipeHost(dir, LIVE_PIDS[0], silence));
+    const h = startPipe(dir);
+    const pending = h.bridge.call("tabs_list", {});
+    await until(() => host.requests.length === 1);
+    h.bridge.close();
+    await rejectsWith(pending, CLOSING);
+    await rejectsWith(h.bridge.call("tabs_list", {}), CLOSING);
+  });
+});
+
+function pipeHost(
+  dir: string,
+  pid: number,
+  respond: (request: unknown) => unknown,
+): FakeHostOptions {
+  return { dir, pid, respond, pipe: { endpoint } };
+}
+
+function startPipe(dir: string, requestTimeoutMs = REQUEST_MS): Harness {
+  const logs: LogLine[] = [];
+  const bridge = new Bridge({
+    pipe: { dir, endpoint },
+    version: VERSION,
+    session: SESSION,
+    log: (message, detail) => logs.push({ message, detail }),
+    handshakeTimeoutMs: HANDSHAKE_MS,
+    requestTimeoutMs,
+  });
+  bridges.push(bridge);
+  return { bridge, logs };
+}
+
+/** A pipe server with a host file and key that answers frames as `onFrame` says, no handshake. */
+async function rawPipePeer(
+  dir: string,
+  pid: number,
+  onFrame: (socket: net.Socket, value: unknown) => void,
+): Promise<{ path: string; secret: { key: Buffer; pipe: string }; connections(): number }> {
+  const name = newPipeName();
+  const key = randomBytes(32);
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    connections += 1;
+    const reader = createFrameReader(FRAME_LIMIT);
+    peerSockets.push(socket);
+    socket.on("error", () => {});
+    socket.on("data", (chunk: Buffer) => {
+      for (const event of reader.push(chunk)) {
+        assert.ok(event.ok);
+        onFrame(socket, event.value);
+      }
+    });
+  });
+  servers.push(server);
+  const where = endpoint(name);
+  await new Promise<void>((resolve) => server.listen(where, resolve));
+  writeHostFile(dir, pid, name, key);
+  return { path: where, secret: { key, pipe: name }, connections: () => connections };
+}
 
 function start(socketDir: string, options: StartOptions = {}): Harness {
   const logs: LogLine[] = [];
@@ -858,6 +1190,9 @@ function delay(ms: number): Promise<void> {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

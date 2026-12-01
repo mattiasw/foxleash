@@ -21,6 +21,7 @@ import { build, bundledPackageDirs, thirdPartyNotices } from "../build.ts";
 import { USAGE } from "./cli.ts";
 import { installPaths, launcherScript, nativeManifest } from "./install.ts";
 import type { System } from "./platform.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 const CHILD_MS = 15_000;
@@ -29,6 +30,8 @@ const REAL_LIBRARY =
   process.platform === "darwin"
     ? "the native manifest on macOS is under the real account's Library, not HOME"
     : false;
+// The program's commands refuse Windows; only its usage runs there.
+const GATED = process.platform === "win32" && "the platform gate refuses Windows";
 const LIMIT = { timeout: 30_000 };
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const dirs: string[] = [];
@@ -127,7 +130,10 @@ describe("the bundled program", () => {
     assert.equal(result.stdout, USAGE);
   });
 
-  it("answers MCP initialize and tools/list, and exits 0 when stdin ends", LIMIT, async () => {
+  it("answers MCP initialize and tools/list, and exits 0 when stdin ends", {
+    ...LIMIT,
+    skip: GATED,
+  }, async () => {
     const home = tempDir();
     const child = spawn(process.execPath, [join(out, "foxleash.mjs"), "mcp"], {
       env: env(home),
@@ -169,7 +175,7 @@ describe("the bundled program", () => {
   });
 
   it("sets up a copy of itself under HOME and removes it at uninstall", {
-    skip: REAL_LIBRARY,
+    skip: REAL_LIBRARY || GATED,
   }, () => {
     const home = tempDir();
     const bundle = join(out, "foxleash.mjs");
@@ -215,7 +221,10 @@ describe("the bundled program", () => {
     ["the source", () => join(import.meta.dirname, "main.ts"), "npm run setup", ""],
   ];
   for (const [route, file, command, release] of routes) {
-    it(`makes doctor run from ${route} name ${command}`, { ...LIMIT, skip: REAL_LIBRARY }, () => {
+    it(`makes doctor run from ${route} name ${command}`, {
+      ...LIMIT,
+      skip: REAL_LIBRARY || GATED,
+    }, () => {
       const home = tempDir();
       // An empty PATH: doctor's claude check must not reach a real claude, nor its release
       // lookup the registry.
@@ -418,7 +427,9 @@ describe("thirdPartyNotices", () => {
     await assert.rejects(thirdPartyNotices([dir]), { message: "p: NOTICE.txt is empty." });
   });
 
-  it("refuses a license file that is a symlink to a readable file", async () => {
+  it("refuses a license file that is a symlink to a readable file", {
+    skip: process.platform === "win32" && "symlinks need a privilege",
+  }, async () => {
     const root = tempDir();
     const dir = fixturePackage(root, "p", {}, {});
     writeFileSync(join(root, "elsewhere"), "secret");
@@ -478,7 +489,7 @@ function read(file: string): string {
 }
 
 function tempDir(): string {
-  const dir = mkdtempSync("/tmp/foxleash-test-");
+  const dir = mkdtempSync(join(TEMP_ROOT, "foxleash-test-"));
   dirs.push(dir);
   return dir;
 }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import net from "node:net";
 import type { Readable, Writable } from "node:stream";
@@ -21,7 +22,17 @@ import {
   type FrameReader,
   NATIVE_MESSAGE_LIMIT,
 } from "./framing.ts";
+import {
+  ensureHostFilesDir,
+  hostFileNames,
+  hostFilePath,
+  newPipeName,
+  type PipePlace,
+  windowsPipePath,
+  writeHostFile,
+} from "./host-files.ts";
 import { createLog, type Log } from "./log.ts";
+import { type AuthGate, createAuthGate } from "./pipe-auth.ts";
 import { SUPPORTED_SYSTEMS, supportedSystem } from "./platform.ts";
 import {
   ensureSocketDir,
@@ -47,21 +58,43 @@ export interface HostProcess {
   exit(code: number): void;
 }
 
-export interface HostOptions {
+interface HostBaseOptions {
   stdin: Readable;
   stdout: Writable;
-  socketDir: string;
-  /** A folder above `socketDir` that the host makes first, as privately. */
-  socketParent?: string | undefined;
   pid: number;
-  uid: number;
   version: string;
   log: Log;
   requestTimeoutMs?: number;
 }
 
+/** A Unix socket in a private folder, checked by owner and mode. */
+export interface SocketHostOptions extends HostBaseOptions {
+  socketDir: string;
+  /** A folder above `socketDir` that the host makes first, as privately. */
+  socketParent?: string | undefined;
+  uid: number;
+  pipe?: undefined;
+}
+
+/** A named pipe whose name and key only a host file in the user's runtime folder holds. */
+export interface PipeHostOptions extends HostBaseOptions {
+  pipe: PipePlace;
+  socketDir?: undefined;
+  socketParent?: undefined;
+  uid?: undefined;
+}
+
+export type HostOptions = SocketHostOptions | PipeHostOptions;
+
 export interface Host {
   socketPath: string;
+  close(reason: string): void;
+  done: Promise<number>;
+}
+
+export interface PipeHost {
+  /** The `<pid>.json` file that names the pipe and holds its key while the host runs. */
+  hostFile: string;
   close(reason: string): void;
   done: Promise<number>;
 }
@@ -100,6 +133,7 @@ const SOCKET_FRAME_LIMIT = NATIVE_MESSAGE_LIMIT + 64 * 1024;
 const SIGNALS: readonly HostSignal[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 const FORCE_CLOSE_MS = 1000;
 const STDIN_CLOSED = "Firefox closed the native messaging port";
+const PIPE_ATTEMPTS = 5;
 
 export async function hostCommand(proc: HostProcess, readOsHome?: () => string): Promise<number> {
   let stderrBroken = false;
@@ -155,10 +189,13 @@ export async function hostCommand(proc: HostProcess, readOsHome?: () => string):
   return code;
 }
 
-export function runHost(options: HostOptions): Host {
-  const { stdin, stdout, socketDir, socketParent, pid, uid, version, log } = options;
+export function runHost(options: SocketHostOptions): Host;
+export function runHost(options: PipeHostOptions): PipeHost;
+export function runHost(options: HostOptions): Host | PipeHost;
+export function runHost(options: HostOptions): Host | PipeHost {
+  const { stdin, stdout, pid, version, log } = options;
   const requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
-  const path = socketPathIn(socketDir, pid);
+  let path = options.pipe === undefined ? socketPathIn(options.socketDir, pid) : "";
   const { promise: done, resolve: settle } = Promise.withResolvers<number>();
   const server = net.createServer();
   const stdinReader = createFrameReader(FRAME_LIMIT);
@@ -172,17 +209,24 @@ export function runHost(options: HostOptions): Host {
   // True once this host created the socket file; only then may it remove that path.
   let bound = false;
   let closed = false;
+  // The pipe kind's: set once the host file is written, and the gate every connection passes.
+  let hostFile: string | undefined;
+  let gate: AuthGate | undefined;
 
-  start();
-  return { socketPath: path, close, done };
+  if (options.pipe === undefined) {
+    start(options);
+    return { socketPath: path, close, done };
+  }
+  startPipe(options.pipe);
+  return { hostFile: hostFilePath(options.pipe.dir, pid), close, done };
 
-  function start(): void {
+  function start({ socketDir, socketParent, uid }: SocketHostOptions): void {
     try {
       if (socketParent !== undefined) {
         ensureSocketDir(socketParent, uid);
       }
       ensureSocketDir(socketDir, uid);
-      sweep();
+      sweep(socketDir, socketParent, uid);
     } catch (error: unknown) {
       log("cannot start", errorMessage(error));
       settle(1);
@@ -201,7 +245,7 @@ export function runHost(options: HostOptions): Host {
     bound = server.listening;
   }
 
-  function sweep(): void {
+  function sweep(socketDir: string, socketParent: string | undefined, uid: number): void {
     for (const entry of listSockets(socketDir, uid, socketParent)) {
       if (!isAlive(entry.pid)) {
         removeFile(entry.path, "cannot remove stale socket");
@@ -232,6 +276,78 @@ export function runHost(options: HostOptions): Host {
 
   function onListening(): void {
     log(`listening on ${path}`);
+    attachStdin();
+  }
+
+  function startPipe(place: PipePlace): void {
+    const endpoint = place.endpoint ?? windowsPipePath;
+    const key = randomBytes(32);
+    let name = "";
+    let attempts = 0;
+    try {
+      ensureHostFilesDir(place);
+      for (const entry of hostFileNames(place.dir)) {
+        if (entry.pid === pid || !isAlive(entry.pid)) {
+          removeFile(entry.file, "cannot remove a stale host file");
+        }
+      }
+    } catch (error: unknown) {
+      log("cannot start", errorMessage(error));
+      settle(1);
+      return;
+    }
+    server.on("connection", onPipeConnection);
+    server.on("error", onPipeServerError);
+    server.on("listening", onPipeListening);
+    listen();
+
+    function listen(): void {
+      attempts += 1;
+      name = newPipeName();
+      path = endpoint(name);
+      server.listen(path);
+      bound = server.listening;
+    }
+
+    function onPipeServerError(error: unknown): void {
+      if (bound) {
+        log("socket server error", errorCode(error));
+        return;
+      }
+      const code = errorCode(error);
+      if (code !== "EADDRINUSE") {
+        log(`cannot listen on ${path}: ${code}`);
+      } else if (attempts < PIPE_ATTEMPTS) {
+        // Pipe names are global on the machine: another process may hold this one.
+        listen();
+        return;
+      } else {
+        log(`cannot listen on a Foxleash pipe: ${PIPE_ATTEMPTS} names were taken`);
+      }
+      settle(1);
+    }
+
+    function onPipeListening(): void {
+      try {
+        hostFile = writeHostFile(place.dir, pid, name, key);
+      } catch (error: unknown) {
+        log("cannot start", errorMessage(error));
+        closed = true;
+        server.close(() => settle(1));
+        return;
+      }
+      gate = createAuthGate({ key, pipe: name, log });
+      log(`listening on ${path}`);
+      attachStdin();
+    }
+
+    function onPipeConnection(socket: net.Socket): void {
+      // Unauthenticated peers get no log line each: the gate logs refusals per burst.
+      gate?.admit(socket, (rest) => onConnection(socket, rest));
+    }
+  }
+
+  function attachStdin(): void {
     stdin.on("data", onStdinData);
     stdin.on("end", onStdinEnd);
     stdin.on("error", onStdinError);
@@ -354,7 +470,7 @@ export function runHost(options: HostOptions): Host {
     close(STDIN_CLOSED);
   }
 
-  function onConnection(socket: net.Socket): void {
+  function onConnection(socket: net.Socket, rest?: Buffer): void {
     connCounter += 1;
     const conn: Conn = {
       socket,
@@ -371,6 +487,9 @@ export function runHost(options: HostOptions): Host {
     socket.on("data", (chunk: Buffer) => onSocketData(conn, chunk));
     socket.on("error", (error: unknown) => log(`${conn.label} socket error`, errorCode(error)));
     socket.on("close", () => onSocketClose(conn));
+    if (rest !== undefined) {
+      onSocketData(conn, rest);
+    }
   }
 
   function onSocketData(conn: Conn, chunk: Buffer): void {
@@ -608,9 +727,14 @@ export function runHost(options: HostOptions): Host {
         conn.socket.destroy();
       }
     }, FORCE_CLOSE_MS).unref();
+    gate?.close();
     server.close(() => settle(0));
-    // libuv has already unlinked a bound socket in server.close(); this does not rely on that.
-    removeFile(path, "cannot remove the socket");
+    if (options.pipe === undefined) {
+      // libuv has already unlinked a bound socket in server.close(); this does not rely on that.
+      removeFile(path, "cannot remove the socket");
+    } else if (hostFile !== undefined) {
+      removeFile(hostFile, "cannot remove the host file");
+    }
     stdin.off("data", onStdinData);
     stdin.off("end", onStdinEnd);
     stdin.off("error", onStdinError);

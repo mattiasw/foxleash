@@ -60,7 +60,7 @@ export function homesDiffer(home: string, system: System): string | undefined {
 }
 
 // Firefox on macOS finds ~/Library through FSFindFolder, which does not read HOME.
-function osHomeOf(): string {
+export function osHomeOf(): string {
   return userInfo().homedir;
 }
 

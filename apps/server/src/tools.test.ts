@@ -3414,7 +3414,10 @@ describe("screenshot", () => {
     }
   });
 
-  it("saves the PNG with saveTo and says where, after the image", LIMIT, async () => {
+  it("saves the PNG with saveTo and says where, after the image", {
+    ...LIMIT,
+    skip: process.platform === "win32" && "mode bits",
+  }, async () => {
     const { client } = await start(() => ({ data: PNG }), folder);
     const output = await client.callTool({
       name: "screenshot",
@@ -3890,7 +3893,10 @@ describe("upload_file", () => {
     );
   });
 
-  it("quotes a path whose name holds a line break", LIMIT, async () => {
+  it("quotes a path whose name holds a line break", {
+    ...LIMIT,
+    skip: process.platform === "win32" && "a Windows file name cannot hold a line break",
+  }, async () => {
     const name = "two\nlines.txt";
     await writeFile(join(folder, name), "t");
     const { client } = await startUpload(() => ({ target: "input" }));

@@ -6,6 +6,7 @@ import {
   type Params,
   type ProbeCheckName,
   type ProbeOutcome,
+  parseAuthMessage,
   parseMessage,
   type Request,
 } from "./index.ts";
@@ -730,6 +731,109 @@ describe("parseMessage returns only validated fields", () => {
         delete prototype[key];
       }
       assert.deepEqual(result, expected, key);
+    }
+  });
+});
+
+const HEX_A = "0123456789abcdef".repeat(4);
+const HEX_B = "fedcba9876543210".repeat(4);
+const authNonce = { type: "auth_nonce", nonce: HEX_A };
+const authHost = { type: "auth_host", nonce: HEX_B, proof: HEX_A };
+const authMcp = { type: "auth_mcp", proof: HEX_B };
+
+describe("parseAuthMessage", () => {
+  it("accepts each of the three handshake messages as a fresh copy", () => {
+    for (const message of [authNonce, authHost, authMcp]) {
+      const result = parseAuthMessage(JSON.parse(JSON.stringify(message)));
+      assert.deepEqual(result, { ok: true, message }, inspect(message));
+      assert.ok(result.ok);
+      assert.notEqual(result.message, message);
+    }
+  });
+
+  it("accepts a message built on a null prototype", () => {
+    const value = Object.assign(Object.create(null), authNonce);
+    assert.deepEqual(parseAuthMessage(value), { ok: true, message: authNonce });
+  });
+
+  it("refuses anything that is not a plain object", () => {
+    for (const input of [null, undefined, 1, "auth_nonce", [authNonce], new Envelope()]) {
+      assert.deepEqual(parseAuthMessage(input), { ok: false, error: "invalid message" });
+    }
+  });
+
+  it("refuses another type, the protocol's own messages included", () => {
+    for (const input of [hello, { ...authNonce, type: "auth-nonce" }, { nonce: HEX_A }]) {
+      assert.deepEqual(
+        parseAuthMessage(input),
+        { ok: false, error: "invalid type" },
+        inspect(input),
+      );
+    }
+  });
+
+  it("refuses an extra or a missing field", () => {
+    const inputs: Fields[] = [
+      { ...authNonce, proof: HEX_B },
+      { type: "auth_nonce" },
+      { ...authHost, extra: 1 },
+      { type: "auth_host", nonce: HEX_B },
+      { type: "auth_host", proof: HEX_A },
+      { ...authMcp, nonce: HEX_A },
+      { type: "auth_mcp" },
+      JSON.parse(`{"type":"auth_mcp","proof":"${HEX_B}","__proto__":{}}`),
+    ];
+    for (const input of inputs) {
+      assert.deepEqual(
+        parseAuthMessage(input),
+        { ok: false, error: "invalid fields" },
+        inspect(input),
+      );
+    }
+  });
+
+  const BAD_HEX: unknown[] = [
+    HEX_A.slice(1),
+    `${HEX_A}0`,
+    HEX_A.toUpperCase(),
+    `${HEX_A.slice(1)}g`,
+    ` ${HEX_A.slice(1)}`,
+    `${HEX_A.slice(1)}\n`,
+    "",
+    1,
+    null,
+    [HEX_A],
+  ];
+
+  it("refuses a nonce that is not 64 lowercase hex digits", () => {
+    for (const nonce of BAD_HEX) {
+      assert.deepEqual(parseAuthMessage({ ...authNonce, nonce }), {
+        ok: false,
+        error: "invalid nonce",
+      });
+      assert.deepEqual(parseAuthMessage({ ...authHost, nonce }), {
+        ok: false,
+        error: "invalid nonce",
+      });
+    }
+  });
+
+  it("refuses a proof that is not 64 lowercase hex digits", () => {
+    for (const proof of BAD_HEX) {
+      assert.deepEqual(parseAuthMessage({ ...authHost, proof }), {
+        ok: false,
+        error: "invalid proof",
+      });
+      assert.deepEqual(parseAuthMessage({ ...authMcp, proof }), {
+        ok: false,
+        error: "invalid proof",
+      });
+    }
+  });
+
+  it("is not a message parseMessage accepts", () => {
+    for (const input of [authNonce, authHost, authMcp]) {
+      assert.deepEqual(parseMessage(input), { ok: false, error: "invalid type" });
     }
   });
 });

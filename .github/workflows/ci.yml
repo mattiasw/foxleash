@@ -145,8 +145,11 @@ jobs:
         include:
           - os: macos-latest
             workspaces: "-w packages/protocol -w apps/extension -w apps/server"
+          # Only this leg measures what another Windows account can reach: it creates and
+          # deletes two local accounts, which needs the runner's administrator on a throwaway VM.
           - os: windows-latest
-            workspaces: "-w packages/protocol -w apps/extension"
+            workspaces: "-w packages/protocol -w apps/extension -w apps/server"
+            measure: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -169,3 +172,4 @@ jobs:
         shell: bash
         env:
           WORKSPACES: ${{ matrix.workspaces }}
+          FOXLEASH_WINDOWS_USER_MEASUREMENTS: ${{ matrix.measure }}

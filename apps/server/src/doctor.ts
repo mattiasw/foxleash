@@ -22,6 +22,14 @@ import {
 } from "@foxleash/protocol";
 import { BridgeError, connectToHost } from "./bridge.ts";
 import { createFrameReader, encodeFrame, NATIVE_MESSAGE_LIMIT } from "./framing.ts";
+import {
+  checkHostFilesLevel,
+  type HostFiles,
+  levelsOf,
+  MISSING,
+  type PipePlace,
+  readHostFiles,
+} from "./host-files.ts";
 import { installPaths, launcherScript } from "./install.ts";
 import {
   type NewestRelease,
@@ -30,9 +38,11 @@ import {
   pinnedCommand,
   withOverride,
 } from "./newest-release.ts";
+import type { AuthSecret } from "./pipe-auth.ts";
 import { homesDiffer, type System } from "./platform.ts";
 import type { Run } from "./run-command.ts";
 import { checkSocketDir, isAlive, listSockets, type SocketDirSource } from "./socket-dir.ts";
+import { checkFolderAcl } from "./windows-acl.ts";
 
 export type Spawn = (
   command: string,
@@ -40,16 +50,9 @@ export type Spawn = (
   options: SpawnOptionsWithStdioTuple<StdioPipe, StdioPipe, StdioNull>,
 ) => ChildProcessByStdio<Writable, Readable, null>;
 
-export interface DoctorOptions {
+interface DoctorBaseOptions {
   home: string;
   system: System;
-  socketDir: string;
-  /** Which candidate `socketDir` is. */
-  socketSource: SocketDirSource;
-  /** A folder above `socketDir` that must be private too. */
-  socketParent?: string | undefined;
-  skipped: readonly string[];
-  uid: number;
   version: string;
   node: string;
   main: string;
@@ -68,6 +71,31 @@ export interface DoctorOptions {
    */
   newestRelease?: () => Promise<NewestRelease>;
 }
+
+export interface DoctorOptions extends DoctorBaseOptions {
+  socketDir: string;
+  /** Which candidate `socketDir` is. */
+  socketSource: SocketDirSource;
+  /** A folder above `socketDir` that must be private too. */
+  socketParent?: string | undefined;
+  skipped: readonly string[];
+  uid: number;
+  pipe?: undefined;
+}
+
+/** The named-pipe transport: host files in a runtime folder, whose ACL is read by SID. */
+export interface PipeDoctorOptions extends DoctorBaseOptions {
+  pipe: PipePlace;
+  /** For `SystemRoot`, under which the ACL check runs whoami.exe and icacls.exe. */
+  env: NodeJS.ProcessEnv;
+  socketDir?: undefined;
+  socketSource?: undefined;
+  socketParent?: undefined;
+  skipped?: undefined;
+  uid?: undefined;
+}
+
+type AnyDoctorOptions = DoctorOptions | PipeDoctorOptions;
 
 /**
  * The versions doctor has read besides its own: `programs` the installed program's, which the
@@ -112,6 +140,20 @@ type Probe =
   | { ok: true; welcome: WelcomeMessage }
   | { ok: false; code: string | undefined; message: string };
 
+/** A host to report on: what the lines name it, its pid, and how to reach it. */
+interface HostTarget {
+  name: string;
+  pid: number;
+  probe: () => Promise<Probe>;
+}
+
+type HostFailure = (
+  host: string,
+  code: string | undefined,
+  message: string,
+  report: Report,
+) => void;
+
 const NO_FIREFOX = "is Firefox running with the Foxleash extension?";
 const FLATPAK_FIREFOX = ".var/app/org.mozilla.firefox";
 const PORTAL_SETTING = "widget.use-xdg-desktop-portal.native-messaging";
@@ -127,7 +169,7 @@ const SHELL_FAILURES = new Map([
   ["code 127", "did not find"],
 ]);
 
-export async function doctor(options: DoctorOptions): Promise<number> {
+export async function doctor(options: DoctorOptions | PipeDoctorOptions): Promise<number> {
   const report = createReport(options.out);
   const seen =
     options.newestRelease === undefined
@@ -138,7 +180,11 @@ export async function doctor(options: DoctorOptions): Promise<number> {
     await checkLauncher(launcher, options, report, seen);
   }
   await checkClaude(options, report, seen);
-  if (checkSocketDirectory(options, report)) {
+  if (options.pipe !== undefined) {
+    if (await checkRuntimeFolder(options, report)) {
+      await checkPipeHosts(options, report, seen);
+    }
+  } else if (checkSocketDirectory(options, report)) {
     await checkHosts(options, report, seen);
   }
   return report.summary() > 0 ? 1 : 0;
@@ -205,7 +251,7 @@ async function checkRelease(
 }
 
 function checkManifest(
-  options: DoctorOptions,
+  options: AnyDoctorOptions,
   report: Report,
   seen: Seen | undefined,
 ): string | undefined {
@@ -258,7 +304,7 @@ function checkManifest(
 // A repair, not an update: the newest program version seen (doctor's own until the launcher has
 // answered), so it never writes a program older than one doctor has read, and never npm's latest,
 // which a release-age limit may refuse.
-function setupHint(options: DoctorOptions, seen: Seen | undefined): string {
+function setupHint(options: AnyDoctorOptions, seen: Seen | undefined): string {
   return seen === undefined
     ? options.setupCommand
     : pinnedCommand(newestOf(options.version, seen.programs), "setup");
@@ -291,7 +337,7 @@ function own(value: object, key: string): unknown {
 
 async function checkLauncher(
   launcher: string,
-  options: DoctorOptions,
+  options: AnyDoctorOptions,
   report: Report,
   seen: Seen | undefined,
 ): Promise<void> {
@@ -367,7 +413,7 @@ async function checkLauncher(
 }
 
 // The update names the newest version seen, so it never installs an older program.
-function updateOf(options: DoctorOptions, seen: Seen | undefined): string | undefined {
+function updateOf(options: AnyDoctorOptions, seen: Seen | undefined): string | undefined {
   return seen === undefined
     ? undefined
     : withOverride(newestOf(options.version, seen.all), "setup");
@@ -375,7 +421,7 @@ function updateOf(options: DoctorOptions, seen: Seen | undefined): string | unde
 
 // A doctor that npx served from an older release must not advise the setup that writes it back.
 function olderDoctor(
-  options: DoctorOptions,
+  options: AnyDoctorOptions,
   seen: Seen | undefined,
   host: WelcomeMessage,
   name: string,
@@ -390,7 +436,7 @@ function olderDoctor(
   return `this doctor (version ${options.version}) is older than ${name} (version ${host.version}); run ${withOverride(newestOf(options.version, seen.all), "doctor")} instead`;
 }
 
-function runLauncher(launcher: string, options: DoctorOptions): Promise<LauncherRun> {
+function runLauncher(launcher: string, options: AnyDoctorOptions): Promise<LauncherRun> {
   let dir: string | undefined;
   let child: LauncherChild;
   try {
@@ -415,7 +461,7 @@ function runLauncher(launcher: string, options: DoctorOptions): Promise<Launcher
 function watchLauncher(
   child: LauncherChild,
   dir: string,
-  options: DoctorOptions,
+  options: AnyDoctorOptions,
 ): Promise<LauncherRun> {
   const killMs = options.timeouts?.killMs ?? 1_000;
   const { promise, resolve } = Promise.withResolvers<LauncherRun>();
@@ -502,11 +548,11 @@ function watchLauncher(
 
 function ignore(): void {}
 
-function welcomeMsOf(options: DoctorOptions): number {
+function welcomeMsOf(options: AnyDoctorOptions): number {
   return options.timeouts?.welcomeMs ?? 10_000;
 }
 
-function exitMsOf(options: DoctorOptions): number {
+function exitMsOf(options: AnyDoctorOptions): number {
   return options.timeouts?.exitMs ?? 5_000;
 }
 
@@ -543,7 +589,7 @@ function launcherCommand(text: string): string {
 }
 
 async function checkClaude(
-  options: DoctorOptions,
+  options: AnyDoctorOptions,
   report: Report,
   seen: Seen | undefined,
 ): Promise<void> {
@@ -643,30 +689,50 @@ async function checkHosts(
     report.line("FAIL", "hosts", errorMessage(error));
     return;
   }
+  const targets = entries.map((entry) => ({
+    name: entry.path,
+    pid: entry.pid,
+    probe: () => probeHost(entry.path, options.version),
+  }));
+  const answered = await reportHosts(targets, options, report, seen, reportHostFailure);
+  if (answered === 0) {
+    report.line("FAIL", "hosts", `no running host answered in ${socketDir}; ${NO_FIREFOX}`);
+    noHostSteps(options, report);
+  }
+}
+
+/** Probes each live host, then reports them all; returns how many answered. */
+async function reportHosts(
+  targets: readonly HostTarget[],
+  options: AnyDoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+  onFailure: HostFailure,
+): Promise<number> {
   // Every host first, so that each host's advice names the newest version of them all.
-  const probes: { entry: (typeof entries)[number]; probe: Probe | undefined }[] = [];
-  for (const entry of entries) {
-    const probe = isAlive(entry.pid) ? await probeHost(entry.path, options.version) : undefined;
+  const probes: { target: HostTarget; probe: Probe | undefined }[] = [];
+  for (const target of targets) {
+    const probe = isAlive(target.pid) ? await target.probe() : undefined;
     if (probe?.ok === true && seen !== undefined) {
       seen.all.push(probe.welcome.version);
       if (probe.welcome.extension?.connected === true && seen.latest === undefined) {
         seen.all.push(probe.welcome.extension.version);
       }
     }
-    probes.push({ entry, probe });
+    probes.push({ target, probe });
   }
   const update = updateOf(options, seen);
   let answered = 0;
-  for (const { entry, probe } of probes) {
-    const host = `host ${entry.path}`;
+  for (const { target, probe } of probes) {
+    const host = `host ${target.name}`;
     if (probe === undefined) {
-      report.line("warn", host, `stale (no process ${entry.pid})`);
+      report.line("warn", host, `stale (no process ${target.pid})`);
       continue;
     }
     if (probe.ok) {
       answered += 1;
       const { protocol, version } = probe.welcome;
-      report.line("ok", `${host} (pid ${entry.pid})`, `version ${version}, protocol ${protocol}`);
+      report.line("ok", `${host} (pid ${target.pid})`, `version ${version}, protocol ${protocol}`);
       const mismatch = protocolMismatch(
         { part: "mcp", protocol: PROTOCOL_VERSION, version: options.version },
         { part: "host", protocol, version },
@@ -679,15 +745,12 @@ async function checkHosts(
           olderDoctor(options, seen, probe.welcome, "this host") ?? mismatch,
         );
       }
-      checkExtension(entry.path, probe.welcome, report, update);
+      checkExtension(target.name, probe.welcome, report, update);
     } else {
-      reportHostFailure(host, probe.code, probe.message, report);
+      onFailure(host, probe.code, probe.message, report);
     }
   }
-  if (answered === 0) {
-    report.line("FAIL", "hosts", `no running host answered in ${socketDir}; ${NO_FIREFOX}`);
-    noHostSteps(options, report);
-  }
+  return answered;
 }
 
 /** What may keep Firefox's host away, after a FAIL line saying no host is there. */
@@ -728,9 +791,9 @@ function hasFlatpakFirefox(home: string): boolean {
   }
 }
 
-async function probeHost(path: string, version: string): Promise<Probe> {
+async function probeHost(path: string, version: string, auth?: AuthSecret): Promise<Probe> {
   try {
-    const { socket, welcome } = await connectToHost(path, { version, log: ignore });
+    const { socket, welcome } = await connectToHost(path, { version, log: ignore, auth });
     socket.on("error", ignore);
     socket.destroy();
     return { ok: true, welcome };
@@ -751,6 +814,90 @@ function reportHostFailure(
   } else if (code === "ENOENT") {
     // The host exited between listing and connecting, e.g. Firefox closing during the run.
     report.line("warn", host, "stale (the socket is gone)");
+  } else {
+    report.line("FAIL", host, code ?? message);
+  }
+}
+
+/**
+ * The runtime folder of the named-pipe transport: each level a folder, not a link, and open to
+ * no account but the user, SYSTEM and Administrators.
+ */
+async function checkRuntimeFolder(options: PipeDoctorOptions, report: Report): Promise<boolean> {
+  const { pipe } = options;
+  const levels = levelsOf(pipe);
+  for (const level of levels) {
+    const check = checkHostFilesLevel(level);
+    if (check.ok) {
+      continue;
+    }
+    report.line(
+      "FAIL",
+      "runtime folder",
+      check.reason === MISSING
+        ? `no host has started yet in ${pipe.dir}; ${NO_FIREFOX}`
+        : `${level} ${check.reason}; remove it and restart Firefox`,
+    );
+    return false;
+  }
+  let checked = true;
+  for (const level of levels) {
+    const acl = await checkFolderAcl(level, { env: options.env, run: options.run });
+    if (acl.status === "open") {
+      report.line(
+        "FAIL",
+        "runtime folder",
+        `${level} is open to other accounts (${acl.trustees.join(", ")}); remove it and restart Firefox`,
+      );
+      return false;
+    }
+    if (acl.status === "unchecked") {
+      checked = false;
+      report.line("warn", "runtime folder", `could not check who can open ${level}: ${acl.reason}`);
+    }
+  }
+  // An ok line only for a folder whose every level was found private.
+  if (checked) {
+    report.line("ok", "runtime folder", pipe.dir);
+  }
+  return true;
+}
+
+async function checkPipeHosts(
+  options: PipeDoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+): Promise<void> {
+  let files: HostFiles;
+  try {
+    files = readHostFiles(options.pipe);
+  } catch (error: unknown) {
+    report.line("FAIL", "hosts", errorMessage(error));
+    return;
+  }
+  for (const { file, reason } of files.bad) {
+    report.line("warn", `host ${file}`, reason);
+  }
+  const targets = files.entries.map((entry) => ({
+    name: entry.file,
+    pid: entry.pid,
+    probe: () => probeHost(entry.path, options.version, { key: entry.key, pipe: entry.pipe }),
+  }));
+  const answered = await reportHosts(targets, options, report, seen, reportPipeFailure);
+  if (answered === 0) {
+    report.line("FAIL", "hosts", `no running host answered in ${options.pipe.dir}; ${NO_FIREFOX}`);
+  }
+}
+
+function reportPipeFailure(
+  host: string,
+  code: string | undefined,
+  message: string,
+  report: Report,
+): void {
+  if (code === "ENOENT") {
+    // The host exited between listing and connecting.
+    report.line("warn", host, "stale (the pipe is gone)");
   } else {
     report.line("FAIL", host, code ?? message);
   }

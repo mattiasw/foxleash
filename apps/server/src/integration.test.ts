@@ -6,7 +6,10 @@ import { after, describe, it } from "node:test";
 import { PROTOCOL_VERSION } from "@foxleash/protocol";
 import { Bridge } from "./bridge.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT } from "./framing.ts";
-import { type Host, runHost } from "./host.ts";
+import { type Host, type PipeHost, runHost } from "./host.ts";
+import { type PipePlace, windowsPipePath } from "./host-files.ts";
+import { testEndpoint } from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 
 interface FakeExtension {
   stdin: PassThrough;
@@ -16,12 +19,12 @@ interface FakeExtension {
 }
 
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
 const VERSION = "1.2.3";
 const SESSION = "session-1";
 const LIMIT = { timeout: 5000 };
 const bridges: Bridge[] = [];
-const hosts: Host[] = [];
+const hosts: (Host | PipeHost)[] = [];
 
 after(async () => {
   // A broken relay or a leftover socket must fail the file, not hang it.
@@ -36,7 +39,9 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("the bridge and the real host", () => {
+describe("the bridge and the real host", {
+  skip: process.platform === "win32" && "Unix sockets",
+}, () => {
   it("relays a call, and reconnects after the host restarts", LIMIT, async () => {
     const socketDir = path.join(root, "sockets");
     mkdirSync(socketDir, { mode: 0o700 });
@@ -83,6 +88,68 @@ describe("the bridge and the real host", () => {
   });
 });
 
+describe("the bridge and the real host over the named-pipe kind", () => {
+  it(
+    "authenticates, relays a call to the newest host, and moves on when it stops",
+    LIMIT,
+    async () => {
+      const endpointDir = path.join(root, "p");
+      mkdirSync(endpointDir);
+      const parent = path.join(root, "foxleash");
+      const place: PipePlace = {
+        dir: path.join(parent, "hosts"),
+        parent,
+        endpoint: testEndpoint(endpointDir) ?? windowsPipePath,
+      };
+      const lost = Promise.withResolvers<void>();
+      const bridge = new Bridge({
+        pipe: place,
+        version: VERSION,
+        session: SESSION,
+        log: (message) => {
+          if (message === "lost the native host") {
+            lost.resolve();
+          }
+        },
+        requestTimeoutMs: 2000,
+      });
+      bridges.push(bridge);
+
+      const older = fakeExtension("older");
+      const host1 = startPipeHost(place, process.ppid, older);
+      await older.welcomed;
+      // A later mtime, whatever the file system's resolution.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const newer = fakeExtension("newer");
+      const host2 = startPipeHost(place, process.pid, newer);
+      await newer.welcomed;
+      assert.equal(await bridge.call("tabs_list", {}), "newer");
+      assert.equal(newer.requests[0]?.session, SESSION);
+      assert.equal(older.requests.length, 0);
+
+      newer.stdin.end();
+      assert.equal(await host2.done, 0);
+      await lost.promise;
+      assert.equal(await bridge.call("tabs_list", {}), "older");
+      assert.ok(host1.hostFile.endsWith(`${process.ppid}.json`));
+    },
+  );
+});
+
+function startPipeHost(pipe: PipePlace, pid: number, extension: FakeExtension): PipeHost {
+  const host = runHost({
+    stdin: extension.stdin,
+    stdout: extension.stdout,
+    pipe,
+    pid,
+    version: VERSION,
+    log: () => {},
+    requestTimeoutMs: 2000,
+  });
+  hosts.push(host);
+  return host;
+}
+
 function startHost(socketDir: string, pid: number, extension: FakeExtension): Host {
   const host = runHost({
     stdin: extension.stdin,
@@ -128,6 +195,9 @@ function write(stream: PassThrough, value: unknown): void {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

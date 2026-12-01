@@ -8,26 +8,26 @@ import type {
   ProbeOutcome,
   ProbeResult,
 } from "@foxleash/protocol";
-import { Bridge, BridgeError, HostError } from "./bridge.ts";
+import { Bridge, BridgeError, bridgePlace, HostError, type HostPlace } from "./bridge.ts";
 import { createLog, type Log } from "./log.ts";
 import { SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
 import { type PageReport, type ProbeReport, renderJson, renderMarkdown } from "./probe-report.ts";
-import { resolveSocketDir } from "./socket-dir.ts";
 import { SERVER_VERSION } from "./version.ts";
 
-export interface ProbeOptions {
+interface ProbeBaseOptions {
   /** Already validated as http(s) URLs. */
   urls: string[];
   /** The report path without its extension. */
   out: string | undefined;
   env: NodeJS.ProcessEnv;
   system: System;
-  uid: number;
   cwd: string;
   now: () => Date;
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
 }
+
+export type ProbeOptions = ProbeBaseOptions & HostPlace;
 
 export interface ProbeProcess {
   env: NodeJS.ProcessEnv;
@@ -93,7 +93,7 @@ export async function probeCommand(
 }
 
 export async function runProbe(options: ProbeOptions): Promise<number> {
-  const { urls, out, env, system, uid, cwd, now, stdout, stderr } = options;
+  const { urls, out, env, system, cwd, now, stdout, stderr } = options;
   const date = now();
   const log = createLog("foxleash probe:", stderr);
   const base = path.resolve(cwd, out ?? defaultName(date));
@@ -103,11 +103,8 @@ export async function runProbe(options: ProbeOptions): Promise<number> {
     log(`cannot write the report to ${base}: ${unusable}`);
     return 1;
   }
-  const socket = resolveSocketDir(env, uid, system);
   const bridge = new Bridge({
-    socketDir: socket.dir,
-    socketParent: socket.parent,
-    uid,
+    ...bridgePlace(env, system, options),
     version: SERVER_VERSION,
     session: randomUUID(),
     log,

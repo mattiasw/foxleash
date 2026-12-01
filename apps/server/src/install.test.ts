@@ -38,6 +38,7 @@ import {
   nativeManifest,
   type Program,
   programPath,
+  replaceFile,
   shellQuote,
   uninstall,
 } from "./install.ts";
@@ -69,6 +70,8 @@ const MCP_HEADER = "For another MCP client, register this stdio server:";
 const MCP_CONFIG =
   '{"mcpServers":{"foxleash":{"command":"/opt/my node/it\'s/node","args":["/src/fox \'hand\'/main.ts","mcp"]}}}';
 const PAGE_LINE = `Install the Foxleash add-on in Firefox from ${ADDON_PAGE_URL}`;
+// Setup writes /bin/sh launchers and checks posix modes; Windows has no setup yet.
+const POSIX_SETUP = process.platform === "win32" && "setup and uninstall run on Linux and macOS";
 const temps: string[] = [];
 
 afterEach(() => {
@@ -92,7 +95,7 @@ describe("shellQuote", () => {
   });
 });
 
-describe("install", () => {
+describe("install", { skip: POSIX_SETUP }, () => {
   it("writes the launcher and the native manifest under HOME", async () => {
     const home = tempDir();
     const t = setup(home, []);
@@ -268,7 +271,7 @@ describe("install", () => {
   });
 });
 
-describe("the extension step", () => {
+describe("the extension step", { skip: POSIX_SETUP }, () => {
   it("names the add-on's page and launches nothing", async () => {
     const home = tempDir();
     const t = setup(home, [OK, OK]);
@@ -415,7 +418,7 @@ describe("the extension step", () => {
   }
 });
 
-describe("the MCP configuration", () => {
+describe("the MCP configuration", { skip: POSIX_SETUP }, () => {
   const routes: [string, Program, string][] = [
     ["the source", { kind: "source", main: MAIN }, MAIN],
     ["the bundle", { kind: "bundle", file: "" }, ""],
@@ -444,7 +447,7 @@ describe("the MCP configuration", () => {
   }
 });
 
-describe("the bundle route", () => {
+describe("the bundle route", { skip: POSIX_SETUP }, () => {
   it("copies the bundle and points the launcher and Claude Code at the copy", async () => {
     const home = tempDir();
     const file = bundleFile("#!/usr/bin/env node\nconsole.log(1);\n");
@@ -669,7 +672,7 @@ describe("a HOME that is not absolute", () => {
   }
 });
 
-describe("a HOME owned by another user", () => {
+describe("a HOME owned by another user", { skip: POSIX_SETUP }, () => {
   for (const name of ["install", "install from the bundle", "uninstall"]) {
     it(`makes ${name} refuse it`, async () => {
       const home = tempDir();
@@ -688,7 +691,7 @@ describe("a HOME owned by another user", () => {
   }
 });
 
-describe("uninstall", () => {
+describe("uninstall", { skip: POSIX_SETUP }, () => {
   const outcomes: [RunResult, string][] = [
     [OK, "removed the Claude Code registration"],
     [{ status: "missing" }, "claude is not on PATH; registration not touched"],
@@ -785,7 +788,7 @@ describe("uninstall", () => {
   });
 });
 
-describe("on macOS", () => {
+describe("on macOS", { skip: POSIX_SETUP }, () => {
   it("puts the manifest under the account's home and Foxleash's files under HOME", () => {
     const own = "/Users/b/Library/Application Support/foxleash";
     for (const osHome of ["/Users/b", "/Users/a"]) {
@@ -1034,13 +1037,189 @@ describe("on macOS", () => {
   });
 });
 
+describe("the paths and files setup writes, as text", () => {
+  it("puts Linux's launcher, program and manifest under HOME", () => {
+    assert.deepEqual(installPaths("/home/a", LINUX), {
+      launcher: "/home/a/.local/share/foxleash/foxleash-host",
+      manifest: "/home/a/.mozilla/native-messaging-hosts/foxleash.json",
+      program: "/home/a/.local/share/foxleash/foxleash.mjs",
+    });
+  });
+
+  it("puts macOS's manifest under the account's home and the rest under HOME", () => {
+    const missing = "/nonexistent/foxleash-home";
+    assert.deepEqual(installPaths(missing, { platform: "darwin", osHome: "/Users/a" }), {
+      launcher: `${missing}/Library/Application Support/foxleash/foxleash-host`,
+      manifest: "/Users/a/Library/Application Support/Mozilla/NativeMessagingHosts/foxleash.json",
+      program: `${missing}/Library/Application Support/foxleash/foxleash.mjs`,
+    });
+  });
+
+  it("runs the checkout's main.ts, or the installed copy of the bundle", () => {
+    assert.equal(programPath({ kind: "source", main: MAIN }, "/home/a", LINUX), MAIN);
+    assert.equal(
+      programPath({ kind: "bundle", file: "/x/foxleash.mjs" }, "/home/a", LINUX),
+      "/home/a/.local/share/foxleash/foxleash.mjs",
+    );
+  });
+
+  it("writes a launcher that quotes both paths", () => {
+    assert.equal(
+      launcherScript(NODE, MAIN),
+      `#!/bin/sh\nexec ${QUOTED_NODE} ${QUOTED_MAIN} host\n`,
+    );
+  });
+
+  it("admits the development build only from a checkout", () => {
+    const source: unknown = JSON.parse(nativeManifest("/l", "source"));
+    const bundle: unknown = JSON.parse(nativeManifest("/l", "bundle"));
+    assert.deepEqual(source, {
+      name: "foxleash",
+      description: "Foxleash native messaging host",
+      path: "/l",
+      type: "stdio",
+      allowed_extensions: ["foxleash@mattiasw.com", "foxleash-dev@mattiasw.com"],
+    });
+    assert.deepEqual(bundle, {
+      name: "foxleash",
+      description: "Foxleash native messaging host",
+      path: "/l",
+      type: "stdio",
+      allowed_extensions: ["foxleash@mattiasw.com"],
+    });
+  });
+
+  it("trusts a folder above HOME only when root's or the user's and not open, unless sticky", () => {
+    assert.equal(aboveHomeProblem({ uid: 0, mode: 0o40755 }, 501), undefined);
+    assert.equal(aboveHomeProblem({ uid: 501, mode: 0o40700 }, 501), undefined);
+    assert.equal(aboveHomeProblem({ uid: 0, mode: 0o41777 }, 501), undefined);
+    assert.equal(
+      aboveHomeProblem({ uid: 502, mode: 0o40755 }, 501),
+      "belongs to uid 502, not you (uid 501) or root",
+    );
+    assert.equal(
+      aboveHomeProblem({ uid: 0, mode: 0o40777 }, 501),
+      "can be written by other users (mode 0777)",
+    );
+    assert.equal(
+      aboveHomeProblem({ uid: 0, mode: 0o40775 }, 501),
+      "can be written by other users (mode 0775)",
+    );
+  });
+});
+
+describe("setup and uninstall of the bundle, on every system", () => {
+  it("copies the bundle, writes the launcher and manifest, and removes them again", async () => {
+    const home = tempDir();
+    // As the system reports HOME's owner: setup refuses a HOME of another account.
+    const owner = statSync(home).uid;
+    const file = bundleFile("#!/usr/bin/env node\nconsole.log(1);\n");
+    const t = setup(home, [OK, OK]);
+    const code = await install({
+      ...t.options,
+      uid: owner,
+      program: { kind: "bundle", file },
+      extension: PAGE,
+      newestRelease: async () => ({ ok: false, reason: "npm is not on PATH" }),
+    });
+    assert.equal(code, 0, t.output());
+    const copy = installPaths(home, LINUX).program;
+    assert.deepEqual(readFileSync(copy), readFileSync(file));
+    assert.equal(readFileSync(t.launcher, "utf8"), launcherScript(NODE, copy));
+    assert.equal(readFileSync(t.manifest, "utf8"), nativeManifest(t.launcher, "bundle"));
+    assert.equal(
+      t.output(),
+      [
+        `wrote ${copy}`,
+        `wrote ${t.launcher}`,
+        `wrote ${t.manifest}`,
+        "registered Foxleash with Claude Code",
+        MCP_HEADER,
+        JSON.stringify({ mcpServers: { foxleash: { command: NODE, args: [copy, "mcp"] } } }),
+        PAGE_LINE,
+        "could not ask npm for the newest release: npm is not on PATH",
+        "Next: npx foxleash@1.2.3 doctor",
+        "",
+      ].join("\n"),
+    );
+
+    const removal = setup(home, [{ status: "failed", code: 1, stdout: "", stderr: "no server" }]);
+    assert.equal(await uninstall({ ...removal.options, uid: owner }), 0);
+    assert.equal(
+      removal.output(),
+      [
+        "claude mcp remove: no server",
+        `removed ${t.manifest}`,
+        `removed ${t.launcher}`,
+        `removed ${copy}`,
+        "",
+      ].join("\n"),
+    );
+    assert.equal(existsSync(dirname(t.launcher)), false);
+  });
+
+  it("names a local extension file that is not there", async () => {
+    const home = tempDir();
+    const t = setup(home, []);
+    const missing = join(home, "missing.xpi");
+    const code = await install({
+      ...t.options,
+      uid: statSync(home).uid,
+      claude: false,
+      extension: { kind: "file", path: missing },
+    });
+    assert.equal(code, 1);
+    assert.ok(t.output().includes(missing), t.output());
+  });
+});
+
+describe("replaceFile", () => {
+  it("writes the bytes under the name and leaves no temporary file", () => {
+    const dir = tempDir();
+    const file = join(dir, "1234.json");
+    writeFileSync(file, "old");
+    replaceFile(file, Buffer.from("new"));
+    assert.equal(readFileSync(file, "utf8"), "new");
+    assert.deepEqual(readdirSync(dir), ["1234.json"]);
+  });
+
+  it("creates the file at mode 0600", { skip: process.platform === "win32" && "mode bits" }, () => {
+    const file = join(tempDir(), "key.json");
+    replaceFile(file, Buffer.from("{}"));
+    assert.equal(mode(file), 0o600);
+  });
+
+  it("replaces a symlink at the name without following it", {
+    skip: process.platform === "win32" && "symlinks need a privilege",
+  }, () => {
+    const dir = tempDir();
+    const target = join(dir, "target");
+    writeFileSync(target, "kept");
+    const file = join(dir, "link.json");
+    symlinkSync(target, file);
+    replaceFile(file, Buffer.from("new"));
+    assert.equal(readFileSync(target, "utf8"), "kept");
+    assert.equal(lstatSync(file).isFile(), true);
+    assert.equal(readFileSync(file, "utf8"), "new");
+  });
+
+  it("removes its temporary file when the rename fails", () => {
+    const dir = tempDir();
+    const folder = join(dir, "taken");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "inside"), "");
+    assert.throws(() => replaceFile(folder, Buffer.from("new")));
+    assert.deepEqual(readdirSync(dir), ["taken"]);
+  });
+});
+
 describe("claudeAddArgs", () => {
   it("passes the node and main paths after --", () => {
     assert.deepEqual(claudeAddArgs(NODE, MAIN), ADD[1]);
   });
 });
 
-describe("the setup and uninstall commands", () => {
+describe("the setup and uninstall commands", { skip: POSIX_SETUP }, () => {
   it("setup and uninstall under $HOME", async () => {
     const home = tempDir();
     const previous = saveEnv();

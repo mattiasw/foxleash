@@ -3,12 +3,11 @@ import { homedir } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { Bridge } from "./bridge.ts";
+import { Bridge, bridgePlace, type HostPlace } from "./bridge.ts";
 import { instructions } from "./instructions.ts";
 import { createLog, type Log } from "./log.ts";
 import { type Platform, SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
 import { registerPrompts } from "./prompts.ts";
-import { resolveSocketDir } from "./socket-dir.ts";
 import { registerTools, startingFolder, type ToolBridge, type UploadContext } from "./tools.ts";
 import { uploadFolders } from "./upload-policy.ts";
 import { SERVER_VERSION } from "./version.ts";
@@ -23,17 +22,18 @@ export interface McpProcess {
   getuid?: () => number;
 }
 
-export interface McpOptions {
+interface McpBaseOptions {
   stdin: Readable;
   stdout: Writable;
   env: NodeJS.ProcessEnv;
   system: System;
-  uid: number;
   log: Log;
   /** The folder the process started in, undefined when it was removed before then. */
   cwd: string | undefined;
   home: string;
 }
+
+export type McpOptions = McpBaseOptions & HostPlace;
 
 export async function mcpCommand(proc: McpProcess, readOsHome?: () => string): Promise<number> {
   let stderrBroken = false;
@@ -65,12 +65,9 @@ export async function mcpCommand(proc: McpProcess, readOsHome?: () => string): P
 }
 
 export async function runMcp(options: McpOptions): Promise<number> {
-  const { stdin, stdout, env, system, uid, log, cwd, home } = options;
-  const socket = resolveSocketDir(env, uid, system);
+  const { stdin, stdout, env, system, log, cwd, home } = options;
   const bridge = new Bridge({
-    socketDir: socket.dir,
-    socketParent: socket.parent,
-    uid,
+    ...bridgePlace(env, system, options),
     version: SERVER_VERSION,
     session: randomUUID(),
     log,

@@ -43,6 +43,22 @@ programs.
 Avoid using Foxleash on sites where a mistake is costly (banking, health records, admin panels
 with destructive actions), and stay nearby while it works.
 
+## Your account only
+
+The program runs as two parts: `foxleash mcp`, which your MCP client starts, and `foxleash host`,
+which Firefox starts. The program's two parts accept connections only from your own account:
+
+- On Linux and macOS the host listens on a Unix socket in a private folder. The host, and every
+  part that connects to it, first checks that the folder belongs to your account and that no other
+  user may open it.
+- On Windows the host listens on a named pipe with a random name, and keeps that name and a random
+  key in a file in a folder of your account's profile, where other accounts cannot read it. Before
+  anything else passes, each part proves to the other that it knows the key. Foxleash does not run
+  on Windows yet; this is the connection it will use there.
+
+Another program running under your own account can still connect, as [The risk](#the-risk)
+describes.
+
 ## Site approval
 
 Foxleash acts on a site only after you approved that site in the browser, and asks before it

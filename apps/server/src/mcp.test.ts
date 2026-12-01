@@ -12,7 +12,8 @@ import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { instructions } from "./instructions.ts";
 import { createMcpServer, type McpProcess, mcpCommand, runMcp } from "./mcp.ts";
 import type { Platform, System } from "./platform.ts";
-import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
+import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { UNTRUSTED_FRAME } from "./tools.ts";
 import { SERVER_VERSION } from "./version.ts";
 
@@ -40,7 +41,9 @@ interface Base {
 }
 
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+// Windows has no Unix sockets: there the server and its fake host use the named-pipe kind.
+const PIPES = process.platform === "win32";
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 const EM_DASH = String.fromCodePoint(0x2014);
 const PLATFORMS: readonly Platform[] = ["linux", "darwin"];
@@ -202,7 +205,10 @@ describe("runMcp", () => {
     assert.equal(host.closes, 1);
   });
 
-  it("finds the host in Application Support on macOS", LIMIT, async () => {
+  it("finds the host in Application Support on macOS", {
+    ...LIMIT,
+    skip: PIPES && "Unix sockets",
+  }, async () => {
     const osHome = macHome();
     const socketDir = path.join(osHome, "Library", "Application Support", "foxleash", "run");
     mkdirSync(path.dirname(socketDir), { mode: 0o700 });
@@ -222,7 +228,10 @@ describe("runMcp", () => {
     assert.equal(await run.done, 0);
   });
 
-  it("refuses the host's folder once its parent is open to other users", LIMIT, async () => {
+  it("refuses the host's folder once its parent is open to other users", {
+    ...LIMIT,
+    skip: PIPES && "mode bits",
+  }, async () => {
     const osHome = macHome();
     const parent = path.join(osHome, "Library", "Application Support", "foxleash");
     mkdirSync(path.join(parent, "run"), { recursive: true, mode: 0o700 });
@@ -340,6 +349,47 @@ describe("runMcp", () => {
   });
 });
 
+describe("runMcp over the named-pipe kind", () => {
+  it("serves tool calls through a host it authenticated", LIMIT, async () => {
+    const base = privateBase();
+    const endpoint = testEndpoint(path.join(root, "p"));
+    mkdirSync(path.join(root, "p"), { recursive: true });
+    mkdirSync(base.socketDir);
+    const host = await startFakeHost({
+      dir: base.socketDir,
+      pid: process.pid,
+      respond: (request) => ({
+        type: "response",
+        id: field(request, "id"),
+        ok: true,
+        result: null,
+      }),
+      pipe: { endpoint },
+    });
+    hosts.push(host);
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const done = runMcp({
+      stdin,
+      stdout,
+      env: {},
+      system: { platform: "linux" },
+      pipe: { dir: base.socketDir, endpoint },
+      log: () => {},
+      cwd: path.join(root, "work"),
+      home: path.join(root, "home"),
+    });
+    const run = { stdin, stdout, out: lineQueue(stdout, 2000), logs: [], done };
+    runs.push(run);
+    await initialize(run);
+    send(run, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tabs_list" } });
+    assert.equal(field(field(await run.out.next(), "result"), "isError"), undefined);
+    assert.equal(host.connections, 1);
+    run.stdin.end();
+    assert.equal(await run.done, 0);
+  });
+});
+
 describe("mcpCommand", () => {
   it("runs the server until stdin ends", LIMIT, async () => {
     const proc = fakeProcess(privateBase().env);
@@ -412,9 +462,9 @@ describe("mcpCommand", () => {
   });
 });
 
-describe("foxleash mcp", () => {
+describe("foxleash mcp", { skip: PIPES && "the platform gate refuses Windows" }, () => {
   it("speaks only MCP on stdout and exits 0 when stdin ends", CHILD_LIMIT, async () => {
-    const home = mkdtempSync("/tmp/foxleash-test-");
+    const home = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
     try {
       const child = spawn(process.execPath, [MAIN, "mcp"], {
         env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: home },
@@ -488,7 +538,12 @@ async function fakeHost(
   respond: (request: unknown) => unknown,
 ): Promise<FakeHost> {
   mkdirSync(socketDir, { mode: 0o700 });
-  const host = await startFakeHost({ dir: socketDir, pid: 1000 + counter, respond });
+  // The pipe kind offers only host files of live processes.
+  const host = await startFakeHost(
+    PIPES
+      ? { dir: socketDir, pid: process.pid, respond, pipe: {} }
+      : { dir: socketDir, pid: 1000 + counter, respond },
+  );
   hosts.push(host);
   return host;
 }
@@ -510,7 +565,7 @@ function startRun(
     stdout,
     env,
     system,
-    uid,
+    ...(PIPES ? { pipe: { dir: path.join(env.XDG_RUNTIME_DIR ?? root, "foxleash") } } : { uid }),
     log: (message, detail) => logs.push({ message, detail }),
     ...place,
   });
@@ -658,6 +713,9 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

@@ -16,8 +16,11 @@ import {
   type FrameReader,
   NATIVE_MESSAGE_LIMIT,
 } from "./framing.ts";
+import { HostFilesError, type PipePlace, readHostFiles } from "./host-files.ts";
 import type { Log } from "./log.ts";
-import { listSockets, SocketDirError, type SocketEntry } from "./socket-dir.ts";
+import { type AuthSecret, createMcpAuth } from "./pipe-auth.ts";
+import type { System } from "./platform.ts";
+import { isAlive, listSockets, resolveSocketDir, SocketDirError } from "./socket-dir.ts";
 
 export class BridgeError extends Error {
   readonly code: string | undefined;
@@ -51,18 +54,44 @@ export interface ConnectOptions {
   version: string;
   handshakeTimeoutMs?: number | undefined;
   log: Log;
+  /** The host's key and pipe name: a mutual challenge-response comes before the hello. */
+  auth?: AuthSecret | undefined;
 }
 
-export interface BridgeOptions {
-  socketDir: string;
-  /** A folder above `socketDir` that must be private too. */
-  socketParent?: string | undefined;
-  uid: number;
+interface BridgeBaseOptions {
   version: string;
   session: string;
   log: Log;
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
+}
+
+export interface SocketBridgeOptions extends BridgeBaseOptions {
+  socketDir: string;
+  /** A folder above `socketDir` that must be private too. */
+  socketParent?: string | undefined;
+  uid: number;
+  pipe?: undefined;
+}
+
+export interface PipeBridgeOptions extends BridgeBaseOptions {
+  pipe: PipePlace;
+  socketDir?: undefined;
+  socketParent?: undefined;
+  uid?: undefined;
+}
+
+export type BridgeOptions = SocketBridgeOptions | PipeBridgeOptions;
+
+/** How the MCP server and the probe reach hosts: the user's uid, or the pipe kind's folder. */
+export type HostPlace = { uid: number; pipe?: undefined } | { pipe: PipePlace; uid?: undefined };
+
+/** A host to try: where to connect, what the log names, and the key for the pipe kind. */
+interface Target {
+  path: string;
+  file: string;
+  kind: "socket" | "host file";
+  auth: AuthSecret | undefined;
 }
 
 interface Connection {
@@ -88,9 +117,7 @@ const UNREADABLE = "the host sent an unreadable message";
 const READER_LIMIT = FRAME_LIMIT + 1024;
 
 export class Bridge {
-  readonly #socketDir: string;
-  readonly #socketParent: string | undefined;
-  readonly #uid: number;
+  readonly #place: BridgeOptions;
   readonly #version: string;
   readonly #session: string;
   readonly #log: Log;
@@ -103,9 +130,7 @@ export class Bridge {
   #counter = 0;
 
   constructor(options: BridgeOptions) {
-    this.#socketDir = options.socketDir;
-    this.#socketParent = options.socketParent;
-    this.#uid = options.uid;
+    this.#place = options;
     this.#version = options.version;
     this.#session = options.session;
     this.#log = options.log;
@@ -172,41 +197,69 @@ export class Bridge {
   }
 
   async #connect(): Promise<Connection> {
-    for (const entry of this.#list()) {
-      const host = await this.#tryConnect(entry);
+    for (const target of this.#list()) {
+      const host = await this.#tryConnect(target);
       // A connect that settles after close() never becomes the connection.
       if (this.#closed) {
         host?.socket.destroy();
         throw lost(CLOSING);
       }
       if (host !== null) {
-        return this.#adopt(entry, host);
+        return this.#adopt(target, host);
       }
     }
     throw new BridgeError(NO_HOST);
   }
 
-  #list(): SocketEntry[] {
+  #list(): Target[] {
     try {
-      return listSockets(this.#socketDir, this.#uid, this.#socketParent);
+      const place = this.#place;
+      return place.pipe === undefined ? this.#sockets(place) : this.#hostFiles(place.pipe);
     } catch (error: unknown) {
-      if (error instanceof SocketDirError) {
+      if (error instanceof SocketDirError || error instanceof HostFilesError) {
         throw new BridgeError(error.message);
       }
       throw error;
     }
   }
 
-  async #tryConnect(entry: SocketEntry): Promise<HostConnection | null> {
+  #sockets({ socketDir, socketParent, uid }: SocketBridgeOptions): Target[] {
+    return listSockets(socketDir, uid, socketParent).map((entry) => ({
+      path: entry.path,
+      file: entry.path,
+      kind: "socket",
+      auth: undefined,
+    }));
+  }
+
+  #hostFiles(place: PipePlace): Target[] {
+    const { entries, bad } = readHostFiles(place);
+    for (const { file, reason } of bad) {
+      this.#log("skipped a host file", { path: file, error: reason });
+    }
+    const targets: Target[] = [];
+    for (const entry of entries) {
+      // A hard-killed host leaves its file; whoever takes its freed pipe name is not offered.
+      if (!isAlive(entry.pid)) {
+        this.#log("skipped a host file", { path: entry.file, error: `no process ${entry.pid}` });
+        continue;
+      }
+      const auth = { key: entry.key, pipe: entry.pipe };
+      targets.push({ path: entry.path, file: entry.file, kind: "host file", auth });
+    }
+    return targets;
+  }
+
+  async #tryConnect(target: Target): Promise<HostConnection | null> {
     try {
-      return await connectToHost(entry.path, this.#connectOptions);
+      return await connectToHost(target.path, { ...this.#connectOptions, auth: target.auth });
     } catch (error: unknown) {
-      this.#log("skipped a socket", { path: entry.path, error: errorMessage(error) });
+      this.#log(`skipped a ${target.kind}`, { path: target.file, error: errorMessage(error) });
       return null;
     }
   }
 
-  #adopt(entry: SocketEntry, host: HostConnection): Connection {
+  #adopt(target: Target, host: HostConnection): Connection {
     const { socket, welcome, reader } = host;
     const connection: Connection = {
       socket,
@@ -224,7 +277,7 @@ export class Bridge {
     socket.on("close", () => this.#onClose(connection));
     this.#connection = connection;
     this.#log("connected to the native host", {
-      path: entry.path,
+      path: target.file,
       version: welcome.version,
       protocol: welcome.protocol,
     });
@@ -288,6 +341,21 @@ export class Bridge {
   }
 }
 
+/** The Bridge options that say where hosts are: the socket folder resolved for `uid`, or `pipe`. */
+export function bridgePlace(
+  env: NodeJS.ProcessEnv,
+  system: System,
+  place: HostPlace,
+):
+  | Pick<SocketBridgeOptions, "socketDir" | "socketParent" | "uid">
+  | Pick<PipeBridgeOptions, "pipe"> {
+  if (place.pipe !== undefined) {
+    return { pipe: place.pipe };
+  }
+  const socket = resolveSocketDir(env, place.uid, system);
+  return { socketDir: socket.dir, socketParent: socket.parent, uid: place.uid };
+}
+
 // The socket comes back flowing and with no error listener: attach yours before any await.
 export function connectToHost(
   socketPath: string,
@@ -295,6 +363,8 @@ export function connectToHost(
 ): Promise<HostConnection> {
   const { version, log } = options;
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 2_000;
+  const auth = options.auth === undefined ? undefined : createMcpAuth(options.auth);
+  let authenticated = false;
   const { promise, resolve, reject } = Promise.withResolvers<HostConnection>();
   const reader = createFrameReader(READER_LIMIT);
   const socket = net.connect(socketPath);
@@ -308,12 +378,11 @@ export function connectToHost(
   socket.on("data", onData);
   socket.on("error", onError);
   socket.on("close", onClose);
-  // Queued until the connection is up.
-  socket.write(
-    encodeFrame(
-      JSON.stringify({ type: "hello", role: "mcp", protocol: PROTOCOL_VERSION, version }),
-    ),
+  const hello = encodeFrame(
+    JSON.stringify({ type: "hello", role: "mcp", protocol: PROTOCOL_VERSION, version }),
   );
+  // Queued until the connection is up. With a key, only the nonce goes before the host's proof.
+  socket.write(auth === undefined ? hello : auth.first);
   return promise;
 
   function onConnect(): void {
@@ -321,6 +390,25 @@ export function connectToHost(
   }
 
   function onData(chunk: Buffer): void {
+    if (auth === undefined || authenticated) {
+      onWelcomeData(chunk);
+      return;
+    }
+    const step = auth.push(chunk);
+    if (step.kind === "more") {
+      return;
+    }
+    if (step.kind === "fail") {
+      fail(`The Foxleash native host at ${socketPath} did not authenticate.`);
+      return;
+    }
+    authenticated = true;
+    socket.write(step.reply);
+    socket.write(hello);
+    onWelcomeData(step.rest);
+  }
+
+  function onWelcomeData(chunk: Buffer): void {
     const [first, ...rest] = reader.push(chunk);
     if (first === undefined) {
       return;

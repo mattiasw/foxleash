@@ -10,8 +10,10 @@ import {
   SUPPORTED_SYSTEMS,
   supportedSystem,
 } from "./platform.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+const POSIX_PATHS = process.platform === "win32" && "macOS's posix paths and symlinks";
 
 after(() => {
   rmSync(root, { recursive: true, force: true });
@@ -84,7 +86,9 @@ describe("homesDiffer", () => {
     assert.equal(homesDiffer("/home/a", { platform: "linux" }), undefined);
   });
 
-  it("says nothing for one folder, also with a trailing slash or through a symlink", () => {
+  it("says nothing for one folder, also with a trailing slash or through a symlink", {
+    skip: POSIX_PATHS,
+  }, () => {
     const home = folder("one");
     const link = path.join(root, "one-link");
     symlinkSync(home, link);
@@ -93,7 +97,7 @@ describe("homesDiffer", () => {
     }
   });
 
-  it("says nothing for one missing folder given twice", () => {
+  it("says nothing for one missing folder given twice", { skip: POSIX_PATHS }, () => {
     const missing = path.join(root, "missing");
     assert.equal(homesDiffer(`${missing}/`, { platform: "darwin", osHome: missing }), undefined);
   });

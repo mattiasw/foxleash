@@ -4,6 +4,9 @@
 
 Amended 2026-11-30: the socket directory on macOS, which has no `/run/user`.
 
+Amended 2026-11-30: the Windows transport, a named pipe with a key in a private folder and a mutual
+challenge-response.
+
 ## Context
 
 Foxleash connects an MCP client to a Firefox extension:
@@ -40,6 +43,30 @@ starting, and advice to set `XDG_RUNTIME_DIR` does not reach a Firefox started f
 mode bits do not show macOS ACLs; only the owner or root can add one, to the folder or to one
 above it that passes it down.
 
+Windows has no Unix sockets for Node, no uids and no mode bits. There the host listens on a named
+pipe with a random name and writes the name and a random key to `<pid>.json` in
+`AppData\Local\foxleash\hosts` under the profile the system names, each level a folder, not a link
+or junction. No environment variable moves that folder: a host and an MCP server started with
+different environments must find the same one, and none may point it at a folder other accounts
+can open. Before the hello, each side proves it knows the key, the host first: an HMAC-SHA256 over
+its role, a nonce from each side and the pipe name. The host writes nothing before a valid nonce,
+closes a handshake after 2 s, keeps at most 16 open, and logs a refusal, then at most one count of
+refusals a minute. Readers skip host files of pids that no longer run.
+
+The pipe's ACL is not the safeguard: anyone can list pipe names and take one a host left, and Node
+gives the pipe the default security descriptor. The key, which only the profile folder holds, is.
+At run time the profile's default ACL alone keeps other accounts out of that folder: the host
+starts no process to read an ACL each time Firefox starts it, and `foxleash doctor` checks the
+folder's ACL by SID.
+A low-integrity process of the user can read the key but cannot write to the pipe, so it cannot
+reach a running host. The gap left is a host killed before it could remove its file: while any
+process holds that pid, by chance or on purpose, readers keep the file, and whoever serves the freed
+name with the key it read passes as that host until a newer host answers.
+[The measurements](../measurements/windows-pipes.md) back these limits.
+
+Linux and macOS keep the socket without a handshake: a key there would sit behind the same folder
+check, and a handshake would cut a running older `foxleash mcp` off from a newer host.
+
 Each Firefox instance starts its own host, with its own socket. The MCP server uses the
 most recently started host that answers. `foxleash doctor` lists all of them. When no host
 is running, every tool fails with one sentence that tells the user to start Firefox and
@@ -63,7 +90,8 @@ tab group and acts only on the tabs in it.
   talk to it over its stdio.
 - **A localhost TCP or WebSocket port.** Any local user can connect to it, and a web page
   in the browser can reach localhost too. Closing that would need a token. A Unix socket
-  in a 0700 directory needs none, because the file system already limits who can connect.
+  in a 0700 directory needs none, because the file system already limits who can connect. On
+  Windows a port would also admit the user's low-integrity processes, which the pipe keeps out.
 - **A relay through a remote service.** Data from the user's browser would leave the
   machine.
 - **No version check.** When the extension and the server drift apart, requests would
@@ -72,7 +100,8 @@ tab group and acts only on the tabs in it.
 
 ## Consequences
 
-The socket path follows Linux and macOS conventions, so other systems are not supported.
+The socket path follows Linux and macOS conventions. Windows has a transport of its own, but
+Foxleash does not run there yet: setup and the platform check still refuse it.
 
 Firefox's native messaging limits cap a message from the host to the extension at 1 MB.
 Large payloads in that direction, such as file uploads, are sent in chunks. Messages the

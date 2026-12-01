@@ -76,6 +76,31 @@ export type Message =
   | ResponseMessage
   | SessionEndMessage;
 
+/**
+ * The handshake on a transport that needs one (the Windows named pipe), before the hello: the MCP
+ * server's nonce, the host's nonce with its proof, then the MCP server's proof. Never part of
+ * `Message`: the extension never sees them, and after the handshake they are refused.
+ */
+export interface AuthNonceMessage {
+  type: "auth_nonce";
+  nonce: string;
+}
+
+export interface AuthHostMessage {
+  type: "auth_host";
+  nonce: string;
+  proof: string;
+}
+
+export interface AuthMcpMessage {
+  type: "auth_mcp";
+  proof: string;
+}
+
+export type AuthMessage = AuthNonceMessage | AuthHostMessage | AuthMcpMessage;
+
+export type AuthParseResult = { ok: true; message: AuthMessage } | { ok: false; error: string };
+
 export type ParseResult =
   | { ok: true; message: Message }
   | { ok: false; error: string; id?: string };
@@ -99,6 +124,47 @@ export function parseMessage(value: unknown): ParseResult {
     default:
       return fail("type");
   }
+}
+
+/**
+ * Validates a handshake message: exactly the fields of its type, each nonce and proof 32 bytes
+ * as 64 lowercase hex digits.
+ */
+export function parseAuthMessage(value: unknown): AuthParseResult {
+  if (!isPlainObject(value)) return authFail("message");
+  const type = own(value, "type");
+  const keys = Object.keys(value).sort().join(",");
+  if (type === "auth_nonce") {
+    if (keys !== "nonce,type") return authFail("fields");
+    const nonce = own(value, "nonce");
+    if (!isHex32(nonce)) return authFail("nonce");
+    return { ok: true, message: { type, nonce } };
+  }
+  if (type === "auth_host") {
+    if (keys !== "nonce,proof,type") return authFail("fields");
+    const nonce = own(value, "nonce");
+    if (!isHex32(nonce)) return authFail("nonce");
+    const proof = own(value, "proof");
+    if (!isHex32(proof)) return authFail("proof");
+    return { ok: true, message: { type, nonce, proof } };
+  }
+  if (type === "auth_mcp") {
+    if (keys !== "proof,type") return authFail("fields");
+    const proof = own(value, "proof");
+    if (!isHex32(proof)) return authFail("proof");
+    return { ok: true, message: { type, proof } };
+  }
+  return authFail("type");
+}
+
+function authFail(field: string): AuthParseResult {
+  return { ok: false, error: `invalid ${field}` };
+}
+
+const HEX_32 = /^[0-9a-f]{64}$/;
+
+function isHex32(value: unknown): value is string {
+  return typeof value === "string" && HEX_32.test(value);
 }
 
 function parseHello(fields: Fields): ParseResult {

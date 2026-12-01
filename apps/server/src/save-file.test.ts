@@ -23,7 +23,7 @@ import { savePathProblem, savePng } from "./save-file.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
-describe("savePng", () => {
+describe("savePng", { skip: process.platform === "win32" && "symlinks need a privilege" }, () => {
   let outer = "";
   let work = "";
   let names = 0;
@@ -224,6 +224,58 @@ describe("savePng", () => {
     });
     assert.equal(closeFailed, true);
     assert.throws(() => lstatSync(join(work, name)), { code: "ENOENT" });
+  });
+});
+
+describe("savePng on Windows, for real", {
+  skip: process.platform !== "win32" && "Windows' own file system",
+}, () => {
+  let work = "";
+
+  before(async () => {
+    work = await realpath(await mkdtemp(join(tmpdir(), "fh-save-win-")));
+  });
+
+  after(async () => {
+    await rm(work, { recursive: true, force: true });
+  });
+
+  it("saves a plain name in the folder", async () => {
+    assert.deepEqual(await savePng(work, "plain.png", PNG), {
+      ok: true,
+      path: join(work, "plain.png"),
+    });
+  });
+
+  it("refuses streams, device names and paths that leave the folder, and writes nothing", async () => {
+    const before = await readdir(work);
+    const stream = (name: string): string =>
+      `${name} names an alternate data stream; choose another name.`;
+    const device = (name: string): string =>
+      `${name} names a Windows device such as CON or NUL; choose another name.`;
+    const outside = (name: string): string =>
+      `${name} is outside the folder Foxleash was started in, ${work}; give a path inside it.`;
+    const unc = `\\\\localhost\\${work.slice(0, 1)}$${work.slice(2)}\\unc.png`;
+    const cases: [string, string][] = [
+      ["a.png:s.png", stream("a.png:s.png")],
+      ["NUL.png", device("NUL.png")],
+      ["con.png", device("con.png")],
+      ["COM1.png", device("COM1.png")],
+      ["sub\\aux.png", device("sub\\aux.png")],
+      [`\\\\?\\${join(work, "device.png")}`, outside(`\\\\?\\${join(work, "device.png")}`)],
+      [`\\\\.\\${join(work, "device.png")}`, outside(`\\\\.\\${join(work, "device.png")}`)],
+      [unc, outside(unc)],
+    ];
+    const outcomes: string[] = [];
+    for (const [requested] of cases) {
+      const result = await savePng(work, requested, PNG);
+      outcomes.push(`${requested}: ${result.ok ? `saved to ${result.path}` : result.message}`);
+    }
+    assert.deepEqual(
+      outcomes,
+      cases.map(([requested, message]) => `${requested}: ${message}`),
+    );
+    assert.deepEqual(await readdir(work), before);
   });
 });
 

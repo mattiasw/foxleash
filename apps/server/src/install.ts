@@ -14,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
   ADDON_PAGE_URL,
   compareVersions,
@@ -148,15 +148,22 @@ function reportRelease(version: string, newest: NewestRelease, out: NodeJS.Writa
 }
 
 /**
- * Writes `from`'s bytes to `to` at mode 0600: under a new random name in the same folder, then
- * renamed onto `to`, so a host Firefox starts meanwhile runs the old file or the new one.
+ * Writes `from`'s bytes to `to` at mode 0600, through `replaceFile`, so a host Firefox starts
+ * meanwhile runs the old file or the new one.
  */
 function copyProgram(from: string, to: string): void {
   // Read first: setup run from the installed copy replaces the file it runs from.
-  const bytes = readFileSync(from);
+  replaceFile(to, readFileSync(from));
+}
+
+/**
+ * Writes `bytes` to `to` at mode 0600: under a new random name in the same folder, then renamed
+ * onto `to`, so a reader sees the old file or the whole new one.
+ */
+export function replaceFile(to: string, bytes: Uint8Array): void {
   const temp = join(
     dirname(to),
-    `.foxleash.mjs.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+    `.${basename(to)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
   );
   // O_EXCL: never through a symlink at the name, and never over an existing file.
   const fd = openSync(temp, "wx", 0o600);

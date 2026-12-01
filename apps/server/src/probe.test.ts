@@ -17,7 +17,8 @@ import type { ProbeCheck, ProbeResult } from "@foxleash/protocol";
 import type { System } from "./platform.ts";
 import { parseProbeResult, probeCommand, runProbe } from "./probe.ts";
 import { type ProbeReport, renderMarkdown } from "./probe-report.ts";
-import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
+import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface Base {
@@ -42,7 +43,9 @@ interface Run {
 
 const LINUX: System = { platform: "linux" };
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+// Windows has no Unix sockets: there the probe and its fake host use the named-pipe kind.
+const PIPES = process.platform === "win32";
 const LIMIT = { timeout: 5000 };
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const START = new Date("2026-10-19T08:30:00.000Z");
@@ -490,7 +493,10 @@ describe("probeCommand", () => {
     });
   }
 
-  it("finds the host in Application Support under the OS home on macOS", LIMIT, async () => {
+  it("finds the host in Application Support under the OS home on macOS", {
+    ...LIMIT,
+    skip: PIPES && "Unix sockets",
+  }, async () => {
     const base = privateBase();
     const osHome = path.join(base.dir, "home");
     const parent = path.join(osHome, "Library", "Application Support", "foxleash");
@@ -508,7 +514,10 @@ describe("probeCommand", () => {
     assert.equal(stdout.text(), `${name}.json\n${name}.md\n`);
   });
 
-  it("runs the probe with the process's environment and working directory", LIMIT, async () => {
+  it("runs the probe with the process's environment and working directory", {
+    ...LIMIT,
+    skip: PIPES && "the platform gate refuses Windows",
+  }, async () => {
     const base = privateBase();
     await fakeHost(base.socketDir, standard());
     const stderr = collector();
@@ -522,6 +531,42 @@ describe("probeCommand", () => {
     assert.equal(stdout.text(), `${name}.json\n${name}.md\n`);
     const report = readReport(`${name}.json`);
     assert.ok(Math.abs(Date.parse(report.date) - Date.now()) < 60_000, report.date);
+  });
+});
+
+describe("runProbe over the named-pipe kind", () => {
+  it("finds its host through a host file and authenticates", LIMIT, async () => {
+    const base = privateBase();
+    const endpointDir = path.join(base.dir, "p");
+    mkdirSync(endpointDir);
+    const endpoint = testEndpoint(endpointDir);
+    mkdirSync(base.socketDir);
+    const host = await startFakeHost({
+      dir: base.socketDir,
+      pid: process.pid,
+      respond: standard(),
+      pipe: { endpoint },
+    });
+    hosts.push(host);
+    const stdout = collector();
+    const stderr = collector();
+    const code = await runProbe({
+      urls: ["https://a.example/"],
+      out: "piped",
+      env: {},
+      system: LINUX,
+      pipe: { dir: base.socketDir, endpoint },
+      cwd: base.dir,
+      now: () => START,
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+    });
+    assert.equal(code, 0, stderr.text());
+    assert.equal(host.connections, 1);
+    assert.deepEqual(
+      sent(host).map(({ method }) => method),
+      ["tab_open", "navigate", "probe_input"],
+    );
   });
 });
 
@@ -682,7 +727,7 @@ async function probe(
     out: options.out,
     env: base.env,
     system: LINUX,
-    uid,
+    ...(PIPES ? { pipe: { dir: base.socketDir } } : { uid }),
     cwd: base.dir,
     now: options.now ?? (() => START),
     stdout: stdout.stream,
@@ -726,7 +771,12 @@ async function fakeHost(
   respond: (request: unknown) => unknown,
 ): Promise<FakeHost> {
   mkdirSync(socketDir, { mode: 0o700 });
-  const host = await startFakeHost({ dir: socketDir, pid: 1000 + counter, respond });
+  // The pipe kind offers only host files of live processes.
+  const host = await startFakeHost(
+    PIPES
+      ? { dir: socketDir, pid: process.pid, respond, pipe: {} }
+      : { dir: socketDir, pid: 1000 + counter, respond },
+  );
   hosts.push(host);
   return host;
 }
@@ -754,6 +804,9 @@ function field(value: unknown, key: string): unknown {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

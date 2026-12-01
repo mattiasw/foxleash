@@ -1,4 +1,5 @@
 import { type ChildProcess, type ExecFileException, execFile, spawn } from "node:child_process";
+import path from "node:path";
 
 export type RunResult =
   | { status: "ok" | "failed"; code: number; stdout: string; stderr: string }
@@ -85,4 +86,20 @@ function launchError(error: unknown): string {
     return "code" in error && typeof error.code === "string" ? error.code : error.message;
   }
   return String(error);
+}
+
+/**
+ * `<SystemRoot>\System32\<file>`, or undefined when `SystemRoot` is not a plain drive path: a
+ * Windows tool is run by its absolute path, never found through PATH.
+ */
+export function systemToolPath(env: NodeJS.ProcessEnv, file: string): string | undefined {
+  const systemRoot = env.SystemRoot;
+  if (
+    systemRoot === undefined ||
+    !/^[A-Za-z]:\\/.test(systemRoot) ||
+    path.win32.normalize(systemRoot) !== systemRoot
+  ) {
+    return undefined;
+  }
+  return path.win32.join(systemRoot, "System32", file);
 }

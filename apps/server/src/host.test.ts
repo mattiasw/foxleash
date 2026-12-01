@@ -18,7 +18,17 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, protocolMismatch } from "@foxleash/protocol";
 import { createFrameReader, encodeFrame, FRAME_LIMIT, NATIVE_MESSAGE_LIMIT } from "./framing.ts";
-import { type Host, type HostProcess, hostCommand, runHost } from "./host.ts";
+import { type Host, type HostProcess, hostCommand, type PipeHost, runHost } from "./host.ts";
+import {
+  type Endpoint,
+  newPipeName,
+  type PipePlace,
+  readHostFiles,
+  windowsPipePath,
+} from "./host-files.ts";
+import { createMcpAuth } from "./pipe-auth.ts";
+import { testEndpoint } from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface LogLine {
@@ -38,6 +48,13 @@ interface Harness {
   out: FrameQueue;
   logs: LogLine[];
   socketDir: string;
+  /** The named-pipe kind's place; connect() then authenticates with its host file. */
+  pipe?: PipePlace;
+}
+
+interface PipeHarness extends Harness {
+  pipeHost: PipeHost;
+  pipe: PipePlace;
 }
 
 interface StartOptions {
@@ -65,7 +82,15 @@ interface FakeProcess extends HostProcess {
 }
 
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+// Windows has no Unix sockets: there start() runs the named-pipe kind, whose host file stands
+// where the socket file is elsewhere, made once the host listens and removed when it closes.
+const PIPES = process.platform === "win32";
+const UNIX_SOCKETS = PIPES && "Unix sockets, their folder checks and mode bits";
+const HALF_CLOSE = PIPES && "a named pipe has no half-close";
+const pipeDir = path.join(root, "p");
+mkdirSync(pipeDir);
+const endpoint: Endpoint = testEndpoint(pipeDir) ?? windowsPipePath;
 const VERSION = "1.2.3";
 const EXTENSION_VERSION = "0.9.0";
 const REQUEST_TIMEOUT_MS = 50;
@@ -1081,7 +1106,10 @@ describe("runHost, closing", () => {
     );
   });
 
-  it("relays nothing a half-open peer sends after close", LIMIT, async () => {
+  it("relays nothing a half-open peer sends after close", {
+    ...LIMIT,
+    skip: HALF_CLOSE,
+  }, async () => {
     const h = start();
     await greetExtension(h);
     const client = await connect(h, true);
@@ -1097,7 +1125,7 @@ describe("runHost, closing", () => {
     assert.equal(h.out.received(), 1);
   });
 
-  it("destroys a half-open peer after a second", LIMIT, async () => {
+  it("destroys a half-open peer after a second", { ...LIMIT, skip: HALF_CLOSE }, async () => {
     const h = start();
     const client = await connect(h, true);
     client.send(mcpHello());
@@ -1139,7 +1167,7 @@ describe("runHost, closing", () => {
   });
 });
 
-describe("runHost, startup", () => {
+describe("runHost, startup", { skip: UNIX_SOCKETS }, () => {
   it("refuses a socket directory that is a symlink", LIMIT, async () => {
     const target = privateDir("symlink-target");
     const socketDir = path.join(root, "symlink");
@@ -1229,7 +1257,7 @@ describe("runHost, startup", () => {
   });
 });
 
-describe("hostCommand", () => {
+describe("hostCommand", { skip: UNIX_SOCKETS }, () => {
   for (const [name, withUid, platform] of [
     ["Windows", false, "win32"],
     ["FreeBSD, which has getuid", true, "freebsd"],
@@ -1339,7 +1367,7 @@ describe("hostCommand", () => {
   });
 });
 
-describe("runHost with a socket parent", () => {
+describe("runHost with a socket parent", { skip: UNIX_SOCKETS }, () => {
   it("makes the parent, then the socket directory, each at 0700", LIMIT, async () => {
     const socketParent = path.join(privateDir(`base-${nextId()}`), "foxleash");
     const socketDir = path.join(socketParent, "run");
@@ -1396,7 +1424,213 @@ describe("runHost with a socket parent", () => {
   });
 });
 
-describe("foxleash host as a child process", () => {
+describe("runHost, the named-pipe kind", () => {
+  it("makes its folders, writes its host file and listens on its pipe", LIMIT, async () => {
+    const parent = path.join(root, `pipe-${nextId()}`);
+    const dir = path.join(parent, "hosts");
+    const h = startPipe({ dir, parent, pid: 4545 });
+    await until(() => existsSync(h.pipeHost.hostFile));
+    assert.equal(h.pipeHost.hostFile, path.join(dir, "4545.json"));
+    const [entry] = readHostFiles(h.pipe).entries;
+    assert.ok(entry !== undefined);
+    assert.match(entry.pipe, /^foxleash-[0-9a-f]{32}$/);
+    assert.equal(entry.key.length, 32);
+    assert.equal(entry.path, endpoint(entry.pipe));
+    assert.deepEqual(h.logs, [{ message: `listening on ${entry.path}`, detail: undefined }]);
+    if (!PIPES) {
+      for (const level of [parent, dir]) {
+        assert.equal(statSync(level).mode & 0o777, 0o700, level);
+      }
+      assert.equal(statSync(h.pipeHost.hostFile).mode & 0o777, 0o600);
+    }
+    await finish(h);
+    assert.equal(existsSync(h.pipeHost.hostFile), false);
+  });
+
+  it("relays a request once the MCP side has authenticated", LIMIT, async () => {
+    const h = startPipe();
+    await greetExtension(h);
+    const client = await greet(h);
+    await relay(h, client, "r1");
+    assert.ok(h.logs.some((line) => line.message === "c1 connected"));
+    await finish(h, client);
+  });
+
+  it("reads a hello that arrives with the proof", LIMIT, async () => {
+    const h = startPipe();
+    const entry = await newestHostFile(h.pipe);
+    const socket = net.createConnection(entry.path);
+    sockets.push(socket);
+    socket.on("error", () => {});
+    const auth = createMcpAuth(entry);
+    socket.write(auth.first);
+    const answer = await new Promise<Buffer>((resolve) => socket.once("data", resolve));
+    const frames = frameQueue(socket);
+    const step = auth.push(answer);
+    assert.ok(step.kind === "ok");
+    socket.write(Buffer.concat([step.reply, encodeFrame(JSON.stringify(mcpHello()))]));
+    assert.equal((await frames.next()).type, "welcome");
+    socket.destroy();
+    await finish(h);
+  });
+
+  it("logs no line per connection that does not authenticate", LIMIT, async () => {
+    const h = startPipe();
+    const entry = await newestHostFile(h.pipe);
+    for (let index = 0; index < 3; index += 1) {
+      const socket = net.createConnection(entry.path);
+      sockets.push(socket);
+      socket.on("error", () => {});
+      socket.write(encodeFrame(JSON.stringify(mcpHello())));
+      await new Promise((resolve) => socket.once("close", resolve));
+    }
+    assert.deepEqual(
+      h.logs.slice(1).map((line) => line.message),
+      ["refused a connection: did not start with a nonce"],
+    );
+    await finish(h);
+  });
+
+  it("closes the connections still in the handshake when it closes", LIMIT, async () => {
+    const h = startPipe();
+    const entry = await newestHostFile(h.pipe);
+    const socket = net.createConnection(entry.path);
+    sockets.push(socket);
+    socket.on("error", () => {});
+    const closed = new Promise((resolve) => socket.once("close", resolve));
+    await new Promise((resolve) => socket.once("connect", resolve));
+    await tick();
+    h.host.close("signal");
+    await within(closed);
+    assert.ok(
+      h.logs.some(
+        (line) =>
+          line.message === "closed connections still in the handshake" &&
+          isEqual(line.detail, { count: 1 }),
+      ),
+    );
+    assert.equal(await within(h.host.done), 0);
+  });
+
+  it("writes no host file when it closes before it listens", LIMIT, async () => {
+    const h = startPipe();
+    h.host.close("signal");
+    assert.equal(await within(h.host.done), 0);
+    assert.equal(existsSync(h.pipeHost.hostFile), false);
+  });
+
+  it("removes host files of dead processes and its own old one", LIMIT, async () => {
+    const dir = privateDir(`pipe-sweep-${nextId()}`);
+    const stale = path.join(dir, "2147483647.json");
+    const own = path.join(dir, "4646.json");
+    const live = path.join(dir, `${process.pid}.json`);
+    const other = path.join(dir, "note.txt");
+    for (const file of [stale, own, live, other]) {
+      writeFileSync(file, "{}");
+    }
+    const h = startPipe({ dir, pid: 4646 });
+    await until(() => readHostFiles(h.pipe).entries.length === 1);
+    assert.equal(existsSync(stale), false);
+    assert.equal(existsSync(live), true);
+    assert.equal(existsSync(other), true);
+    assert.equal(readHostFiles(h.pipe).entries[0]?.file, own);
+    await finish(h);
+  });
+
+  it("refuses a runtime folder that is a link", LIMIT, async () => {
+    const dir = path.join(root, `pipe-link-${nextId()}`);
+    symlinkSync(privateDir(`pipe-target-${nextId()}`), dir, PIPES ? "junction" : "dir");
+    const h = startPipe({ dir });
+    assert.equal(await within(h.host.done), 1);
+    assert.deepEqual(h.logs, [
+      {
+        message: "cannot start",
+        detail: `The Foxleash runtime folder ${dir} is a link, not a folder; remove it and try again.`,
+      },
+    ]);
+    await tick();
+    assert.equal(h.logs.length, 1, "it listened after it could not start");
+    h.host.close("signal");
+    assert.equal(h.stdin.listenerCount("data"), 0);
+  });
+
+  it("refuses a runtime folder it cannot list", LIMIT, async () => {
+    const parent = path.join(root, `pipe-file-${nextId()}`);
+    writeFileSync(parent, "");
+    const h = startPipe({ dir: path.join(parent, "hosts") });
+    assert.equal(await within(h.host.done), 1);
+    assert.equal(h.logs.length, 1);
+    assert.equal(h.logs[0]?.message, "cannot start");
+  });
+
+  it("takes another name when its pipe name is taken", LIMIT, async () => {
+    const taken = path.join(pipeDir, `taken-${nextId()}`);
+    writeFileSync(taken, "");
+    const names: string[] = [];
+    const h = startPipe({
+      endpoint: (name) => {
+        names.push(name);
+        return names.length === 1 ? (PIPES ? takenPipe() : taken) : endpoint(name);
+      },
+    });
+    await until(() => readHostFiles(h.pipe).entries.length === 1);
+    // Reading the host file maps its name through the endpoint too.
+    assert.equal(new Set(names).size, 2);
+    assert.equal(readHostFiles(h.pipe).entries[0]?.pipe, names[1]);
+    const client = await greet(h);
+    await finish(h, client);
+  });
+
+  it("gives up after five taken names", LIMIT, async () => {
+    const taken = path.join(pipeDir, `taken-${nextId()}`);
+    writeFileSync(taken, "");
+    const blocked = PIPES ? takenPipe() : taken;
+    let calls = 0;
+    const h = startPipe({
+      endpoint: () => {
+        calls += 1;
+        return blocked;
+      },
+    });
+    assert.equal(await within(h.host.done), 1);
+    assert.equal(calls, 5);
+    assert.deepEqual(h.logs, [
+      { message: "cannot listen on a Foxleash pipe: 5 names were taken", detail: undefined },
+    ]);
+    assert.equal(existsSync(h.pipeHost.hostFile), false);
+  });
+
+  it("names the path of any other listen error", LIMIT, async () => {
+    const missing = PIPES ? "\\\\.\\pipe\\" : path.join(root, "missing", "x.sock");
+    const h = startPipe({ endpoint: () => missing });
+    assert.equal(await within(h.host.done), 1);
+    assert.equal(h.logs.length, 1);
+    assert.match(h.logs[0]?.message ?? "", new RegExp(`^cannot listen on ${literal(missing)}: E`));
+  });
+
+  it("stops when it cannot write its host file", {
+    ...LIMIT,
+    skip: (PIPES && "mode bits") || (process.getuid?.() === 0 && "root"),
+  }, async () => {
+    const dir = privateDir(`pipe-readonly-${nextId()}`);
+    chmodSync(dir, 0o500);
+    try {
+      const h = startPipe({ dir });
+      assert.equal(await within(h.host.done), 1);
+      assert.equal(h.logs.length, 1);
+      assert.equal(h.logs[0]?.message, "cannot start");
+      assert.match(String(h.logs[0]?.detail), /EACCES/);
+      h.host.close("signal");
+      assert.equal(h.logs.length, 1);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});
+
+describe("foxleash host as a child process", {
+  skip: PIPES && "the platform gate refuses Windows",
+}, () => {
   it("welcomes the extension, listens, and exits 0 when stdin ends", CHILD_LIMIT, async () => {
     const xdg = privateDir(`child-${nextId()}`);
     const child = spawnHost(xdg);
@@ -1434,19 +1668,77 @@ function start(options: StartOptions = {}): Harness {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const logs: LogLine[] = [];
-  const host = runHost({
+  const common = {
     stdin,
     stdout,
+    pid: options.pid ?? 100_000 + id,
+    version: VERSION,
+    log: (message: string, detail: unknown) => logs.push({ message, detail }),
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+  };
+  if (PIPES) {
+    const pipe = { dir: socketDir };
+    const pipeHost = runHost({ ...common, pipe });
+    const host = { socketPath: pipeHost.hostFile, close: pipeHost.close, done: pipeHost.done };
+    hosts.push(host);
+    return { host, stdin, stdout, out: frameQueue(stdout), logs, socketDir, pipe };
+  }
+  const host = runHost({
+    ...common,
     socketDir,
     socketParent: options.socketParent,
-    pid: options.pid ?? 100_000 + id,
     uid: options.uid ?? uid,
+  });
+  hosts.push(host);
+  return { host, stdin, stdout, out: frameQueue(stdout), logs, socketDir };
+}
+
+function startPipe(
+  options: { dir?: string; parent?: string; endpoint?: Endpoint; pid?: number } = {},
+): PipeHarness {
+  const id = nextId();
+  const pipe: PipePlace = {
+    dir: options.dir ?? path.join(root, `pipe-host-${id}`),
+    parent: options.parent,
+    endpoint: options.endpoint ?? endpoint,
+  };
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const logs: LogLine[] = [];
+  const pipeHost = runHost({
+    stdin,
+    stdout,
+    pipe,
+    pid: options.pid ?? 100_000 + id,
     version: VERSION,
     log: (message, detail) => logs.push({ message, detail }),
     requestTimeoutMs: REQUEST_TIMEOUT_MS,
   });
+  const host = { socketPath: pipeHost.hostFile, close: pipeHost.close, done: pipeHost.done };
   hosts.push(host);
-  return { host, stdin, stdout, out: frameQueue(stdout), logs, socketDir };
+  return {
+    host,
+    pipeHost,
+    stdin,
+    stdout,
+    out: frameQueue(stdout),
+    logs,
+    socketDir: pipe.dir,
+    pipe,
+  };
+}
+
+/** A pipe name another server holds, for Windows, where a file cannot block a pipe name. */
+function takenPipe(): string {
+  const name = windowsPipePath(newPipeName());
+  const server = net.createServer();
+  servers.push(server);
+  server.listen(name);
+  return name;
+}
+
+function literal(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 }
 
 function nextId(): number {
@@ -1571,7 +1863,8 @@ async function greetExtension(h: Harness, extra: Record<string, unknown> = {}): 
 }
 
 async function connect(h: Harness, allowHalfOpen = false): Promise<Client> {
-  const socket = net.createConnection({ path: h.host.socketPath, allowHalfOpen });
+  const target = h.pipe === undefined ? undefined : await newestHostFile(h.pipe);
+  const socket = net.createConnection({ path: target?.path ?? h.host.socketPath, allowHalfOpen });
   sockets.push(socket);
   socket.on("error", () => {});
   const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
@@ -1579,12 +1872,47 @@ async function connect(h: Harness, allowHalfOpen = false): Promise<Client> {
     socket.once("connect", resolve);
     socket.once("error", reject);
   });
+  if (target !== undefined) {
+    await authenticate(socket, target);
+  }
   return {
     socket,
     frames: frameQueue(socket),
     closed,
     send: (value) => writeFrame(socket, value),
   };
+}
+
+async function newestHostFile(
+  place: PipePlace,
+): Promise<{ path: string; key: Buffer; pipe: string }> {
+  await until(() => readHostFiles(place).entries.length > 0);
+  const [entry] = readHostFiles(place).entries;
+  assert.ok(entry !== undefined);
+  return entry;
+}
+
+/** Runs the MCP side of the pipe kind's handshake; the host has sent nothing more after it. */
+async function authenticate(
+  socket: net.Socket,
+  secret: { key: Buffer; pipe: string },
+): Promise<void> {
+  const auth = createMcpAuth(secret);
+  socket.write(auth.first);
+  const chunks: Buffer[] = [];
+  const onData = (chunk: Buffer): void => {
+    chunks.push(chunk);
+  };
+  socket.on("data", onData);
+  let step = auth.push(Buffer.alloc(0));
+  while (step.kind === "more") {
+    await until(() => chunks.length > 0);
+    step = auth.push(Buffer.concat(chunks.splice(0)));
+  }
+  socket.off("data", onData);
+  assert.ok(step.kind === "ok", JSON.stringify(step));
+  assert.equal(step.rest.length, 0);
+  socket.write(step.reply);
 }
 
 async function greet(h: Harness): Promise<Client> {
@@ -1740,6 +2068,9 @@ function unreadOsHome(): string {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();

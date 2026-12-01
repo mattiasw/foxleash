@@ -9,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -20,19 +21,22 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   ADDON_PAGE_URL,
+  ALL_WEBSITES_ACCESS_STEPS,
   EXTENSION_ID,
   PROTOCOL_VERSION,
   protocolMismatch,
   SETUP_COMMAND,
   versionDifference,
 } from "@foxleash/protocol";
-import { type DoctorOptions, doctor, type Spawn } from "./doctor.ts";
+import { type DoctorOptions, doctor, type PipeDoctorOptions, type Spawn } from "./doctor.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT } from "./framing.ts";
-import { type ExtensionSource, install, installPaths } from "./install.ts";
+import { type Endpoint, type PipePlace, windowsPipePath, writeHostFile } from "./host-files.ts";
+import { type ExtensionSource, install, installPaths, nativeManifest } from "./install.ts";
 import { type NewestRelease, withOverride } from "./newest-release.ts";
 import type { System } from "./platform.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
-import { type FakeHost, startFakeHost } from "./testing/fake-host.ts";
+import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface Fixture {
@@ -68,7 +72,15 @@ interface SpawnRecorder {
 
 const LINUX: System = { platform: "linux" };
 const uid = currentUid();
-const root = mkdtempSync("/tmp/foxleash-test-");
+const root = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
+// The launcher is a /bin/sh script and the hosts listen on Unix sockets.
+const UNIX_ONLY = process.platform === "win32" && "sh launchers and Unix sockets";
+const pipeDir = path.join(root, "p");
+mkdirSync(pipeDir);
+const endpoint: Endpoint = testEndpoint(pipeDir) ?? windowsPipePath;
+const WINDOWS_ENV = { SystemRoot: "C:\\Windows" };
+const WHOAMI = "C:\\Windows\\System32\\whoami.exe";
+const USER_SID = "S-1-5-21-1-2-3-1001";
 const VERSION = "1.2.3";
 const HOST_VERSION = "2.0.0";
 // The host's, so that only the tests about a version difference see its warning.
@@ -81,6 +93,9 @@ const SHORT = { welcomeMs: 300, exitMs: 300, killMs: 300 };
 const SETUP = "run npm run setup";
 const FLATPAK_FIREFOX = ".var/app/org.mozilla.firefox";
 const DEAD_PID = 2147483647;
+// An unreadable host file's pid: never the test process's or its parent's, whose files
+// the same tests write.
+const BAD_PID = DEAD_PID - 1;
 const PERMISSION_OK = "ok extension permissions: access to all websites granted";
 // Linux refuses a script that names itself as its interpreter with ELOOP; macOS refuses any script
 // as an interpreter.
@@ -99,7 +114,7 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("doctor, everything in order", () => {
+describe("doctor, everything in order", { skip: UNIX_ONLY }, () => {
   it("passes with the real host behind the launcher", REAL_LIMIT, async () => {
     const f = await fixture();
     await install({
@@ -159,7 +174,7 @@ describe("doctor, everything in order", () => {
   });
 });
 
-describe("doctor, the native manifest", () => {
+describe("doctor, the native manifest", { skip: UNIX_ONLY }, () => {
   it("fails without a manifest and skips the launcher", LIMIT, async () => {
     const f = await fixture();
     const host = await fakeHost(f.socketDir, process.pid);
@@ -266,7 +281,7 @@ describe("doctor, the native manifest", () => {
   });
 });
 
-describe("doctor, running the launcher", () => {
+describe("doctor, running the launcher", { skip: UNIX_ONLY }, () => {
   it("runs it with only HOME, PATH and a private runtime directory", LIMIT, async () => {
     const f = await fixture("exit 3\n");
     const recorder = recordingSpawn();
@@ -628,7 +643,7 @@ describe("doctor, running the launcher", () => {
   });
 });
 
-describe("doctor, the setup command it names", () => {
+describe("doctor, the setup command it names", { skip: UNIX_ONLY }, () => {
   it("names the setup command it is given", LIMIT, async () => {
     const f = await fixture();
     unlinkSync(f.manifest);
@@ -663,7 +678,7 @@ describe("doctor, the setup command it names", () => {
   });
 });
 
-describe("doctor, Claude Code", () => {
+describe("doctor, Claude Code", { skip: UNIX_ONLY }, () => {
   it("asks claude mcp get for foxleash with a 15 s limit", LIMIT, async () => {
     const f = await fixture();
     const claude = fakeRun(claudeOk(SH, f.main));
@@ -745,7 +760,7 @@ describe("doctor, Claude Code", () => {
   }
 });
 
-describe("doctor, the socket directory", () => {
+describe("doctor, the socket directory", { skip: UNIX_ONLY }, () => {
   it("fails a missing directory and skips the hosts", LIMIT, async () => {
     const f = await fixture();
     const missing = path.join(root, "no-such-dir");
@@ -815,7 +830,7 @@ describe("doctor, the socket directory", () => {
   });
 });
 
-describe("doctor, a socket directory with a parent", () => {
+describe("doctor, a socket directory with a parent", { skip: UNIX_ONLY }, () => {
   it("fails a missing parent as no host yet", LIMIT, async () => {
     const f = await fixture();
     const socketParent = path.join(root, "no-such-parent");
@@ -854,7 +869,7 @@ describe("doctor, a socket directory with a parent", () => {
   });
 });
 
-describe("doctor on macOS", () => {
+describe("doctor on macOS", { skip: UNIX_ONLY }, () => {
   it("reads the native manifest from the account's Library", LIMIT, async () => {
     const f = await macFixture();
     const host = await fakeHost(f.socketDir, process.pid);
@@ -941,7 +956,7 @@ describe("doctor on macOS", () => {
   });
 });
 
-describe("doctor, the hosts", () => {
+describe("doctor, the hosts", { skip: UNIX_ONLY }, () => {
   it("fails a socket directory it cannot list", LIMIT, async () => {
     const f = await fixture();
     chmodSync(f.socketDir, 0o300);
@@ -1142,7 +1157,7 @@ describe("doctor, the hosts", () => {
   });
 });
 
-describe("doctor, the extension", () => {
+describe("doctor, the extension", { skip: UNIX_ONLY }, () => {
   const notConnected: [string, unknown][] = [
     ["disconnected", { connected: false }],
     ["absent", undefined],
@@ -1319,7 +1334,7 @@ describe("doctor, the extension", () => {
   });
 });
 
-describe("doctor, output", () => {
+describe("doctor, output", { skip: UNIX_ONLY }, () => {
   it("escapes control characters from outside text", LIMIT, async () => {
     const f = await fixture();
     const odd = path.join(f.home, "x\u001b[31m\nred\u009b");
@@ -1342,7 +1357,7 @@ describe("doctor, output", () => {
   });
 });
 
-describe("doctor, the newest release", () => {
+describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
   it("warns first when it is older than the newest release, and still passes", LIMIT, async () => {
     const f = await fixture();
     const host = await fakeHost(f.socketDir, process.pid);
@@ -1576,6 +1591,450 @@ describe("doctor, the newest release", () => {
     );
   });
 });
+
+describe("doctor, the named-pipe kind", () => {
+  it(
+    "checks the runtime folder by SID and probes each host with the handshake",
+    LIMIT,
+    async () => {
+      const place = pipePlace();
+      const host = await pipeHost(place.dir, process.pid);
+      const result = await runPipeDoctor(place);
+      assert.deepEqual(section(result, ["runtime folder", "hosts", "extension"]), [
+        `ok runtime folder: ${place.dir}`,
+        `ok host ${host.hostFile} (pid ${process.pid}): version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}`,
+        extensionOk(),
+        PERMISSION_OK,
+      ]);
+      assert.equal(host.connections, 1);
+    },
+  );
+
+  it("says no host has started when a level is missing", LIMIT, async () => {
+    const parent = path.join(privateDir(), "foxleash");
+    const place = { dir: path.join(parent, "hosts"), parent, endpoint };
+    const result = await runPipeDoctor(place);
+    assert.deepEqual(section(result, ["runtime folder", "hosts"]), [
+      `FAIL runtime folder: no host has started yet in ${place.dir}; is Firefox running with the Foxleash extension?`,
+    ]);
+  });
+
+  it("fails a level that is a link, without reading below it", LIMIT, async () => {
+    const base = privateDir();
+    const parent = path.join(base, "foxleash");
+    symlinkSync(privateDir(), parent, process.platform === "win32" ? "junction" : "dir");
+    const result = await runPipeDoctor({ dir: path.join(parent, "hosts"), parent, endpoint });
+    assert.deepEqual(section(result, ["runtime folder", "hosts"]), [
+      `FAIL runtime folder: ${parent} is a link, not a folder; remove it and restart Firefox`,
+    ]);
+  });
+
+  it("fails a level other accounts may open, naming them by SID", LIMIT, async () => {
+    const place = pipePlace();
+    await pipeHost(place.dir, process.pid);
+    const result = await runPipeDoctor(place, {
+      run: windowsTools(`D:AI(A;OICI;FA;;;${USER_SID})(A;OICIID;0x1301bf;;;AU)(A;;FR;;;WD)`),
+    });
+    assert.deepEqual(section(result, ["runtime folder", "hosts"]), [
+      `FAIL runtime folder: ${place.parent} is open to other accounts (AU, WD); remove it and restart Firefox`,
+    ]);
+  });
+
+  it("warns when it cannot check who may open the folder, and goes on", LIMIT, async () => {
+    const place = pipePlace();
+    const host = await pipeHost(place.dir, process.pid);
+    const result = await runPipeDoctor(place, { env: {} });
+    assert.deepEqual(section(result, ["runtime folder", "hosts"]), [
+      `warn runtime folder: could not check who can open ${place.parent}: SystemRoot is not a plain drive path`,
+      `warn runtime folder: could not check who can open ${place.dir}: SystemRoot is not a plain drive path`,
+      `ok host ${host.hostFile} (pid ${process.pid}): version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}`,
+    ]);
+  });
+
+  it(
+    "reports stale, unreadable and gone host files, and a host that cannot prove its key",
+    LIMIT,
+    async () => {
+      const place = pipePlace();
+      const stale = writeHostFile(
+        place.dir,
+        DEAD_PID,
+        `foxleash-${"a".repeat(32)}`,
+        Buffer.alloc(32),
+      );
+      const gone = writeHostFile(
+        place.dir,
+        process.ppid,
+        `foxleash-${"b".repeat(32)}`,
+        Buffer.alloc(32),
+      );
+      writeFileSync(path.join(place.dir, `${BAD_PID}.json`), "[]");
+      const wrong = await pipeHost(place.dir, process.pid, true);
+      age(gone, 100);
+      const result = await runPipeDoctor(place);
+      const lines = section(result, ["hosts"]);
+      assert.deepEqual(lines.slice(0, 1), [
+        `warn host ${path.join(place.dir, `${BAD_PID}.json`)}: is not a JSON object`,
+      ]);
+      assert.deepEqual(
+        lines.slice(1).sort(),
+        [
+          `FAIL host ${wrong.hostFile}: The Foxleash native host at ${wrong.path} did not authenticate.`,
+          `FAIL hosts: no running host answered in ${place.dir}; is Firefox running with the Foxleash extension?`,
+          `warn host ${gone}: stale (the pipe is gone)`,
+          `warn host ${stale}: stale (no process ${DEAD_PID})`,
+        ].sort(),
+      );
+      assert.equal(result.code, 1);
+    },
+  );
+
+  it("fails the hosts check when the folder cannot be listed", {
+    ...LIMIT,
+    skip: (process.platform === "win32" && "mode bits") || (process.getuid?.() === 0 && "root"),
+  }, async () => {
+    const place = pipePlace();
+    chmodSync(place.dir, 0o300);
+    try {
+      const result = await runPipeDoctor(place);
+      assert.deepEqual(section(result, ["hosts"]), [
+        `FAIL hosts: The Foxleash runtime folder ${place.dir} cannot be read: EACCES; remove it and try again.`,
+      ]);
+    } finally {
+      chmodSync(place.dir, 0o700);
+    }
+  });
+});
+
+// These need no /bin/sh launcher and no Unix socket, so they run on Windows too.
+describe("doctor, its checks before the hosts, on every system", () => {
+  it("names each way a native manifest is wrong", LIMIT, async () => {
+    const home = privateDir();
+    const { manifest } = installPaths(home, LINUX);
+    const cases: [string, string[]][] = [
+      ["[]", ["is not a JSON object"]],
+      ["{", ["is not a JSON object"]],
+      [
+        JSON.stringify({ name: "x", type: "x", allowed_extensions: "x", path: "relative" }),
+        [
+          'has a name other than "foxleash"',
+          'has a type other than "stdio"',
+          `does not allow the extension ${EXTENSION_ID}`,
+          "has no absolute path to the launcher",
+        ],
+      ],
+    ];
+    mkdirSync(path.dirname(manifest), { recursive: true });
+    for (const [text, failures] of cases) {
+      writeFileSync(manifest, text);
+      const result = await runPipeDoctor(pipePlace(), { home });
+      assert.deepEqual(
+        section(result, ["native manifest", "launcher"]),
+        failures.map((failure) => `FAIL native manifest: ${manifest} ${failure}; ${SETUP}`),
+      );
+    }
+    rmSync(manifest);
+    mkdirSync(manifest);
+    assert.deepEqual(section(await runPipeDoctor(pipePlace(), { home }), ["native manifest"]), [
+      `FAIL native manifest: ${manifest} is not a regular file; ${SETUP}`,
+    ]);
+  });
+
+  it("checks that the launcher the manifest names exists", LIMIT, async () => {
+    const home = privateDir();
+    const { manifest, launcher } = installPaths(home, LINUX);
+    mkdirSync(path.dirname(manifest), { recursive: true });
+    writeFileSync(manifest, nativeManifest(launcher, "source"));
+    const result = await runPipeDoctor(pipePlace(), { home });
+    assert.deepEqual(section(result, ["native manifest", "launcher"]), [
+      `ok native manifest: ${manifest}`,
+      `FAIL launcher: ${launcher} does not exist; ${SETUP}`,
+    ]);
+  });
+
+  const claudeAnswers: [string, RunResult, string[]][] = [
+    [
+      "registered",
+      claudeOk(SH, "main"),
+      ["ok claude code: foxleash is registered", `  Command: ${SH}`, "  Args: main mcp"],
+    ],
+    [
+      "registered to run something else",
+      claudeOk("npx", "other"),
+      [`warn claude code: registered as npx other mcp, expected ${SH} main mcp; ${SETUP}`],
+    ],
+    [
+      "not registered",
+      { status: "failed", code: 1, stdout: "", stderr: "" },
+      [`FAIL claude code: not registered; ${SETUP}`],
+    ],
+    ["missing", { status: "missing" }, ["warn claude code: claude is not on PATH; skipped"]],
+    ["slow", { status: "timeout" }, ["warn claude code: claude mcp get did not finish in 15 s"]],
+  ];
+  for (const [name, answer, lines] of claudeAnswers) {
+    it(`reports Claude Code ${name}`, LIMIT, async () => {
+      const result = await runPipeDoctor(pipePlace(), { run: windowsTools(undefined, answer) });
+      assert.deepEqual(section(result, ["claude code"]), lines);
+    });
+  }
+
+  it("reports the newest release, older, equal or newer", LIMIT, async () => {
+    const lookups: [NewestRelease, string][] = [
+      [
+        { ok: false, reason: "offline" },
+        "warn release: could not ask npm for the newest release: offline",
+      ],
+      [{ ok: true, version: VERSION }, `ok release: version ${VERSION} is the newest release`],
+      [
+        { ok: true, version: "1.0.0" },
+        `ok release: version ${VERSION}; the newest release on npm is 1.0.0`,
+      ],
+    ];
+    for (const [newest, line] of lookups) {
+      const result = await runPipeDoctor(pipePlace(), { newestRelease: async () => newest });
+      assert.equal(result.lines[0], line);
+    }
+    const older = await runPipeDoctor(pipePlace(), newest("9.0.0"));
+    assert.match(older.lines[0] ?? "", /^warn release: /);
+    assert.match(older.lines[1] ?? "", /^ {2}/);
+  });
+});
+
+describe("doctor, a socket folder no host has made, on every system", () => {
+  it("says no host has started, and how Firefox from Flatpak starts one", LIMIT, async () => {
+    const home = privateDir();
+    const socketDir = path.join(privateDir(), "missing");
+    const before = await runSocketDoctor(home, socketDir, LINUX);
+    assert.deepEqual(section(before, ["socket directory", "hosts"]), [
+      `FAIL socket directory: no host has started yet in ${socketDir}; is Firefox running with the Foxleash extension?`,
+    ]);
+    mkdirSync(path.join(home, FLATPAK_FIREFOX), { recursive: true });
+    const flatpak = await runSocketDoctor(home, socketDir, LINUX);
+    const failed = flatpak.lines.findIndex((line) => line.startsWith("FAIL socket directory"));
+    assert.deepEqual(flatpak.lines.slice(failed + 1, failed + 5), [
+      `  Firefox from Flatpak is installed (${path.join(home, FLATPAK_FIREFOX)}). It starts the`,
+      "  Foxleash host only after one setting: open about:config in that Firefox, set",
+      "  widget.use-xdg-desktop-portal.native-messaging to 2, and click Allow when it asks to",
+      "  start the WebExtension backend. The README's install section has the steps.",
+    ]);
+  });
+
+  it("on macOS, says when XDG_RUNTIME_DIR may keep the host elsewhere", LIMIT, async () => {
+    const home = privateDir();
+    const socketDir = path.join(privateDir(), "missing");
+    const result = await runSocketDoctor(home, socketDir, { platform: "darwin", osHome: home });
+    assert.deepEqual(section(result, ["socket directory", "XDG_RUNTIME_DIR"]), [
+      `FAIL socket directory: no host has started yet in ${socketDir}; is Firefox running with the Foxleash extension?`,
+      `warn XDG_RUNTIME_DIR: ${socketDir} comes from XDG_RUNTIME_DIR, and a Firefox started from the Dock does not get a variable set in a shell profile, so its host listens elsewhere; unset XDG_RUNTIME_DIR where your MCP client starts, or set it for Firefox too`,
+    ]);
+  });
+});
+
+describe("doctor, the hosts and extension it reaches over the named-pipe kind", () => {
+  it("fails a host on another protocol", LIMIT, async () => {
+    const place = pipePlace();
+    const other = PROTOCOL_VERSION + 1;
+    const host = await pipeHost(place.dir, process.pid, false, {
+      type: "welcome",
+      protocol: other,
+      version: HOST_VERSION,
+      extension: connected(),
+    });
+    const result = await runPipeDoctor(place);
+    assert.deepEqual(section(result, ["hosts"]).slice(0, 2), [
+      `ok host ${host.hostFile} (pid ${process.pid}): version ${HOST_VERSION}, protocol ${other}`,
+      `FAIL host ${host.hostFile}: ${protocolMismatch(
+        { part: "mcp", protocol: PROTOCOL_VERSION, version: VERSION },
+        { part: "host", protocol: other, version: HOST_VERSION },
+      )}`,
+    ]);
+  });
+
+  it("names a newer doctor when the host is newer than this one", LIMIT, async () => {
+    const place = pipePlace();
+    const host = await pipeHost(place.dir, process.pid, false, {
+      type: "welcome",
+      protocol: PROTOCOL_VERSION + 1,
+      version: "9.0.0",
+      extension: connected(),
+    });
+    const result = await runPipeDoctor(place, newest("9.0.0"));
+    assert.ok(
+      result.lines.includes(
+        `FAIL host ${host.hostFile}: this doctor (version ${VERSION}) is older than this host (version 9.0.0); run ${withOverride("9.0.0", "doctor")} instead`,
+      ),
+      result.lines.join("\n"),
+    );
+  });
+
+  const extensions: [string, unknown, string[]][] = [
+    [
+      "not connected",
+      { connected: false },
+      [
+        "FAIL extension: not connected to the host at HOST_FILE; is the Foxleash extension installed and enabled?",
+      ],
+    ],
+    [
+      "without access to all websites",
+      connected(false),
+      [
+        extensionOk(),
+        `FAIL extension permissions: access to all websites is not granted; ${ALL_WEBSITES_ACCESS_STEPS}`,
+      ],
+    ],
+    [
+      "that does not report its access",
+      connected(null),
+      [extensionOk(), "warn extension permissions: not reported by this extension version"],
+    ],
+    [
+      "on another protocol",
+      {
+        connected: true,
+        protocol: PROTOCOL_VERSION + 1,
+        version: EXTENSION_VERSION,
+        allUrls: true,
+      },
+      [
+        `ok extension: version ${EXTENSION_VERSION}, protocol ${PROTOCOL_VERSION + 1}`,
+        `FAIL extension: ${protocolMismatch(
+          { part: "extension", protocol: PROTOCOL_VERSION + 1, version: EXTENSION_VERSION },
+          { part: "host", protocol: PROTOCOL_VERSION, version: HOST_VERSION },
+        )}`,
+        PERMISSION_OK,
+      ],
+    ],
+    [
+      "of another version",
+      { connected: true, protocol: PROTOCOL_VERSION, version: "1.0.0", allUrls: true },
+      [
+        `ok extension: version 1.0.0, protocol ${PROTOCOL_VERSION}`,
+        `warn extension: ${versionDifference(
+          { part: "extension", protocol: PROTOCOL_VERSION, version: "1.0.0" },
+          { part: "host", protocol: PROTOCOL_VERSION, version: HOST_VERSION },
+        )}`,
+        PERMISSION_OK,
+      ],
+    ],
+  ];
+  for (const [name, extension, lines] of extensions) {
+    it(`reports an extension ${name}`, LIMIT, async () => {
+      const place = pipePlace();
+      const host = await pipeHost(place.dir, process.pid, false, hostWelcome(extension));
+      const result = await runPipeDoctor(place);
+      assert.deepEqual(
+        section(result, ["extension", "extension permissions"]),
+        lines.map((line) => line.replace("HOST_FILE", String(host.hostFile))),
+      );
+    });
+  }
+});
+
+function newest(version: string): Partial<PipeDoctorOptions> {
+  return { newestRelease: async (): Promise<NewestRelease> => ({ ok: true, version }) };
+}
+
+function pipePlace(): PipePlace & { parent: string } {
+  const parent = path.join(privateDir(), "foxleash");
+  const dir = path.join(parent, "hosts");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return { dir, parent, endpoint };
+}
+
+async function pipeHost(
+  dir: string,
+  pid: number,
+  wrongKey = false,
+  welcome = hostWelcome(),
+): Promise<FakeHost> {
+  const host = await startFakeHost({
+    dir,
+    pid,
+    welcome,
+    respond: () => undefined,
+    pipe: { endpoint, wrongKey },
+  });
+  hosts.push(host);
+  return host;
+}
+
+/** Claude Code registered, whoami.exe printing USER_SID, icacls.exe saving `dacl` for any folder. */
+function windowsTools(
+  dacl = `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${USER_SID})`,
+  claude = claudeOk(SH, "main"),
+): Run {
+  return async (command, args) => {
+    if (command === WHOAMI) {
+      return { status: "ok", code: 0, stdout: `"pc\\user","${USER_SID}"\r\n`, stderr: "" };
+    }
+    if (command === "claude") {
+      return claude;
+    }
+    writeFileSync(args[2] ?? "", Buffer.from(`hosts\r\n${dacl}\r\n`, "utf16le"));
+    return { status: "ok", code: 0, stdout: "", stderr: "" };
+  };
+}
+
+/** Doctor's socket kind, with nothing behind the manifest: only the folder checks matter. */
+async function runSocketDoctor(home: string, socketDir: string, system: System): Promise<Result> {
+  const chunks: string[] = [];
+  const out = new Writable({
+    write(chunk: unknown, _encoding, callback) {
+      chunks.push(String(chunk));
+      callback();
+    },
+  });
+  const code = await doctor({
+    home,
+    system,
+    socketDir,
+    socketSource: "XDG_RUNTIME_DIR",
+    skipped: [],
+    uid: 1000,
+    version: VERSION,
+    node: SH,
+    main: "main",
+    setupCommand: "npm run setup",
+    run: fakeRun(claudeOk(SH, "main")).run,
+    spawn: () => assert.fail("no launcher to run"),
+    out,
+  });
+  const lines = chunks.join("").slice(0, -1).split("\n");
+  assertShape(lines, code);
+  return { code, lines };
+}
+
+async function runPipeDoctor(
+  place: PipePlace,
+  overrides: Partial<PipeDoctorOptions> = {},
+): Promise<Result> {
+  const chunks: string[] = [];
+  const out = new Writable({
+    write(chunk: unknown, _encoding, callback) {
+      chunks.push(String(chunk));
+      callback();
+    },
+  });
+  const home = privateDir();
+  const code = await doctor({
+    home,
+    system: LINUX,
+    pipe: place,
+    env: WINDOWS_ENV,
+    version: VERSION,
+    node: SH,
+    main: "main",
+    setupCommand: "npm run setup",
+    run: windowsTools(),
+    spawn: () => assert.fail("no launcher to run"),
+    out,
+    ...overrides,
+  });
+  const lines = chunks.join("").slice(0, -1).split("\n");
+  assertShape(lines, code);
+  return { code, lines };
+}
 
 async function runDoctor(f: Fixture, overrides: Partial<DoctorOptions> = {}): Promise<Result> {
   const chunks: string[] = [];
@@ -1859,6 +2318,9 @@ async function staleSocket(dir: string, pid: number): Promise<string> {
 }
 
 function currentUid(): number {
+  if (process.platform === "win32") {
+    return -1;
+  }
   const getuid = process.getuid;
   assert.ok(getuid !== undefined, "process.getuid is unavailable");
   return getuid();
