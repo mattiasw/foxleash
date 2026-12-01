@@ -1166,6 +1166,31 @@ export function tabOf(value: unknown): TabInfo {
   return checkTab(value.tab);
 }
 
+/**
+ * The tab tab_open returned, once it shows `title`. tab_open returns at DOM ready, and a tab
+ * still loading has an empty title.
+ */
+export async function titledTab(
+  harness: Harness,
+  session: Session,
+  tab: TabInfo,
+  title: string,
+): Promise<TabInfo> {
+  if (tab.title === title) return tab;
+  assert.equal(tab.title, "", `unexpected tab ${JSON.stringify(tab)}`);
+  return pollUntil(
+    async () => {
+      const listed = tabsOf(await harness.ok(session, "tabs_list")).find(
+        (each) => each.id === tab.id,
+      );
+      if (listed?.title === title) return listed;
+      throw new Error(`tabs_list shows ${JSON.stringify(listed)}`);
+    },
+    PAGE_TIMEOUT_MS,
+    `tab ${tab.id} to show ${title}`,
+  );
+}
+
 export function tabsOf(value: unknown): TabInfo[] {
   assert.ok(
     isRecord(value) && Array.isArray(value.tabs),

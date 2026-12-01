@@ -25,6 +25,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
   untrustedContent,
 } from "./harness.ts";
 
@@ -1708,8 +1709,7 @@ describe("read_page in real Firefox", () => {
     args: Record<string, unknown> = {},
   ): Promise<number> {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url(path), ...args }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
-    return tab.id;
+    return (await titledTab(harness, session, tab, title)).id;
   }
 
   async function read(tabId: number, args: Record<string, unknown> = {}): Promise<Read> {

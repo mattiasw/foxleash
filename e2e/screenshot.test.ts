@@ -35,6 +35,7 @@ import {
   type ToolResult,
   tabOf,
   tabsOf,
+  titledTab,
   untrustedContent,
 } from "./harness.ts";
 
@@ -587,8 +588,7 @@ describe("screenshot in real Firefox", () => {
     args: Record<string, unknown> = {},
   ): Promise<number> {
     const tab = tabOf(await harness.ok(on, "tab_open", { url: fixtures.url(path), ...args }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
-    return tab.id;
+    return (await titledTab(harness, on, tab, title)).id;
   }
 
   async function contextOf(url: string): Promise<string> {
