@@ -20,13 +20,19 @@ Amended 2026-11-30: the welcome and settings pages read the operating system wit
 `runtime.getPlatformInfo`, to show the step for Firefox from Flatpak only on Linux. It is used on
 the page and sent nowhere, so it is no data transmission; the test allows exactly that read.
 
+Amended 2026-12-01: the last rejected alternative also names where a waiting question is, a
+stopped session, Firefox's sign-in dialog and a download's path, and the listing's data section
+now says the first three. It rested on a policy sentence that governs add-ons without Firefox's
+built-in consent; it now rests on the consent page's own sentence. The quote about updates
+follows the page's current wording.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
 transmission" says that "data collection information is presented to the user in the installation
-prompt", and that "When an extension is updated, Firefox only shows the added required data
-permissions". A required category added after the add-on is listed reaches every existing user as
-a new prompt, so the set has to be right before the listing goes up.
+prompt", and that "When an extension is updated, Firefox only shows the required data permissions
+added". A required category added after the add-on is listed reaches every existing user as a new
+prompt, so the set has to be right before the listing goes up.
 
 When the agent asks for it, the extension sends this to the local program, which passes it to the
 agent: page text and structure, form fields, screenshots, console messages, the network requests a
@@ -97,10 +103,14 @@ response text and console messages.
 - Declaring `technicalAndInteraction` for what the connection and the tools need to work: the
   extension's version, protocol numbers and whether it may access all websites, sent at each
   connect; the user's answers about sites and whether a site is on the blocklist, in the results
-  and errors of the calls that asked; the window's size after `resize_window`; and when a recipe
-  was saved. Mozilla's Add-on Policies say of this category that "The add-on functionality must
-  not be restricted if the user declines transmission of this data", so it cannot mean data a
-  function does not work without. The sites in those answers are `browsingActivity`.
+  and errors of the calls that asked; where a question that waits for the user is and whether its
+  window is in front; that the user stopped the session; that a page waits for Firefox's sign-in
+  dialog; the window's size after `resize_window`; a downloaded file's path; and when a recipe
+  was saved. The page says of this category that "This data permission must be optional", so it
+  cannot mean data a function does not work without. Mozilla's Add-on Policies say as much for
+  add-ons without Firefox's built-in consent (6.2.2.3): "The add-on functionality must not be
+  restricted if the user declines transmission of this data". The sites in those answers are
+  `browsingActivity`.
 
 ## Consequences
 
