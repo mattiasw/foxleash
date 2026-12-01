@@ -49,14 +49,14 @@ describe("windowsLauncherScript", () => {
   it("runs the installed program through %~dp0, in CRLF lines without a byte order mark", () => {
     assert.equal(
       windowsLauncherScript(NODE, BUNDLE, FOLDER),
-      `@echo off\r\n${SETLOCAL}\r\n"${NODE}" "%~dp0foxleash.mjs" host & exit /b\r\n`,
+      `@echo off\r\n${SETLOCAL}\r\n${runLine(NODE, "%~dp0foxleash.mjs")}\r\n`,
     );
   });
 
   it("names a checkout's main.ts literally", () => {
     assert.equal(
       windowsLauncherScript(NODE, CHECKOUT, FOLDER),
-      `@echo off\r\n${SETLOCAL}\r\n"${NODE}" "${CHECKOUT}" host & exit /b\r\n`,
+      `@echo off\r\n${SETLOCAL}\r\n${runLine(NODE, CHECKOUT)}\r\n`,
     );
   });
 
@@ -64,7 +64,7 @@ describe("windowsLauncherScript", () => {
     const node = "C:\\Users\\José\\node\\node.exe";
     assert.equal(
       windowsLauncherScript(node, BUNDLE, FOLDER),
-      `@echo off\r\n${SETLOCAL}\r\n${CHCP}\r\n"${node}" "%~dp0foxleash.mjs" host & exit /b\r\n`,
+      `@echo off\r\n${SETLOCAL}\r\n${CHCP}\r\n${runLine(node, "%~dp0foxleash.mjs")}\r\n`,
     );
   });
 
@@ -72,17 +72,14 @@ describe("windowsLauncherScript", () => {
     const main = "D:\\källa\\main.ts";
     assert.equal(
       windowsLauncherScript(NODE, main, FOLDER),
-      `@echo off\r\n${SETLOCAL}\r\n${CHCP}\r\n"${NODE}" "${main}" host & exit /b\r\n`,
+      `@echo off\r\n${SETLOCAL}\r\n${CHCP}\r\n${runLine(NODE, main)}\r\n`,
     );
   });
 
   it("keeps the code page for a folder that is not ASCII, which only %~dp0 names", () => {
     const folder = "C:\\Users\\José\\AppData\\Local\\foxleash\\native host";
     const text = windowsLauncherScript(NODE, `${folder}\\foxleash.mjs`, folder);
-    assert.equal(
-      text,
-      `@echo off\r\n${SETLOCAL}\r\n"${NODE}" "%~dp0foxleash.mjs" host & exit /b\r\n`,
-    );
+    assert.equal(text, `@echo off\r\n${SETLOCAL}\r\n${runLine(NODE, "%~dp0foxleash.mjs")}\r\n`);
   });
 });
 
@@ -296,6 +293,11 @@ describe("the launcher, run as Firefox runs it", { skip: WINDOWS_ONLY }, () => {
     });
   }
 });
+
+/** The launcher's command line: exit code 9009 when `node` is missing, else node's own. */
+function runLine(node: string, program: string): string {
+  return `if not exist "${node}" (exit /b 9009) else "${node}" "${program}" host & exit /b`;
+}
 
 /** whoami.exe printing USER_SID, icacls.exe saving the DACL `dacls` names, or a private one. */
 function aclTools(dacls: Record<string, string>): { run: Run; folders: string[] } {

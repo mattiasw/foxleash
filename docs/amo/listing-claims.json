@@ -667,7 +667,7 @@
         },
         {
           "file": "apps/server/src/newest-release.ts",
-          "contains": "run(\"npm\", [\"view\", \"foxleash\", \"dist-tags\""
+          "contains": "[\"view\", \"foxleash\", \"dist-tags\", \"--json\", \"--fetch-retries=0\"]"
         },
         {
           "file": "apps/server/src/connections.test.ts",

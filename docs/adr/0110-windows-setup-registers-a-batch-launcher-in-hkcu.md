@@ -2,6 +2,9 @@
 
 **Status:** Accepted, 2026-12-01.
 
+Amended 2026-12-01: the launcher line exits 9009 itself when node.exe is missing, since cmd.exe
+exits 0 there.
+
 ## Context
 
 Firefox on Windows finds a native host through the default value of
@@ -28,14 +31,14 @@ The manifest's `path` is the relative `foxleash-host.bat`, which Firefox resolve
 manifest's folder. The launcher is CRLF, without a byte order mark:
 `@echo off`, `setlocal EnableExtensions DisableDelayedExpansion`, a `chcp 65001` line by
 absolute path only when the Node.js path or a checkout's `main.ts` is not ASCII, then
-`"<node.exe>" "%~dp0foxleash.mjs" host & exit /b`, which ends the batch before cmd.exe reads the
-file again and keeps node's exit code. Setup refuses a folder, Node.js or program path holding
-`%`, `!`, `"` or a control character, creates each level without following a link, checks the
-folders between the profile and LOCALAPPDATA, LOCALAPPDATA, both levels and the runtime folder by
-SID (refusing an open one, warning for one it cannot read), writes the program, the launcher (by
-rename, only when its text changed) and the manifest, then sets the value with `reg.exe add`.
-Uninstall goes the other way and reports a file or folder Windows will not remove while Firefox
-runs one.
+`if not exist "<node.exe>" (exit /b 9009) else "<node.exe>" "%~dp0foxleash.mjs" host & exit /b`,
+which ends the batch before cmd.exe reads the file again and keeps node's exit code. Setup
+refuses a folder, Node.js or program path holding `%`, `!`, `"` or a control character, creates
+each level without following a link, checks the folders between the profile and LOCALAPPDATA,
+LOCALAPPDATA, both levels and the runtime folder by SID (refusing an open one, warning for one it
+cannot read), writes the program, the launcher (by rename, only when its text changed) and the
+manifest, then sets the value with `reg.exe add`. Uninstall goes the other way and reports a file
+or folder Windows will not remove while Firefox runs one.
 
 Doctor reads the value with `reg.exe export`, whose file is UTF-16LE (piped output is in the OEM
 code page), and checks the manifest it names. It then checks by SID the folders setup checks and
@@ -62,8 +65,8 @@ refuses `npx.ps1`.
 
 ## Consequences
 
-Paths holding `%`, `!` or `"` cannot be set up. The chcp line and cmd.exe's exit codes 9009 and 3
-for a missing Node.js are checked by the Windows test in `windows-setup.test.ts`, which reports what
-it measured. Doctor's launcher host writes its host file in the real runtime folder while it runs.
-AutoRun is only warned about. An entry under HKLM, which Firefox reads when HKCU has none, is not
-touched.
+Paths holding `%`, `!` or `"` cannot be set up. The chcp line and the launcher's exit code 9009
+for a missing Node.js are checked by the Windows test in `windows-setup.test.ts`, which reports
+what it measured. Doctor's launcher host writes its host file in the real runtime folder while
+it runs. AutoRun is only warned about. An entry under HKLM, which Firefox reads when HKCU has
+none, is not touched.

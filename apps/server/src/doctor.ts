@@ -178,7 +178,8 @@ const SHELL_FAILURES = new Map([
   ["code 126", "could not start"],
   ["code 127", "did not find"],
 ]);
-// cmd.exe exits with 9009 when it cannot find a command, and with 3 when its folder is missing.
+// The launcher exits with 9009 when node.exe is missing; cmd.exe's own codes for another
+// launcher are 9009 for a missing command and 3 for a missing folder.
 const CMD_FAILURES = new Map([
   ["code 3", "did not find"],
   ["code 9009", "did not find"],
@@ -755,7 +756,10 @@ function seconds(ms: number): number {
   return ms / 1000;
 }
 
-/** The launcher's last line: after `exec ` in a sh script, before ` & exit /b` in a `.bat`. */
+/**
+ * The launcher's last line: after `exec ` in a sh script, between the node.exe check and
+ * ` & exit /b` in a `.bat`.
+ */
 function launcherCommand(text: string, windows: boolean): string {
   const lines = text
     .split("\n")
@@ -766,7 +770,7 @@ function launcherCommand(text: string, windows: boolean): string {
     return "nothing";
   }
   const command = windows
-    ? last.replace(/ & exit \/b$/, "")
+    ? last.replace(/^if not exist "[^"]*" \(exit \/b 9009\) else /, "").replace(/ & exit \/b$/, "")
     : last.startsWith("exec ")
       ? last.slice("exec ".length)
       : last;

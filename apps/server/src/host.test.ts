@@ -101,6 +101,7 @@ const SOCKET_FRAME_LIMIT = NATIVE_MESSAGE_LIMIT + 64 * 1024;
 const LIMIT = { timeout: 3000 };
 // The update the host names runs on the machine it runs on.
 const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
+const UPDATE = `\`${NPX} foxleash@latest setup\``;
 const CHILD_LIMIT = { timeout: 15_000 };
 const WAIT_MS = 1000;
 // unlink(2) of a folder fails with EISDIR on Linux and EPERM on macOS.
@@ -711,6 +712,7 @@ describe("runHost, socket side", () => {
     const sentence = protocolMismatch(
       { part: "host", protocol: PROTOCOL_VERSION, version: VERSION },
       { part: "extension", protocol: PROTOCOL_VERSION + 1, version: EXTENSION_VERSION },
+      UPDATE,
     );
     assert.ok(sentence !== null);
     assert.ok(
@@ -801,6 +803,7 @@ describe("runHost, socket side", () => {
     const sentence = protocolMismatch(
       { part: "mcp", protocol: PROTOCOL_VERSION + 1, version: "2.0.0" },
       { part: "host", protocol: PROTOCOL_VERSION, version: VERSION },
+      UPDATE,
     );
     assert.ok(sentence !== null);
     client.send(request("r1"));

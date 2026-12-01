@@ -65,8 +65,9 @@ export function windowsLauncherScript(node: string, main: string, folder: string
       : []),
     // One line with exit /b: cmd.exe reads a running batch file again by offset for each line,
     // and setup may replace it while a host runs. Never %*: Firefox appends the manifest's path
-    // and the extension's id.
-    `"${node}" "${program}" host & exit /b`,
+    // and the extension's id. cmd.exe exits 0 after `& exit /b` when it cannot find node.exe,
+    // so the line exits 9009 itself, which doctor reads as not found.
+    `if not exist "${node}" (exit /b 9009) else "${node}" "${program}" host & exit /b`,
     "",
   ].join("\r\n");
 }
