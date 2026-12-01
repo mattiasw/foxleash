@@ -26,8 +26,12 @@ listen on B's name fails.
 
 Recorded: whether B's connect succeeds (libuv falls back to opening the pipe for reading only,
 which the pipe's default ACL may or may not allow), the exact listen error codes, and the pipe's
-ACL as SDDL, read with
-`[System.IO.Directory]::GetAccessControl('\\.\pipe\<name>').GetSecurityDescriptorSddlForm('Owner, Group, Access')`.
+ACL as SDDL. The runner reads the ACL by connecting to A's pipe with
+`System.IO.Pipes.NamedPipeClientStream` (direction `In`) and calling
+`GetAccessControl().GetSecurityDescriptorSddlForm('Owner, Group, Access')` on that connection,
+which writes nothing and is one of the connections A's server counts. Reading it by path with
+`[System.IO.Directory]::GetAccessControl('\\.\pipe\<name>')` opens the pipe but fails with
+"Method failed with unexpected error code 87" (CI run 46552044731).
 
 ## 2. Another account and the runtime folder
 

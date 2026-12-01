@@ -227,8 +227,16 @@ New-LocalUser -Name $env:FXM_USER -Password $password -AccountNeverExpires -Pass
 Add-LocalGroupMember -SID S-1-5-32-545 -Member $env:FXM_USER
 `;
 
-const PIPE_SDDL = String.raw`$ErrorActionPreference = 'Stop'
-[System.IO.Directory]::GetAccessControl('\\.\pipe\' + $env:FXM_PIPE).GetSecurityDescriptorSddlForm('Owner, Group, Access')
+// Reads the ACL from a connected client handle: [System.IO.Directory]::GetAccessControl on the
+// pipe's path fails with error 87.
+const PIPE_SDDL = `$ErrorActionPreference = 'Stop'
+$client = New-Object System.IO.Pipes.NamedPipeClientStream('.', $env:FXM_PIPE, [System.IO.Pipes.PipeDirection]::In)
+try {
+  $client.Connect(5000)
+  $client.GetAccessControl().GetSecurityDescriptorSddlForm('Owner, Group, Access')
+} finally {
+  $client.Dispose()
+}
 `;
 
 describe("Windows: what another account and a low-integrity process reach", {
