@@ -155,7 +155,7 @@ describe("the approval prompt, in real Firefox", () => {
 
   // A failed test can leave its prompt open, and the next test must not take it for its own.
   afterEach(async () => {
-    for (const context of await promptContexts()) await firefox.closeContext(context);
+    for (const context of await promptContexts()) await firefox.closeContextIfOpen(context);
   });
 
   test("asks before the first page of a site, and only a trusted click on armed buttons answers", async () => {

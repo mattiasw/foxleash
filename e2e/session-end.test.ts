@@ -17,7 +17,13 @@ import {
   RECORDING_TOKEN,
   startFixtureServer,
 } from "./fixture-server.ts";
-import { createHarness, EXTENSION_DIST, type Harness, type Session } from "./harness.ts";
+import {
+  createHarness,
+  EXTENSION_DIST,
+  type Harness,
+  type Session,
+  stillPending,
+} from "./harness.ts";
 
 const GONE_TIMEOUT_MS = 15_000;
 const GONE_POLL_MS = 100;
@@ -26,6 +32,10 @@ const RECORDER_WAIT_MS = 3_000;
 const ONCE = 'button[data-answer="once"]';
 /** How long a saved file must stay in the download folder to count as kept. */
 const SAVE_WAIT_MS = 1500;
+const BUSY_MS = 3_000;
+// A busy page cannot report itself hidden, so Firefox's create of the next tab waits on it until
+// it closes.
+const BUSY = `setTimeout(() => { const end = Date.now() + ${BUSY_MS}; while (Date.now() < end); }, 0); true`;
 
 // One Firefox for the file; a live session probes the tabs of the sessions that end.
 describe("session end in real Firefox", () => {
@@ -68,6 +78,59 @@ describe("session end in real Firefox", () => {
     const tabId = tabIdOf(await harness.ok(session, "tab_open"));
     await session.close();
     await waitUntilGone(tabId);
+  });
+
+  test("a page opened while a session's end closes the selected tab opens", async () => {
+    const session = await harness.connect();
+    await harness.waitUntilReady(session);
+    const before = (await firefox.contexts()).map(({ context }) => context);
+    const tabId = tabIdOf(await harness.ok(session, "tab_open"));
+    const blank = await firefox.waitForContext(
+      ({ context }) => !before.includes(context),
+      PAGE_TIMEOUT_MS,
+    );
+    await firefox.activate(blank);
+    await firefox.evaluate(blank, BUSY);
+    const busyUntil = Date.now() + BUSY_MS;
+    try {
+      const opening = settled(harness.settingsPage());
+      // The create must still wait on the busy tab when the session's end closes it.
+      await stillPending(opening, 500);
+      await session.close();
+      const settings = await opening;
+      await waitUntilGone(tabId);
+      await firefox.closeContext(settings);
+    } finally {
+      await sleep(Math.max(0, busyUntil - Date.now()));
+    }
+  });
+
+  test("a tab its session's end closed needs no closing, which closeContext refuses", async () => {
+    const session = await harness.connect();
+    await harness.waitUntilReady(session);
+    const before = (await firefox.contexts()).map(({ context }) => context);
+    const tabId = tabIdOf(await harness.ok(session, "tab_open"));
+    const blank = await firefox.waitForContext(
+      ({ context }) => !before.includes(context),
+      PAGE_TIMEOUT_MS,
+    );
+    await session.close();
+    await waitUntilGone(tabId);
+
+    await firefox.closeContextIfOpen(blank);
+    await assert.rejects(firefox.closeContext(blank), /no such frame/);
+
+    const page = await firefox.openContext(fixtures.url("/read-frame"));
+    try {
+      const frame = await pollUntil(
+        async () => (await firefox.frames(page))[0]?.context,
+        PAGE_TIMEOUT_MS,
+        "the page's frame",
+      );
+      await assert.rejects(firefox.closeContextIfOpen(frame), /invalid argument/);
+    } finally {
+      await firefox.closeContext(page);
+    }
   });
 
   test("keeps a group with a page when its session ends", async () => {

@@ -277,6 +277,8 @@ export interface Firefox {
    */
   activate(context: string): Promise<void>;
   closeContext(context: string): Promise<void>;
+  /** Closes the tab, unless it is gone already, as a session's end closes its own pages. */
+  closeContextIfOpen(context: string): Promise<void>;
   /**
    * Watches the tab for a user prompt. A page's beforeunload prompt stays open for the watch to
    * answer only in a Firefox launched with `holdBeforeUnloadPrompts`.
@@ -525,6 +527,30 @@ export async function launchFirefox({
     return tree.map(browsingContextOf);
   }
 
+  /**
+   * Firefox's create also waits until the tab selected before reports itself hidden, and fails
+   * with "no such frame" when that tab closes meanwhile, as a session's end closes its tabs a
+   * moment after the session closed. The new tab is open and selected by then, so it is taken
+   * from the tree.
+   */
+  async function createSelectedTab(): Promise<string> {
+    const before = new Set((await contexts()).map(({ context }) => context));
+    try {
+      const created = await session.send("browsingContext.create", { type: "tab" });
+      const context = isRecord(created) ? created.context : undefined;
+      if (typeof context !== "string") {
+        throw new Error(`browsingContext.create returned ${JSON.stringify(created)}`);
+      }
+      return context;
+    } catch (error: unknown) {
+      if (!isNoSuchFrame(error)) throw error;
+      const after = await contexts().catch(() => undefined);
+      const added = after?.filter(({ context }) => !before.has(context));
+      if (added?.length !== 1 || added[0]?.url !== "about:blank") throw error;
+      return added[0].context;
+    }
+  }
+
   async function frames(context: string): Promise<BrowsingContext[]> {
     const result = await session.send("browsingContext.getTree", { root: context });
     const tree: unknown = isRecord(result) ? result.contexts : undefined;
@@ -705,11 +731,7 @@ export async function launchFirefox({
     openContext(url) {
       return withDeadline(
         (async () => {
-          const created = await session.send("browsingContext.create", { type: "tab" });
-          const context = isRecord(created) ? created.context : undefined;
-          if (typeof context !== "string") {
-            throw new Error(`browsingContext.create returned ${JSON.stringify(created)}`);
-          }
+          const context = await createSelectedTab();
           try {
             await load(context, url);
           } catch (error: unknown) {
@@ -784,6 +806,13 @@ export async function launchFirefox({
     },
     async closeContext(context) {
       await session.send("browsingContext.close", { context });
+    },
+    async closeContextIfOpen(context) {
+      try {
+        await session.send("browsingContext.close", { context });
+      } catch (error: unknown) {
+        if (!isNoSuchFrame(error)) throw error;
+      }
     },
     async watchPrompt(context) {
       const { promise, resolve } = Promise.withResolvers<string>();
@@ -1550,6 +1579,11 @@ async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): P
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Whether a BiDi command failed because its browsing context is gone. */
+function isNoSuchFrame(error: unknown): boolean {
+  return messageOf(error).startsWith("BiDi error no such frame:");
 }
 
 function messageOf(error: unknown): string {
