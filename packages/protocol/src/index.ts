@@ -1,3 +1,5 @@
+import { setupCommandFor } from "./handshake.ts";
+
 /** Bump when a message shape or method contract changes incompatibly. */
 export const PROTOCOL_VERSION = 7;
 
@@ -11,7 +13,7 @@ export const OLDEST_SERVED_PROTOCOL = 6;
 export const NATIVE_HOST_NAME = "foxleash";
 
 /** The command that installs the Foxleash program on this computer. */
-export const SETUP_COMMAND = "npx foxleash setup";
+export const SETUP_COMMAND = setupCommandFor(undefined);
 
 /** How the user turns on Foxleash's access to all websites; it completes "ask the user to". */
 export const ALL_WEBSITES_ACCESS_STEPS =

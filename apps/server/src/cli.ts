@@ -2,9 +2,10 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MINIMUM_NODE_MAJOR, NODE_REQUIREMENT, SETUP_COMMAND } from "@foxleash/protocol";
+import { MINIMUM_NODE_MAJOR, NODE_REQUIREMENT, setupCommandFor } from "@foxleash/protocol";
 import { doctor } from "./doctor.ts";
 import { hostCommand } from "./host.ts";
+import { resolveHostFilesDir } from "./host-files.ts";
 import { type ExtensionSource, install, type Program, programPath, uninstall } from "./install.ts";
 import { mcpCommand } from "./mcp.ts";
 import { newestRelease } from "./newest-release.ts";
@@ -41,7 +42,13 @@ export interface CliDeps {
 
 const PROGRAM = programOf(fileURLToPath(import.meta.url));
 // A checkout is not a release npx could have served, so only the bundle asks npm.
-const LOOKUP = PROGRAM.kind === "bundle" ? { newestRelease: () => newestRelease(runCommand) } : {};
+const LOOKUP =
+  PROGRAM.kind === "bundle"
+    ? {
+        newestRelease: () =>
+          newestRelease(runCommand, { platform: process.platform, env: process.env }),
+      }
+    : {};
 
 export const COMMANDS = new Map<string, Command>();
 COMMANDS.set("host", () => hostCommand(process));
@@ -80,6 +87,7 @@ export function setupCommand(
     run: runCommand,
     launch: launchDetached,
     out: deps.stdout,
+    env: proc.env,
     version: SERVER_VERSION,
     ...LOOKUP,
   });
@@ -101,6 +109,7 @@ export function uninstallCommand(
     claude: !options.noClaude,
     run: runCommand,
     out: deps.stdout,
+    env: proc.env,
   });
 }
 
@@ -120,24 +129,30 @@ export function doctorCommand(
     deps.stdout.write(`FAIL platform: Foxleash runs on ${SUPPORTED_SYSTEMS}\n`);
     return Promise.resolve(1);
   }
-  const { system, uid } = supported;
-  const socket = resolveSocketDir(proc.env, uid, system);
-  return doctor({
+  const { system } = supported;
+  const base = {
     home: homedir(),
     system,
-    socketDir: socket.dir,
-    socketSource: socket.source,
-    socketParent: socket.parent,
-    skipped: socket.skipped,
-    uid,
     version: SERVER_VERSION,
     node: process.execPath,
     main: programPath(PROGRAM, homedir(), system),
-    setupCommand: PROGRAM.kind === "bundle" ? SETUP_COMMAND : "npm run setup",
+    setupCommand: PROGRAM.kind === "bundle" ? setupCommandFor(system.platform) : "npm run setup",
     run: runCommand,
     spawn,
     out: deps.stdout,
     ...LOOKUP,
+  };
+  if (supported.uid === undefined) {
+    return doctor({ ...base, pipe: resolveHostFilesDir(supported.system.osHome), env: proc.env });
+  }
+  const socket = resolveSocketDir(proc.env, supported.uid, system);
+  return doctor({
+    ...base,
+    socketDir: socket.dir,
+    socketSource: socket.source,
+    socketParent: socket.parent,
+    skipped: socket.skipped,
+    uid: supported.uid,
   });
 }
 

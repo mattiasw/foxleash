@@ -32,7 +32,7 @@ const SKIP =
   "measures Windows accounts; runs only on Windows with FOXLEASH_WINDOWS_USER_MEASUREMENTS=1";
 const STEP_MS = 60_000;
 const NO_HOST =
-  "No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run `npx foxleash doctor` (in a Foxleash checkout, `npm run doctor`) if it still fails.";
+  "No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run `npx.cmd foxleash doctor` (in a Foxleash checkout, `npm run doctor`) if it still fails.";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
 // Node built-ins only: the other account runs it from the shared work folder.

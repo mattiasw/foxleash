@@ -12,6 +12,7 @@ import {
   type RequestMessage,
   type ResponseMessage,
   type SessionEndMessage,
+  updateCommandFor,
   versionDifference,
   type WelcomeMessage,
 } from "@foxleash/protocol";
@@ -28,6 +29,7 @@ import {
   hostFilePath,
   newPipeName,
   type PipePlace,
+  resolveHostFilesDir,
   windowsPipePath,
   writeHostFile,
 } from "./host-files.ts";
@@ -134,6 +136,8 @@ const SIGNALS: readonly HostSignal[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 const FORCE_CLOSE_MS = 1000;
 const STDIN_CLOSED = "Firefox closed the native messaging port";
 const PIPE_ATTEMPTS = 5;
+// What to run on the machine this runs on, which the update advice names.
+const UPDATE = `\`${updateCommandFor(process.platform)}\``;
 
 export async function hostCommand(proc: HostProcess, readOsHome?: () => string): Promise<number> {
   let stderrBroken = false;
@@ -153,27 +157,30 @@ export async function hostCommand(proc: HostProcess, readOsHome?: () => string):
     proc.exit(1);
     return 1;
   }
-  const { system, uid } = supported;
-  const { dir, parent, skipped } = resolveSocketDir(proc.env, uid, system);
-  for (const reason of skipped) {
-    log("skipped socket directory", reason);
-  }
-  const host = runHost({
+  const base = {
     stdin: proc.stdin,
     stdout: proc.stdout,
-    socketDir: dir,
-    socketParent: parent,
     pid: proc.pid,
-    uid,
     version: SERVER_VERSION,
     log,
-  });
+  };
+  let host: Host | PipeHost;
+  if (supported.uid === undefined) {
+    host = runHost({ ...base, pipe: resolveHostFilesDir(supported.system.osHome) });
+  } else {
+    const { dir, parent, skipped } = resolveSocketDir(proc.env, supported.uid, supported.system);
+    for (const reason of skipped) {
+      log("skipped socket directory", reason);
+    }
+    host = runHost({ ...base, socketDir: dir, socketParent: parent, uid: supported.uid });
+  }
   const onSignal = (): void => host.close("signal");
+  // runHost's close removes them only on a clean close.
   const onExit = (): void => {
     try {
-      unlinkSync(host.socketPath);
+      unlinkSync("hostFile" in host ? host.hostFile : host.socketPath);
     } catch {
-      // Best effort: the socket may already be gone.
+      // Best effort: the file may already be gone.
     }
   };
   for (const signal of SIGNALS) {
@@ -418,12 +425,12 @@ export function runHost(options: HostOptions): Host | PipeHost {
       version: hello.version,
       ...(hello.oldestProtocol === undefined ? {} : { oldest: hello.oldestProtocol }),
     };
-    extensionMismatch = protocolMismatch(hostPart, extensionPart);
+    extensionMismatch = protocolMismatch(hostPart, extensionPart, UPDATE);
     log("extension connected", { version: hello.version, protocol: hello.protocol, ...oldest });
     if (extensionMismatch !== null) {
       log("protocol mismatch with the extension", extensionMismatch);
     }
-    const difference = versionDifference(hostPart, extensionPart);
+    const difference = versionDifference(hostPart, extensionPart, UPDATE);
     if (difference !== null) {
       log("version difference with the extension", difference);
     }
@@ -543,6 +550,7 @@ export function runHost(options: HostOptions): Host | PipeHost {
     conn.mismatch = protocolMismatch(
       { part: "mcp", protocol: hello.protocol, version: hello.version },
       { part: "host", protocol: PROTOCOL_VERSION, version },
+      UPDATE,
     );
     log(`${conn.label} greeted`, { version: hello.version, protocol: hello.protocol });
     send(conn, {

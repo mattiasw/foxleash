@@ -3,9 +3,12 @@ import { describe, it } from "node:test";
 import {
   ADDON_PAGE_URL,
   compareVersions,
+  npxCommand,
   type PartInfo,
   protocolMismatch,
+  setupCommandFor,
   UPDATE_COMMAND,
+  updateCommandFor,
   versionDifference,
   versionsOf,
 } from "./index.ts";
@@ -376,5 +379,27 @@ describe("a given update", () => {
   it("is still null when the parts on another protocol work together", () => {
     const host: PartInfo = { part: "host", protocol: 3, version: "0.9.1" };
     assert.equal(versionDifference(host, newer, GIVEN), null);
+  });
+});
+
+describe("npxCommand", () => {
+  for (const os of ["win32", "win"]) {
+    it(`runs npx.cmd on ${os}`, () => {
+      assert.equal(npxCommand(os, "foxleash doctor"), "npx.cmd foxleash doctor");
+      assert.equal(setupCommandFor(os), "npx.cmd foxleash setup");
+      assert.equal(updateCommandFor(os), "npx.cmd foxleash@latest setup");
+    });
+  }
+
+  for (const os of ["linux", "mac", "darwin", "openbsd", "", undefined]) {
+    it(`runs npx on ${JSON.stringify(os)}`, () => {
+      assert.equal(npxCommand(os, "foxleash doctor"), "npx foxleash doctor");
+      assert.equal(setupCommandFor(os), "npx foxleash setup");
+      assert.equal(updateCommandFor(os), "npx foxleash@latest setup");
+    });
+  }
+
+  it("keeps the update constant's text", () => {
+    assert.equal(UPDATE_COMMAND, "npx foxleash@latest setup");
   });
 });

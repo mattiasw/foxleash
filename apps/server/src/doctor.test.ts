@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { Writable } from "node:stream";
+import { PassThrough, type Readable, Writable } from "node:stream";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -30,14 +30,22 @@ import {
 } from "@foxleash/protocol";
 import { type DoctorOptions, doctor, type PipeDoctorOptions, type Spawn } from "./doctor.ts";
 import { createFrameReader, encodeFrame, FRAME_LIMIT } from "./framing.ts";
-import { type Endpoint, type PipePlace, windowsPipePath, writeHostFile } from "./host-files.ts";
+import {
+  type Endpoint,
+  type PipePlace,
+  resolveHostFilesDir,
+  windowsPipePath,
+  writeHostFile,
+} from "./host-files.ts";
 import { type ExtensionSource, install, installPaths, nativeManifest } from "./install.ts";
 import { type NewestRelease, withOverride } from "./newest-release.ts";
-import type { System } from "./platform.ts";
+import type { System, WindowsSystem } from "./platform.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
 import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
 import { TEMP_ROOT } from "./testing/temp-root.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
 import { SERVER_VERSION } from "./version.ts";
+import { windowsHostPaths, windowsLauncherScript } from "./windows-setup.ts";
 
 interface Fixture {
   home: string;
@@ -81,6 +89,7 @@ const endpoint: Endpoint = testEndpoint(pipeDir) ?? windowsPipePath;
 const WINDOWS_ENV = { SystemRoot: "C:\\Windows" };
 const WHOAMI = "C:\\Windows\\System32\\whoami.exe";
 const USER_SID = "S-1-5-21-1-2-3-1001";
+const WIN_PRIVATE = `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${USER_SID})`;
 const VERSION = "1.2.3";
 const HOST_VERSION = "2.0.0";
 // The host's, so that only the tests about a version difference see its warning.
@@ -1437,7 +1446,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
       const result = await runDoctor(f, lookup);
       assert.deepEqual(section(result, ["extension"]), [
         `ok extension: version 2.1.0, protocol ${PROTOCOL_VERSION}`,
-        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup")} if you have not yet and then restart Firefox.`,
+        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup", "linux")} if you have not yet and then restart Firefox.`,
         PERMISSION_OK,
       ]);
     });
@@ -1453,7 +1462,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
     const result = await runDoctor(f, latest("3.0.0"));
     assert.ok(
       result.lines.includes(
-        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("3.0.0", "setup")} if you have not yet and then restart Firefox.`,
+        `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("3.0.0", "setup", "linux")} if you have not yet and then restart Firefox.`,
       ),
       result.lines.join("\n"),
     );
@@ -1478,7 +1487,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
     const window = `version ${EXTENSION_VERSION}, protocol ${newer}, which works with protocol ${oldest} and later`;
     assert.deepEqual(section(result, ["extension"]), [
       `ok extension: ${window}`,
-      `FAIL extension: The Foxleash native host (version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}) is older than the Foxleash extension (${window}): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup")} if you have not yet and then restart Firefox.`,
+      `FAIL extension: The Foxleash native host (version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}) is older than the Foxleash extension (${window}): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup", "linux")} if you have not yet and then restart Firefox.`,
       PERMISSION_OK,
     ]);
   });
@@ -1494,7 +1503,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
       const result = await runDoctor(f, lookup);
       assert.deepEqual(section(result, ["launcher"]), [
         `ok launcher: ${f.launcher} runs host version 1.0.0, protocol ${older}`,
-        `FAIL launcher: The Foxleash native host (version 1.0.0, protocol ${older}) is older than the Foxleash MCP server (version ${VERSION}, protocol ${PROTOCOL_VERSION}): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup")} if you have not yet and then restart Firefox.`,
+        `FAIL launcher: The Foxleash native host (version 1.0.0, protocol ${older}) is older than the Foxleash MCP server (version ${VERSION}, protocol ${PROTOCOL_VERSION}): Firefox is still running the old native host, so update Foxleash with ${withOverride(newest, "setup", "linux")} if you have not yet and then restart Firefox.`,
       ]);
     });
   }
@@ -1510,7 +1519,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
       const other = PROTOCOL_VERSION + 1;
       const f = await fixture(answering(launcherWelcome(other)));
       const result = await runDoctor(f, latest(version));
-      const line = `FAIL launcher: this doctor (version ${VERSION}) is older than the installed program (version ${HOST_VERSION}); run ${withOverride(newest, "doctor")} instead`;
+      const line = `FAIL launcher: this doctor (version ${VERSION}) is older than the installed program (version ${HOST_VERSION}); run ${withOverride(newest, "doctor", "linux")} instead`;
       assert.deepEqual(section(result, ["launcher"]), [
         `ok launcher: ${f.launcher} runs host version ${HOST_VERSION}, protocol ${other}`,
         line,
@@ -1523,7 +1532,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
       const other = PROTOCOL_VERSION + 1;
       const host = await fakeHost(f.socketDir, process.pid, hostWelcome(connected(), other));
       const result = await runDoctor(f, latest(version));
-      const line = `FAIL host ${host.path}: this doctor (version ${VERSION}) is older than this host (version ${HOST_VERSION}); run ${withOverride(newest, "doctor")} instead`;
+      const line = `FAIL host ${host.path}: this doctor (version ${VERSION}) is older than this host (version ${HOST_VERSION}); run ${withOverride(newest, "doctor", "linux")} instead`;
       assert.deepEqual(section(result, ["hosts"]), [hostOk(host, process.pid, other), line]);
       assert.ok(!line.includes("setup"), line);
     });
@@ -1538,7 +1547,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
       `FAIL launcher: ${protocolMismatch(
         { part: "host", protocol: other, version: "1.0.0" },
         { part: "mcp", protocol: PROTOCOL_VERSION, version: VERSION },
-        withOverride(VERSION, "setup"),
+        withOverride(VERSION, "setup", "linux"),
       )}`,
     ]);
   });
@@ -1583,7 +1592,7 @@ describe("doctor, the newest release", { skip: UNIX_ONLY }, () => {
     assert.equal(hosts[0], hostOk(first, process.pid));
     assert.equal(
       hosts[2],
-      `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup")} if you have not yet and then restart Firefox.`,
+      `warn extension: The Foxleash native host (version ${HOST_VERSION}) is older than the Foxleash extension (version 2.1.0): Firefox is still running the old native host, so update Foxleash with ${withOverride("2.5.0", "setup", "linux")} if you have not yet and then restart Firefox.`,
     );
     assert.equal(
       hosts[4],
@@ -1861,7 +1870,7 @@ describe("doctor, the hosts and extension it reaches over the named-pipe kind", 
     const result = await runPipeDoctor(place, newest("9.0.0"));
     assert.ok(
       result.lines.includes(
-        `FAIL host ${host.hostFile}: this doctor (version ${VERSION}) is older than this host (version 9.0.0); run ${withOverride("9.0.0", "doctor")} instead`,
+        `FAIL host ${host.hostFile}: this doctor (version ${VERSION}) is older than this host (version 9.0.0); run ${withOverride("9.0.0", "doctor", "linux")} instead`,
       ),
       result.lines.join("\n"),
     );
@@ -1930,6 +1939,600 @@ describe("doctor, the hosts and extension it reaches over the named-pipe kind", 
     });
   }
 });
+
+describe("doctor on Windows", { skip: OFF_WINDOWS }, () => {
+  const HOME = "C:\\root\\home";
+  const LOCAL = `${HOME}\\AppData\\Local`;
+  const WIN: WindowsSystem = { platform: "win32", osHome: HOME, localAppData: LOCAL };
+  const NODE_EXE = "C:\\Program Files\\nodejs\\node.exe";
+  const paths = windowsHostPaths(LOCAL);
+  const KEY = "HKCU\\Software\\Mozilla\\NativeMessagingHosts\\foxleash";
+  const CMD = "C:\\Windows\\System32\\cmd.exe";
+  const TASKKILL = "C:\\Windows\\System32\\taskkill.exe";
+  const CLAUDE = "C:\\root\\bin\\claude.exe";
+  const ENV = { SystemRoot: "C:\\Windows", USERPROFILE: HOME, Path: "C:\\root\\bin", TEMP: "x" };
+  const HINT = "run npx.cmd foxleash setup";
+  const COMMAND = `"${NODE_EXE}" "%~dp0foxleash.mjs" host`;
+
+  it(
+    "reads the registry value, the manifest, the launcher, its folder and Claude Code",
+    LIMIT,
+    async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        const tools = winTools();
+        const launcher = winSpawn("welcome");
+        const result = await winDoctor({ run: tools.run, spawn: launcher.spawn });
+        assert.deepEqual(
+          section(result, [
+            "native host registry",
+            "native manifest",
+            "launcher",
+            "native host folder",
+            "cmd AutoRun",
+            "claude code",
+          ]),
+          [
+            `ok native host registry: ${KEY} names ${paths.manifest}`,
+            `ok native manifest: ${paths.manifest}`,
+            `ok native host folder: ${paths.folder}`,
+            `ok launcher: ${paths.launcher} runs host version ${HOST_VERSION}, protocol ${PROTOCOL_VERSION}`,
+            "ok claude code: foxleash is registered",
+            `  Command: ${NODE_EXE}`,
+            `  Args: ${paths.program} mcp`,
+          ],
+        );
+        assert.deepEqual(launcher.calls, [
+          {
+            command: CMD,
+            args: ["/d", "/s", "/c", `""${paths.launcher}""`],
+            options: {
+              cwd: paths.folder,
+              env: { SystemRoot: "C:\\Windows", USERPROFILE: HOME },
+              stdio: ["pipe", "pipe", "ignore"],
+              windowsVerbatimArguments: true,
+              windowsHide: true,
+            },
+          },
+        ]);
+        assert.deepEqual(
+          tools.calls.filter(([command]) => command === CLAUDE),
+          [[CLAUDE, ["mcp", "get", "foxleash"]]],
+        );
+        assert.deepEqual(tools.icacls.slice(0, 3), [paths.folder, `${LOCAL}\\foxleash`, LOCAL]);
+      });
+    },
+  );
+
+  it("fails a key that names no manifest, and runs nothing it would name", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      for (const [value, names] of [
+        [undefined, "names no manifest"],
+        ["\\\\srv\\share\\foxleash.json", 'names "\\\\\\\\srv\\\\share\\\\foxleash.json"'],
+        ["foxleash.json", 'names "foxleash.json"'],
+      ] as const) {
+        const launcher = winSpawn("welcome");
+        const result = await winDoctor({
+          run: winTools({ registry: value }).run,
+          spawn: launcher.spawn,
+        });
+        assert.deepEqual(
+          section(result, [
+            "native host registry",
+            "native manifest",
+            "launcher",
+            "native host folder",
+          ]),
+          [`FAIL native manifest: ${KEY} ${names}; ${HINT}`],
+        );
+        assert.deepEqual(launcher.calls, []);
+      }
+    });
+  });
+
+  it("warns when the key names another manifest, and checks the one it names", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const other = "C:\\root\\other\\foxleash.json";
+      const result = await winDoctor({
+        run: winTools({ registry: other }).run,
+        spawn: winSpawn("welcome").spawn,
+      });
+      assert.deepEqual(section(result, ["native host registry", "native manifest"]), [
+        `warn native host registry: ${KEY} names ${other}, not ${paths.manifest}; ${HINT}`,
+        `FAIL native manifest: ${other} does not exist; ${HINT}`,
+      ]);
+    });
+  });
+
+  it("takes the manifest setup wrote in another letter case as its own", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const value = paths.manifest.replace("C:\\root", "c:\\ROOT");
+      const result = await winDoctor({
+        run: winTools({ registry: value }).run,
+        spawn: winSpawn("welcome").spawn,
+      });
+      assert.deepEqual(section(result, ["native host registry"]), [
+        `ok native host registry: ${KEY} names ${value}`,
+      ]);
+    });
+  });
+
+  for (const [name, given, resolved] of [
+    ["a relative path", "foxleash-host.bat", () => paths.launcher],
+    ["a path with forward slashes", "./foxleash-host.bat", () => paths.launcher],
+    ["a drive path", "C:\\root\\elsewhere.bat", () => "C:\\root\\elsewhere.bat"],
+    ["a program", "C:\\root\\elsewhere.EXE", () => "C:\\root\\elsewhere.EXE"],
+    ["a command script", "C:\\root\\elsewhere.cmd", () => "C:\\root\\elsewhere.cmd"],
+  ] as const) {
+    it(`runs the launcher of ${name}, as Firefox finds it`, LIMIT, async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        writeFileSync(resolved(), "");
+        rewriteWindowsManifest({ path: given });
+        const launcher = winSpawn("welcome");
+        await winDoctor({ run: winTools().run, spawn: launcher.spawn });
+        assert.equal(launcher.calls[0]?.args[3], `""${resolved()}""`);
+      });
+    });
+  }
+
+  for (const given of [
+    "\\\\srv\\share\\foxleash-host.bat",
+    "\\foxleash-host.bat",
+    "//srv/x.bat",
+    7,
+    "C:\\root\\notes.txt",
+    "foxleash-host.bat.txt",
+  ]) {
+    it(`runs no launcher for the path ${JSON.stringify(given)}`, LIMIT, async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        writeFileSync("C:\\root\\notes.txt", "");
+        rewriteWindowsManifest({ path: given });
+        const launcher = winSpawn("welcome");
+        const result = await winDoctor({ run: winTools().run, spawn: launcher.spawn });
+        assert.deepEqual(section(result, ["native manifest", "launcher"]), [
+          `FAIL native manifest: ${paths.manifest} has no usable path to the launcher; ${HINT}`,
+        ]);
+        assert.deepEqual(launcher.calls, []);
+      });
+    });
+  }
+
+  it("runs no launcher whose path cmd.exe would expand", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      writeFileSync("C:\\root\\100%\\x.bat", "");
+      rewriteWindowsManifest({ path: "C:\\root\\100%\\x.bat" });
+      const launcher = winSpawn("welcome");
+      const result = await winDoctor({ run: winTools().run, spawn: launcher.spawn });
+      assert.deepEqual(section(result, ["launcher"]), [
+        `FAIL launcher: cannot run C:\\root\\100%\\x.bat: its path holds "%"; ${HINT}`,
+      ]);
+      assert.deepEqual(launcher.calls, []);
+    });
+  });
+
+  it("reads no registry value and runs nothing without a plain SystemRoot", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const launcher = winSpawn("welcome");
+      const result = await winDoctor({
+        run: winTools().run,
+        spawn: launcher.spawn,
+        env: { USERPROFILE: HOME },
+      });
+      assert.deepEqual(section(result, ["native manifest", "launcher"]), [
+        `FAIL native manifest: ${KEY} names no manifest; ${HINT}`,
+      ]);
+      assert.deepEqual(launcher.calls, []);
+    });
+  });
+
+  for (const code of [9009, 3]) {
+    it(`names the missing Node.js for cmd.exe's exit code ${code}`, LIMIT, async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        const result = await winDoctor({ run: winTools().run, spawn: winSpawn(code).spawn });
+        assert.deepEqual(section(result, ["launcher"]), [
+          `FAIL launcher: ${paths.launcher} exited with code ${code} before answering, so the shell did not find what it runs: ${COMMAND}; ${HINT}`,
+        ]);
+      });
+    });
+  }
+
+  it("gives no cause for sh's exit code 127 on Windows", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const result = await winDoctor({ run: winTools().run, spawn: winSpawn(127).spawn });
+      assert.deepEqual(section(result, ["launcher"]), [
+        `FAIL launcher: ${paths.launcher} exited with code 127 before answering; ${HINT}`,
+      ]);
+    });
+  });
+
+  it(
+    "ends a launcher that does not answer with taskkill of its tree, then kill",
+    LIMIT,
+    async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        const events: string[] = [];
+        const tools = winTools({ events });
+        const launcher = winSpawn("silent", events);
+        const result = await winDoctor({ run: tools.run, spawn: launcher.spawn, timeouts: SHORT });
+        assert.deepEqual(section(result, ["launcher"]), [
+          `FAIL launcher: ${paths.launcher} did not answer within 0.3 s; ${HINT}`,
+        ]);
+        assert.deepEqual(events, ["taskkill /pid 4242 /t /f", "kill"]);
+        assert.deepEqual(
+          tools.calls.filter(([command]) => command === TASKKILL),
+          [[TASKKILL, ["/pid", "4242", "/t", "/f"]]],
+        );
+      });
+    },
+  );
+
+  it(
+    "runs no taskkill once cmd.exe has exited, whatever still holds its output",
+    LIMIT,
+    async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        const events: string[] = [];
+        const tools = winTools({ events });
+        const launcher = winSpawn("exited", events);
+        const result = await winDoctor({ run: tools.run, spawn: launcher.spawn, timeouts: SHORT });
+        assert.deepEqual(section(result, ["launcher"]), [
+          `FAIL launcher: ${paths.launcher} did not answer within 0.3 s; ${HINT}`,
+        ]);
+        assert.deepEqual(events, ["kill"]);
+        assert.deepEqual(
+          tools.calls.filter(([command]) => command === TASKKILL),
+          [],
+        );
+      });
+    },
+  );
+
+  it("kills nothing more once taskkill has ended the launcher", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const events: string[] = [];
+      const launcher = winSpawn("silent", events);
+      const tools = winTools({ events, onTaskkill: launcher.end });
+      const result = await winDoctor({ run: tools.run, spawn: launcher.spawn, timeouts: SHORT });
+      assert.deepEqual(section(result, ["launcher"]), [
+        `FAIL launcher: ${paths.launcher} did not answer within 0.3 s; ${HINT}`,
+      ]);
+      // A kill would come after taskkill settles, which can be after doctor ended.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(events, ["taskkill /pid 4242 /t /f"]);
+    });
+  });
+
+  it("warns when the launcher is not the one setup writes now", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      writeFileSync(
+        paths.launcher,
+        windowsLauncherScript("D:\\old\\node.exe", paths.program, paths.folder),
+      );
+      const result = await winDoctor({ run: winTools().run, spawn: winSpawn("welcome").spawn });
+      assert.deepEqual(section(result, ["launcher"]).slice(1), [
+        `warn launcher: the launcher runs "D:\\old\\node.exe" "%~dp0foxleash.mjs" host; ${HINT} to switch`,
+      ]);
+    });
+  });
+
+  it("names npx.cmd in the update a stale launcher's host needs", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const result = await winDoctor({ run: winTools().run, spawn: winSpawn("old").spawn });
+      assert.ok(
+        section(result, ["launcher"])[1]?.includes(
+          "update Foxleash with `npx.cmd foxleash@latest setup`",
+        ),
+        result.lines.join("\n"),
+      );
+    });
+  });
+
+  it("names npx.cmd with the exact version once npm answered", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const result = await winDoctor({
+        run: winTools({ registry: undefined }).run,
+        spawn: winSpawn("welcome").spawn,
+        ...newest(VERSION),
+      });
+      assert.deepEqual(section(result, ["native manifest"]), [
+        `FAIL native manifest: ${KEY} names no manifest; run npx.cmd foxleash@${VERSION} setup`,
+      ]);
+    });
+  });
+
+  it(
+    "fails a native host folder open to another account, and runs no launcher",
+    LIMIT,
+    async () => {
+      await inWindowsRoot(async () => {
+        await setUp();
+        const dacls = { [`${LOCAL}\\foxleash`]: `${WIN_PRIVATE}(A;OICI;FA;;;BU)` };
+        const launcher = winSpawn("welcome");
+        const result = await winDoctor({ run: winTools({ dacls }).run, spawn: launcher.spawn });
+        assert.deepEqual(section(result, ["native host folder", "launcher"]), [
+          `FAIL native host folder: ${LOCAL}\\foxleash is open to other accounts (BU); another account could replace the launcher Firefox runs`,
+        ]);
+        assert.deepEqual(launcher.calls, []);
+      });
+    },
+  );
+
+  it("checks the folder of a launcher the manifest names elsewhere", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      mkdirSync("C:\\root\\shared");
+      writeFileSync("C:\\root\\shared\\x.bat", "");
+      rewriteWindowsManifest({ path: "C:\\root\\shared\\x.bat" });
+      const dacls = { "C:\\root\\shared": `${WIN_PRIVATE}(A;OICI;FA;;;BU)` };
+      const tools = winTools({ dacls });
+      const launcher = winSpawn("welcome");
+      const result = await winDoctor({ run: tools.run, spawn: launcher.spawn });
+      assert.deepEqual(section(result, ["native host folder", "launcher"]), [
+        "FAIL native host folder: C:\\root\\shared is open to other accounts (BU); another account could replace the launcher Firefox runs",
+      ]);
+      assert.deepEqual(launcher.calls, []);
+      assert.deepEqual(tools.icacls.slice(0, 5), [
+        paths.folder,
+        `${LOCAL}\\foxleash`,
+        LOCAL,
+        `${HOME}\\AppData`,
+        "C:\\root\\shared",
+      ]);
+    });
+  });
+
+  it("checks the folders setup checks between the profile and LOCALAPPDATA", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const dacls = { [`${HOME}\\AppData`]: `${WIN_PRIVATE}(A;;FA;;;BU)` };
+      const launcher = winSpawn("welcome");
+      const result = await winDoctor({ run: winTools({ dacls }).run, spawn: launcher.spawn });
+      assert.deepEqual(section(result, ["native host folder", "launcher"]), [
+        `FAIL native host folder: ${HOME}\\AppData is open to other accounts (BU); another account could replace the launcher Firefox runs`,
+      ]);
+      assert.deepEqual(launcher.calls, []);
+    });
+  });
+
+  it("warns for a native host folder it cannot check, with no ok line", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const dacls = { [LOCAL]: "D:(X;;FA;;;BU)" };
+      const result = await winDoctor({
+        run: winTools({ dacls }).run,
+        spawn: winSpawn("welcome").spawn,
+      });
+      assert.deepEqual(section(result, ["native host folder"]), [
+        `warn native host folder: could not check who can open ${LOCAL}: the folder's access list has an entry of type X`,
+      ]);
+    });
+  });
+
+  it("warns for each AutoRun that is set and not blank", LIMIT, async () => {
+    await inWindowsRoot(async () => {
+      await setUp();
+      const long = "x".repeat(201);
+      const autoRun = {
+        "HKCU\\Software\\Microsoft\\Command Processor": "echo hi",
+        "HKLM\\Software\\Microsoft\\Command Processor": long,
+      };
+      const tools = winTools({ autoRun });
+      const result = await winDoctor({ run: tools.run, spawn: winSpawn("welcome").spawn });
+      const tail =
+        "each time cmd.exe starts, also before the Foxleash launcher, and anything it prints breaks Firefox's connection to the host";
+      assert.deepEqual(section(result, ["cmd AutoRun", "claude code"]), [
+        `warn cmd AutoRun: HKCU\\Software\\Microsoft\\Command Processor AutoRun runs echo hi ${tail}`,
+        `warn cmd AutoRun: HKLM\\Software\\Microsoft\\Command Processor AutoRun runs ${"x".repeat(200)}... ${tail}`,
+        "ok claude code: foxleash is registered",
+        `  Command: ${NODE_EXE}`,
+        `  Args: ${paths.program} mcp`,
+      ]);
+      const blank = winTools({
+        autoRun: {
+          "HKCU\\Software\\Microsoft\\Command Processor": "  ",
+          "HKLM\\Software\\Microsoft\\Command Processor": "y".repeat(200),
+        },
+      });
+      const blankRun = await winDoctor({ run: blank.run, spawn: winSpawn("welcome").spawn });
+      assert.deepEqual(section(blankRun, ["cmd AutoRun"]), [
+        `warn cmd AutoRun: HKLM\\Software\\Microsoft\\Command Processor AutoRun runs ${"y".repeat(200)} ${tail}`,
+      ]);
+      assert.deepEqual(
+        blank.calls.filter(([, args]) => args[0] === "query"),
+        [
+          [
+            "C:\\Windows\\System32\\reg.exe",
+            ["query", "HKCU\\Software\\Microsoft\\Command Processor", "/v", "AutoRun"],
+          ],
+          [
+            "C:\\Windows\\System32\\reg.exe",
+            ["query", "HKLM\\Software\\Microsoft\\Command Processor", "/v", "AutoRun"],
+          ],
+        ],
+      );
+    });
+  });
+
+  async function setUp(): Promise<void> {
+    mkdirSync(HOME);
+    mkdirSync(LOCAL);
+    mkdirSync("C:\\root\\bin");
+    writeFileSync(CLAUDE, "");
+    const bundle = path.join(privateDir(), "foxleash.mjs");
+    writeFileSync(bundle, "");
+    const code = await install({
+      ...quiet(),
+      home: HOME,
+      system: WIN,
+      node: NODE_EXE,
+      program: { kind: "bundle", file: bundle },
+      run: winTools().run,
+      env: ENV,
+    });
+    assert.equal(code, 0);
+  }
+
+  function rewriteWindowsManifest(changes: Record<string, unknown>): void {
+    const value: unknown = JSON.parse(readFileSync(paths.manifest, "utf8"));
+    assert.ok(typeof value === "object" && value !== null);
+    writeFileSync(paths.manifest, JSON.stringify({ ...value, ...changes }));
+  }
+
+  async function winDoctor(overrides: Partial<PipeDoctorOptions>): Promise<Result> {
+    const chunks: string[] = [];
+    const out = new Writable({
+      write(chunk: unknown, _encoding, callback) {
+        chunks.push(String(chunk));
+        callback();
+      },
+    });
+    const code = await doctor({
+      home: HOME,
+      system: WIN,
+      pipe: { ...resolveHostFilesDir(HOME), endpoint },
+      env: ENV,
+      version: VERSION,
+      node: NODE_EXE,
+      main: paths.program,
+      setupCommand: "npx.cmd foxleash setup",
+      run: winTools().run,
+      spawn: () => assert.fail("no launcher to run"),
+      out,
+      ...overrides,
+    });
+    const lines = chunks.join("").slice(0, -1).split("\n");
+    assertShape(lines, code);
+    return { code, lines };
+  }
+
+  /** whoami.exe, icacls.exe, reg.exe, taskkill.exe and claude.exe as on a Windows that is set up. */
+  function winTools(
+    fakes: {
+      registry?: string | undefined;
+      dacls?: Record<string, string>;
+      autoRun?: Record<string, string>;
+      events?: string[];
+      onTaskkill?: () => void;
+    } = {},
+  ): { run: Run; calls: [string, readonly string[]][]; icacls: string[] } {
+    const calls: [string, readonly string[]][] = [];
+    const icacls: string[] = [];
+    const registry = "registry" in fakes ? fakes.registry : paths.manifest;
+    const failed: RunResult = { status: "failed", code: 1, stdout: "", stderr: "" };
+    const run: Run = async (command, args) => {
+      if (command === WHOAMI) {
+        return { status: "ok", code: 0, stdout: `"pc\\user","${USER_SID}"\r\n`, stderr: "" };
+      }
+      if (command === "C:\\Windows\\System32\\icacls.exe") {
+        const folder = args[0] ?? "";
+        icacls.push(folder);
+        const dacl = fakes.dacls?.[folder] ?? WIN_PRIVATE;
+        writeFileSync(args[2] ?? "", Buffer.from(`${folder}\r\n${dacl}\r\n`, "utf16le"));
+        return { status: "ok", code: 0, stdout: "", stderr: "" };
+      }
+      calls.push([command, args]);
+      if (command === TASKKILL) {
+        fakes.events?.push(`taskkill ${args.join(" ")}`);
+        fakes.onTaskkill?.();
+        // taskkill returns once the tree has ended.
+        await new Promise((resolve) => setImmediate(resolve));
+        return { status: "ok", code: 0, stdout: "", stderr: "" };
+      }
+      if (command === CLAUDE) {
+        return claudeOk(NODE_EXE, paths.program);
+      }
+      if (args[0] === "export") {
+        if (registry === undefined) {
+          return failed;
+        }
+        const text = `Windows Registry Editor Version 5.00\r\n\r\n[${KEY}]\r\n@="${registry.replaceAll("\\", "\\\\")}"\r\n\r\n`;
+        writeFileSync(args[2] ?? "", Buffer.from(text, "utf16le"));
+        return { status: "ok", code: 0, stdout: "", stderr: "" };
+      }
+      if (args[0] === "query") {
+        const value = fakes.autoRun?.[args[1] ?? ""];
+        return value === undefined
+          ? failed
+          : {
+              status: "ok",
+              code: 0,
+              stdout: `\r\n${args[1]}\r\n    AutoRun    REG_SZ    ${value}\r\n\r\n`,
+              stderr: "",
+            };
+      }
+      return { status: "ok", code: 0, stdout: "", stderr: "" };
+    };
+    return { run, calls, icacls };
+  }
+});
+
+/**
+ * A spawn whose child is made here, not started: it answers a welcome (or an old host's), exits
+ * with a code at once, or stays silent until killed (`exited`: having exited, as when a grandchild
+ * holds its output). Off Windows no real child can exit with 9009.
+ */
+function winSpawn(
+  behaviour: "welcome" | "old" | "silent" | "exited" | number,
+  events: string[] = [],
+): { spawn: Spawn; calls: Omit<SpawnCall, "child">[]; end: () => void } {
+  const calls: Omit<SpawnCall, "child">[] = [];
+  let ended: (() => void) | undefined;
+  const fake: Spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const child = Object.assign(new ChildProcess(), {
+      pid: 4242,
+      exitCode: behaviour === "exited" ? 0 : null,
+      stdin,
+      stdout,
+      stderr: null,
+      stdio: [stdin, stdout, null, undefined, undefined] satisfies [
+        Writable,
+        Readable,
+        null,
+        undefined,
+        undefined,
+      ],
+    });
+    const close = (code: number | null, signal: NodeJS.Signals | null): void => {
+      setImmediate(() => child.emit("close", code, signal));
+    };
+    // As taskkill ends the tree: the child closes with code 1.
+    ended = () => close(1, null);
+    child.kill = (signal?: NodeJS.Signals | number): boolean => {
+      events.push("kill");
+      close(null, typeof signal === "string" ? signal : "SIGTERM");
+      return true;
+    };
+    if (typeof behaviour === "number") {
+      close(behaviour, null);
+    } else if (behaviour !== "silent" && behaviour !== "exited") {
+      const protocol = behaviour === "old" ? 1 : PROTOCOL_VERSION;
+      stdin.once("data", () =>
+        stdout.write(encodeFrame(JSON.stringify(launcherWelcome(protocol)))),
+      );
+      stdin.on("finish", () => close(0, null));
+    }
+    return child;
+  };
+  return { spawn: fake, calls, end: () => ended?.() };
+}
 
 function newest(version: string): Partial<PipeDoctorOptions> {
   return { newestRelease: async (): Promise<NewestRelease> => ({ ok: true, version }) };
@@ -2147,6 +2750,7 @@ function quiet(): {
   launch: Launch;
   out: Writable;
   uid: number;
+  env: NodeJS.ProcessEnv;
   version: string;
 } {
   return {
@@ -2157,6 +2761,7 @@ function quiet(): {
     launch: async () => assert.fail("launch called"),
     out: new Writable({ write: (_chunk, _encoding, callback) => callback() }),
     uid,
+    env: {},
     version: VERSION,
   };
 }

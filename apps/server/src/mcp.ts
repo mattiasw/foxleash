@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Bridge, bridgePlace, type HostPlace } from "./bridge.ts";
+import { resolveHostFilesDir } from "./host-files.ts";
 import { instructions } from "./instructions.ts";
 import { createLog, type Log } from "./log.ts";
 import { type Platform, SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
@@ -57,7 +58,9 @@ export async function mcpCommand(proc: McpProcess, readOsHome?: () => string): P
     stdout: proc.stdout,
     env: proc.env,
     system: supported.system,
-    uid: supported.uid,
+    ...(supported.uid === undefined
+      ? { pipe: resolveHostFilesDir(supported.system.osHome) }
+      : { uid: supported.uid }),
     log,
     cwd: startingFolder(() => proc.cwd()),
     home: homedir(),

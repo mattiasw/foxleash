@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { after, describe, it } from "node:test";
@@ -14,6 +14,7 @@ import { createMcpServer, type McpProcess, mcpCommand, runMcp } from "./mcp.ts";
 import type { Platform, System } from "./platform.ts";
 import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
 import { TEMP_ROOT } from "./testing/temp-root.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
 import { UNTRUSTED_FRAME } from "./tools.ts";
 import { SERVER_VERSION } from "./version.ts";
 
@@ -400,6 +401,37 @@ describe("mcpCommand", () => {
     assert.equal(proc.text(), "");
   });
 
+  it("reaches hosts through the runtime folder under the OS home on Windows", {
+    ...LIMIT,
+    skip: OFF_WINDOWS,
+  }, async () => {
+    await inWindowsRoot(async () => {
+      // A file where the runtime folder should be: only the named-pipe kind reads it.
+      writeFileSync("C:\\root\\home\\AppData\\Local\\foxleash", "");
+      const cwd = process.cwd();
+      const proc = fakeProcess({ FOXLEASH_UPLOAD_DIRS: cwd }, false, () => cwd, "win32");
+      const done = mcpCommand(proc, () => "C:\\root\\home");
+      const out = lineQueue(proc.stdout, 2000);
+      const write = (message: unknown): void => {
+        proc.stdin.write(`${JSON.stringify(message)}\n`);
+      };
+      write(initializeRequest());
+      assert.equal((await out.next()).id, 1);
+      write({ jsonrpc: "2.0", method: "notifications/initialized" });
+      write({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tabs_list" } });
+      const result = field(await out.next(), "result");
+      assert.equal(field(result, "isError"), true);
+      assert.ok(
+        JSON.stringify(result).includes(
+          "The Foxleash runtime folder C:\\\\root\\\\home\\\\AppData\\\\Local\\\\foxleash is not a directory",
+        ),
+        JSON.stringify(result),
+      );
+      proc.stdin.end();
+      assert.equal(await done, 0);
+    });
+  });
+
   it("serves when the folder it was started in is gone", LIMIT, async () => {
     const proc = fakeProcess(privateBase().env, true, () => {
       throw errnoError("ENOENT");
@@ -414,14 +446,17 @@ describe("mcpCommand", () => {
   });
 
   for (const [name, withUid, platform] of [
-    ["Windows", false, "win32"],
+    ["AIX", false, "aix"],
     ["FreeBSD, which has getuid", true, "freebsd"],
     ["Linux without getuid", false, "linux"],
   ] as const) {
     it(`refuses to run on ${name}`, LIMIT, async () => {
       const proc = fakeProcess(privateBase().env, withUid, () => root, platform);
       assert.equal(await mcpCommand(proc, unreadOsHome), 1);
-      assert.equal(proc.text(), "foxleash mcp: The Foxleash MCP server runs on Linux and macOS.\n");
+      assert.equal(
+        proc.text(),
+        "foxleash mcp: The Foxleash MCP server runs on Linux, macOS and Windows.\n",
+      );
     });
   }
 
@@ -464,7 +499,9 @@ describe("mcpCommand", () => {
   });
 });
 
-describe("foxleash mcp", { skip: PIPES && "the platform gate refuses Windows" }, () => {
+describe("foxleash mcp", {
+  skip: PIPES && "a child MCP server would read the account's real runtime folder",
+}, () => {
   it("speaks only MCP on stdout and exits 0 when stdin ends", CHILD_LIMIT, async () => {
     const home = mkdtempSync(path.join(TEMP_ROOT, "foxleash-test-"));
     try {

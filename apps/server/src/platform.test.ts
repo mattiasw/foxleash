@@ -5,7 +5,9 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import {
   applicationSupport,
+  asciiLower,
   homesDiffer,
+  localAppDataOf,
   runningSystem,
   SUPPORTED_SYSTEMS,
   supportedSystem,
@@ -21,7 +23,7 @@ after(() => {
 
 describe("supportedSystem", () => {
   it("accepts Linux with getuid, without reading the OS home", () => {
-    assert.deepEqual(supportedSystem({ platform: "linux", getuid: () => 1000 }, unread), {
+    assert.deepEqual(supportedSystem({ platform: "linux", env: {}, getuid: () => 1000 }, unread), {
       system: { platform: "linux" },
       uid: 1000,
     });
@@ -29,7 +31,7 @@ describe("supportedSystem", () => {
 
   it("accepts macOS with getuid, with the OS home it reads", () => {
     assert.deepEqual(
-      supportedSystem({ platform: "darwin", getuid: () => 501 }, () => "/Users/a"),
+      supportedSystem({ platform: "darwin", env: {}, getuid: () => 501 }, () => "/Users/a"),
       {
         system: { platform: "darwin", osHome: "/Users/a" },
         uid: 501,
@@ -38,10 +40,10 @@ describe("supportedSystem", () => {
   });
 
   for (const [name, proc] of [
-    ["Windows", { platform: "win32" }],
-    ["FreeBSD, which has getuid", { platform: "freebsd", getuid: () => 1001 }],
-    ["Linux without getuid", { platform: "linux" }],
-    ["macOS without getuid", { platform: "darwin" }],
+    ["AIX", { platform: "aix", env: {} }],
+    ["FreeBSD, which has getuid", { platform: "freebsd", env: {}, getuid: () => 1001 }],
+    ["Linux without getuid", { platform: "linux", env: {} }],
+    ["macOS without getuid", { platform: "darwin", env: {} }],
   ] as const) {
     it(`refuses ${name}`, () => {
       assert.equal(supportedSystem(proc, unread), undefined);
@@ -51,7 +53,7 @@ describe("supportedSystem", () => {
   for (const osHome of ["", "Users/a", "./a"]) {
     it(`throws for the macOS OS home ${JSON.stringify(osHome)}`, () => {
       assert.throws(
-        () => supportedSystem({ platform: "darwin", getuid: () => 501 }, () => osHome),
+        () => supportedSystem({ platform: "darwin", env: {}, getuid: () => 501 }, () => osHome),
         {
           message: `your account's home folder ${JSON.stringify(osHome)} is not an absolute path`,
         },
@@ -60,18 +62,73 @@ describe("supportedSystem", () => {
   }
 
   it("reads the account's home folder by default on macOS", { skip: POSIX_PATHS }, () => {
-    const supported = supportedSystem({ platform: "darwin", getuid: () => 501 });
+    const supported = supportedSystem({ platform: "darwin", env: {}, getuid: () => 501 });
     assert.deepEqual(supported?.system, { platform: "darwin", osHome: userInfo().homedir });
   });
 });
 
 describe("runningSystem", () => {
   it("is this process's system", () => {
+    const osHome = userInfo().homedir;
     const expected =
       process.platform === "darwin"
-        ? { platform: "darwin", osHome: userInfo().homedir }
-        : { platform: "linux" };
+        ? { platform: "darwin", osHome }
+        : process.platform === "win32"
+          ? { platform: "win32", osHome, localAppData: localAppDataOf(process.env, osHome) }
+          : { platform: "linux" };
     assert.deepEqual(runningSystem(), expected);
+  });
+});
+
+describe("supportedSystem on Windows", () => {
+  const LOCAL = "C:\\Users\\a\\AppData\\Local";
+
+  it("accepts Windows without getuid, with the OS home it reads and no uid", () => {
+    const env = { LOCALAPPDATA: "C:\\Users\\a\\Local Data" };
+    assert.deepEqual(
+      supportedSystem({ platform: "win32", env }, () => "C:\\Users\\a"),
+      { system: { platform: "win32", osHome: "C:\\Users\\a", localAppData: env.LOCALAPPDATA } },
+    );
+  });
+
+  for (const osHome of ["", "Users\\a", "\\Users\\a", "\\\\srv\\home\\a", "C:Users"]) {
+    it(`throws for the Windows OS home ${JSON.stringify(osHome)}`, () => {
+      assert.throws(() => supportedSystem({ platform: "win32", env: {} }, () => osHome), {
+        message: `your account's home folder ${JSON.stringify(osHome)} is not an absolute path`,
+      });
+    });
+  }
+
+  it("keeps a LOCALAPPDATA inside the OS home, in any letter case", () => {
+    for (const value of [LOCAL, "c:\\users\\A\\AppData\\Local", "C:\\Users\\a\\x"]) {
+      assert.equal(localAppDataOf({ LOCALAPPDATA: value }, "C:\\Users\\a"), value);
+    }
+  });
+
+  for (const [name, value] of [
+    ["unset", undefined],
+    ["empty", ""],
+    ["relative", "AppData\\Local"],
+    ["rooted without a drive", "\\Users\\a\\AppData\\Local"],
+    ["forward-slashed", "C:/Users/a/AppData/Local"],
+    ["holding ..", "C:\\Users\\a\\..\\b\\AppData\\Local"],
+    ["with a doubled separator", "C:\\Users\\a\\\\AppData\\Local"],
+    ["outside the OS home", "D:\\shared\\Local"],
+    ["a sibling sharing its prefix", "C:\\Users\\ab\\AppData\\Local"],
+    ["the OS home itself", "C:\\Users\\a"],
+    ["the OS home with a Kelvin sign for its k", "C:\\Users\\\u212A\\AppData\\Local"],
+  ] as const) {
+    it(`falls back to the OS home's AppData\\Local for a LOCALAPPDATA ${name}`, () => {
+      const osHome = name.includes("Kelvin") ? "C:\\Users\\k" : "C:\\Users\\a";
+      const env = value === undefined ? {} : { LOCALAPPDATA: value };
+      assert.equal(localAppDataOf(env, osHome), `${osHome}\\AppData\\Local`);
+    });
+  }
+});
+
+describe("asciiLower", () => {
+  it("lower-cases ASCII letters and nothing else", () => {
+    assert.equal(asciiLower("C:\\USERS\\\u212A\u00C9z"), "c:\\users\\\u212A\u00C9z");
   });
 });
 
@@ -114,7 +171,7 @@ describe("homesDiffer", () => {
 
 describe("SUPPORTED_SYSTEMS", () => {
   it("names the systems Foxleash runs on", () => {
-    assert.equal(SUPPORTED_SYSTEMS, "Linux and macOS");
+    assert.equal(SUPPORTED_SYSTEMS, "Linux, macOS and Windows");
   });
 });
 

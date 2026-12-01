@@ -13,20 +13,48 @@ import type { Run, RunResult } from "./run-command.ts";
 interface RunCall {
   command: string;
   args: readonly string[];
-  options: { timeoutMs: number };
+  options: { timeoutMs: number; windowsVerbatimArguments?: boolean; env?: NodeJS.ProcessEnv };
 }
 
+const LINUX = { platform: "linux", env: {} } as const;
 const NO_VERSION = { ok: false, reason: "npm's answer names no release version" };
 
 describe("newestRelease", () => {
   it("asks npm view for the dist-tags, without retries, within 15 s", async () => {
     const fake = fakeRun(answer('{"latest":"0.7.0","next":"0.8.0"}'));
-    assert.deepEqual(await newestRelease(fake.run), { ok: true, version: "0.7.0" });
+    assert.deepEqual(await newestRelease(fake.run, LINUX), { ok: true, version: "0.7.0" });
     assert.deepEqual(fake.calls, [
       {
         command: "npm",
         args: ["view", "foxleash", "dist-tags", "--json", "--fetch-retries=0"],
         options: { timeoutMs: 15_000 },
+      },
+    ]);
+  });
+
+  it("finds npm.cmd on PATH on Windows and runs it through cmd.exe", async () => {
+    const fake = fakeRun(answer('{"latest":"0.7.0"}'));
+    const env = { SystemRoot: "C:\\Windows", Path: "C:\\nodejs" };
+    const result = await newestRelease(fake.run, {
+      platform: "win32",
+      env,
+      isFile: (file) => file === "C:\\nodejs\\npm.cmd",
+    });
+    assert.deepEqual(result, { ok: true, version: "0.7.0" });
+    assert.deepEqual(fake.calls, [
+      {
+        command: "C:\\Windows\\System32\\cmd.exe",
+        args: [
+          "/d",
+          "/s",
+          "/c",
+          '""C:\\nodejs\\npm.cmd" "view" "foxleash" "dist-tags" "--json" "--fetch-retries=0""',
+        ],
+        options: {
+          timeoutMs: 15_000,
+          windowsVerbatimArguments: true,
+          env: { ...env, NoDefaultCurrentDirectoryInExePath: "1" },
+        },
       },
     ]);
   });
@@ -42,7 +70,7 @@ describe("newestRelease", () => {
   ];
   for (const [name, result, reason] of failures) {
     it(`reports ${name}`, async () => {
-      assert.deepEqual(await newestRelease(fakeRun(result).run), { ok: false, reason });
+      assert.deepEqual(await newestRelease(fakeRun(result).run, LINUX), { ok: false, reason });
     });
   }
 
@@ -50,7 +78,7 @@ describe("newestRelease", () => {
     const run: Run = async () => {
       throw Object.assign(new Error("spawn ELOOP"), { code: "ELOOP" });
     };
-    assert.deepEqual(await newestRelease(run), {
+    assert.deepEqual(await newestRelease(run, LINUX), {
       ok: false,
       reason: "npm could not be started",
     });
@@ -72,13 +100,13 @@ describe("newestRelease", () => {
   ];
   for (const [name, stdout] of unreadable) {
     it(`refuses ${name}`, async () => {
-      assert.deepEqual(await newestRelease(fakeRun(answer(stdout)).run), NO_VERSION);
+      assert.deepEqual(await newestRelease(fakeRun(answer(stdout)).run, LINUX), NO_VERSION);
     });
   }
 
   it("accepts 64 characters", async () => {
     const latest = "1".repeat(64);
-    assert.deepEqual(await newestRelease(fakeRun(answer(JSON.stringify({ latest }))).run), {
+    assert.deepEqual(await newestRelease(fakeRun(answer(JSON.stringify({ latest }))).run, LINUX), {
       ok: true,
       version: latest,
     });
@@ -91,7 +119,7 @@ describe("newestRelease", () => {
         configurable: true,
         writable: true,
       });
-      assert.deepEqual(await newestRelease(fakeRun(answer("{}")).run), NO_VERSION);
+      assert.deepEqual(await newestRelease(fakeRun(answer("{}")).run, LINUX), NO_VERSION);
     } finally {
       Reflect.deleteProperty(Object.prototype, "latest");
     }
@@ -100,19 +128,19 @@ describe("newestRelease", () => {
 
 describe("the commands", () => {
   it("pins the version", () => {
-    assert.equal(pinnedCommand("0.7.0", "setup"), "npx foxleash@0.7.0 setup");
+    assert.equal(pinnedCommand("0.7.0", "setup", "linux"), "npx foxleash@0.7.0 setup");
   });
 
   it("puts the override right after npx", () => {
     assert.equal(
-      overrideCommand("0.7.0", "doctor"),
+      overrideCommand("0.7.0", "doctor", "linux"),
       "npx --min-release-age=0 foxleash@0.7.0 doctor",
     );
   });
 
   it("names the pinned command and both overrides in one fragment", () => {
     assert.equal(
-      withOverride("0.7.0", "setup"),
+      withOverride("0.7.0", "setup", "linux"),
       "`npx foxleash@0.7.0 setup` (to skip an npm release-age limit: " +
         "`npx --min-release-age=0 foxleash@0.7.0 setup`, or with `before` set, " +
         "`npx --before=2099-01-01 foxleash@0.7.0 setup`)",
@@ -120,7 +148,7 @@ describe("the commands", () => {
   });
 
   it("says that the program is older, why, and how to get the newest", () => {
-    assert.deepEqual(olderRelease("0.6.0", "0.7.0", ["setup", "doctor"]), [
+    assert.deepEqual(olderRelease("0.6.0", "0.7.0", ["setup", "doctor"], "linux"), [
       "Foxleash 0.6.0 is older than the newest release, 0.7.0. npx runs an older release when your npm configuration has a release-age limit (min-release-age or before) and the newest release is younger than it. To get 0.7.0 now, which skips your limit for Foxleash, run:",
       "npx --min-release-age=0 foxleash@0.7.0 setup",
       "npx --min-release-age=0 foxleash@0.7.0 doctor",
@@ -128,12 +156,30 @@ describe("the commands", () => {
     ]);
   });
 
+  it("runs npx.cmd on Windows, in the same shapes", () => {
+    assert.equal(pinnedCommand("0.7.0", "doctor", "win32"), "npx.cmd foxleash@0.7.0 doctor");
+    assert.equal(
+      overrideCommand("0.7.0", "setup", "win32"),
+      "npx.cmd --min-release-age=0 foxleash@0.7.0 setup",
+    );
+    assert.equal(
+      withOverride("0.7.0", "setup", "win32"),
+      "`npx.cmd foxleash@0.7.0 setup` (to skip an npm release-age limit: " +
+        "`npx.cmd --min-release-age=0 foxleash@0.7.0 setup`, or with `before` set, " +
+        "`npx.cmd --before=2099-01-01 foxleash@0.7.0 setup`)",
+    );
+    assert.deepEqual(olderRelease("0.6.0", "0.7.0", ["setup", "doctor"], "win32").slice(1, 3), [
+      "npx.cmd --min-release-age=0 foxleash@0.7.0 setup",
+      "npx.cmd --min-release-age=0 foxleash@0.7.0 doctor",
+    ]);
+  });
+
   it("writes no em or en dash", () => {
     const texts = [
-      pinnedCommand("1", "s"),
-      overrideCommand("1", "s"),
-      withOverride("1", "s"),
-      ...olderRelease("1", "2", ["s"]),
+      pinnedCommand("1", "s", "linux"),
+      overrideCommand("1", "s", "linux"),
+      withOverride("1", "s", "linux"),
+      ...olderRelease("1", "2", ["s"], "linux"),
     ];
     for (const text of texts) {
       assert.doesNotMatch(text, /[\u2013\u2014]/);

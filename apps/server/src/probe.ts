@@ -9,6 +9,7 @@ import type {
   ProbeResult,
 } from "@foxleash/protocol";
 import { Bridge, BridgeError, bridgePlace, HostError, type HostPlace } from "./bridge.ts";
+import { resolveHostFilesDir } from "./host-files.ts";
 import { createLog, type Log } from "./log.ts";
 import { SUPPORTED_SYSTEMS, type System, supportedSystem } from "./platform.ts";
 import { type PageReport, type ProbeReport, renderJson, renderMarkdown } from "./probe-report.ts";
@@ -86,7 +87,9 @@ export async function probeCommand(
     ...options,
     env: proc.env,
     system: supported.system,
-    uid: supported.uid,
+    ...(supported.uid === undefined
+      ? { pipe: resolveHostFilesDir(supported.system.osHome) }
+      : { uid: supported.uid }),
     cwd: proc.cwd(),
     now: () => new Date(),
   });

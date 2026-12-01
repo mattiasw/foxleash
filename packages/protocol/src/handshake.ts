@@ -83,7 +83,26 @@ export function versionsOf(part: PartInfo): string {
 }
 
 /** The command that updates the Foxleash program to the latest release. */
-export const UPDATE_COMMAND = "npx foxleash@latest setup";
+export const UPDATE_COMMAND = updateCommandFor(undefined);
+
+/**
+ * `npx <args>`, or `npx.cmd <args>` on Windows: PowerShell's default execution policy refuses
+ * npx.ps1, and npx.cmd runs in PowerShell and Command Prompt alike. `os` is `process.platform`
+ * or `runtime.getPlatformInfo().os`, undefined when not known.
+ */
+export function npxCommand(os: string | undefined, args: string): string {
+  return `${os === "win32" || os === "win" ? "npx.cmd" : "npx"} ${args}`;
+}
+
+/** The command that installs the Foxleash program, as run on `os` (see `npxCommand`). */
+export function setupCommandFor(os: string | undefined): string {
+  return npxCommand(os, "foxleash setup");
+}
+
+/** The command that updates the Foxleash program to the latest release, as run on `os`. */
+export function updateCommandFor(os: string | undefined): string {
+  return npxCommand(os, "foxleash@latest setup");
+}
 
 /** The add-on's page on Firefox Add-ons. */
 export const ADDON_PAGE_URL = "https://addons.mozilla.org/firefox/addon/foxleash/";

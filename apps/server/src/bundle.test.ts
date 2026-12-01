@@ -30,8 +30,10 @@ const REAL_LIBRARY =
   process.platform === "darwin"
     ? "the native manifest on macOS is under the real account's Library, not HOME"
     : false;
-// The program's commands refuse Windows; only its usage runs there.
-const GATED = process.platform === "win32" && "the platform gate refuses Windows";
+// The program's setup and doctor would act on the real account on Windows; only its usage runs there.
+const GATED =
+  process.platform === "win32" &&
+  "the bundle's setup and doctor would write this account's registry";
 const LIMIT = { timeout: 30_000 };
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const dirs: string[] = [];

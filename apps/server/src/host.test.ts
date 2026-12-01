@@ -29,6 +29,7 @@ import {
 import { createMcpAuth } from "./pipe-auth.ts";
 import { testEndpoint } from "./testing/fake-host.ts";
 import { TEMP_ROOT } from "./testing/temp-root.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface LogLine {
@@ -98,6 +99,8 @@ const TIMEOUT_SENTENCE = `The extension did not answer within ${Math.round(REQUE
 const CLOSED_SENTENCE = "Firefox closed the connection to the Foxleash native host.";
 const SOCKET_FRAME_LIMIT = NATIVE_MESSAGE_LIMIT + 64 * 1024;
 const LIMIT = { timeout: 3000 };
+// The update the host names runs on the machine it runs on.
+const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
 const CHILD_LIMIT = { timeout: 15_000 };
 const WAIT_MS = 1000;
 // unlink(2) of a folder fails with EISDIR on Linux and EPERM on macOS.
@@ -752,7 +755,7 @@ describe("runHost, socket side", () => {
       `The Foxleash native host (version ${VERSION}, protocol ${PROTOCOL_VERSION}) is older ` +
       `than the Foxleash extension (version ${EXTENSION_VERSION}, protocol ${PROTOCOL_VERSION + 2}, ` +
       `which works with protocol ${PROTOCOL_VERSION + 1} and later): Firefox is still running ` +
-      "the old native host, so update Foxleash with `npx foxleash@latest setup` if " +
+      `the old native host, so update Foxleash with \`${NPX} foxleash@latest setup\` if ` +
       "you have not yet and then restart Firefox.";
     const client = await greet(h);
     client.send(request("r1"));
@@ -1259,7 +1262,7 @@ describe("runHost, startup", { skip: UNIX_SOCKETS }, () => {
 
 describe("hostCommand", { skip: UNIX_SOCKETS }, () => {
   for (const [name, withUid, platform] of [
-    ["Windows", false, "win32"],
+    ["AIX", false, "aix"],
     ["FreeBSD, which has getuid", true, "freebsd"],
     ["Linux without getuid", false, "linux"],
   ] as const) {
@@ -1269,11 +1272,33 @@ describe("hostCommand", { skip: UNIX_SOCKETS }, () => {
       assert.deepEqual(proc.exitCodes, [1]);
       assert.equal(
         proc.text(),
-        "foxleash host: The Foxleash native host runs on Linux and macOS.\n",
+        "foxleash host: The Foxleash native host runs on Linux, macOS and Windows.\n",
       );
       assert.equal(proc.listeners.size, 0);
     });
   }
+
+  it("listens on a named pipe on Windows and removes its host file on exit", {
+    ...LIMIT,
+    skip: OFF_WINDOWS,
+  }, async () => {
+    await inWindowsRoot(async () => {
+      const proc = fakeProcess({}, false, "win32");
+      const result = hostCommand(proc, () => "C:\\root\\home");
+      await until(() => proc.text().includes("listening on") || proc.text().includes("cannot"));
+      assert.match(proc.text(), /listening on \\\\\.\\pipe\\foxleash-[0-9a-f]{32}\n/);
+      const hostFile = path.join(
+        "C:\\root\\home\\AppData\\Local\\foxleash\\hosts",
+        `${proc.pid}.json`,
+      );
+      assert.equal(existsSync(hostFile), true);
+      proc.emit("exit");
+      assert.equal(existsSync(hostFile), false);
+      proc.emit("SIGTERM");
+      assert.equal(await within(result), 0);
+      assert.deepEqual(proc.exitCodes, [0]);
+    });
+  });
 
   it("makes Application Support's two levels on macOS and listens in run", LIMIT, async () => {
     const osHome = privateDir(`mac-home-${nextId()}`);
@@ -1629,7 +1654,7 @@ describe("runHost, the named-pipe kind", () => {
 });
 
 describe("foxleash host as a child process", {
-  skip: PIPES && "the platform gate refuses Windows",
+  skip: PIPES && "a child host would use the account's real runtime folder",
 }, () => {
   it("welcomes the extension, listens, and exits 0 when stdin ends", CHILD_LIMIT, async () => {
     const xdg = privateDir(`child-${nextId()}`);

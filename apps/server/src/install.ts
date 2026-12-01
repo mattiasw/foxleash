@@ -1,20 +1,14 @@
-import { randomBytes } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
-  fchmodSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  renameSync,
   rmdirSync,
   type Stats,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, win32 } from "node:path";
 import {
   ADDON_PAGE_URL,
   compareVersions,
@@ -22,11 +16,37 @@ import {
   EXTENSION_ID,
   NATIVE_HOST_NAME,
 } from "@foxleash/protocol";
+import {
+  checkHostFilesLevel,
+  ensureHostFilesDir,
+  HostFilesError,
+  levelsOf,
+  resolveHostFilesDir,
+} from "./host-files.ts";
 import { type NewestRelease, olderRelease, pinnedCommand } from "./newest-release.ts";
-import { applicationSupport, homesDiffer, realFolder, type System } from "./platform.ts";
+import {
+  applicationSupport,
+  homesDiffer,
+  type PosixSystem,
+  realFolder,
+  type System,
+  type WindowsSystem,
+} from "./platform.ts";
+import { deleteRegistryKey, setRegistryDefault } from "./registry.ts";
+import { removeFile, replaceFile } from "./replace-file.ts";
 import type { Launch, Run, RunResult } from "./run-command.ts";
-import { pathFlavour } from "./save-file.ts";
+import { runOnPath } from "./run-on-path.ts";
+import { codeOf, pathFlavour } from "./save-file.ts";
 import { applicationSupportSocketDir, writableFolderReason } from "./socket-dir.ts";
+import {
+  aclProblems,
+  cmdPathRefusal,
+  foldersBetween,
+  NATIVE_HOST_KEY,
+  windowsHomeRefusal,
+  windowsHostPaths,
+  windowsLauncherScript,
+} from "./windows-setup.ts";
 
 const CLAUDE_SERVER_NAME = "foxleash";
 const CLAUDE_TIMEOUT_MS = 30_000;
@@ -47,6 +67,8 @@ export interface InstallOptions {
   run: Run;
   launch: Launch;
   out: NodeJS.WritableStream;
+  /** For PATH, and on Windows SystemRoot, under which reg.exe, whoami.exe and icacls.exe run. */
+  env: NodeJS.ProcessEnv;
   uid?: number;
   /** This program's version, which the bundle route's last line names. */
   version: string;
@@ -60,59 +82,38 @@ export interface UninstallOptions {
   claude: boolean;
   run: Run;
   out: NodeJS.WritableStream;
+  /** For PATH, and on Windows SystemRoot, under which reg.exe runs. */
+  env: NodeJS.ProcessEnv;
   uid?: number;
 }
 
 export async function install(options: InstallOptions): Promise<number> {
-  const { home, system, node, program, claude, run, out, uid = process.getuid?.() } = options;
-  const paths = installPaths(home, system);
-  const { launcher, manifest } = paths;
-  const homes = homesDiffer(home, system);
-  const refusal =
-    homeRefusal(home, uid) ??
-    (homes === undefined
-      ? undefined
-      : launcherFolderRefusal(realFolder(home), dirname(launcher), uid));
-  if (refusal !== undefined) {
-    out.write(refusal);
+  const { home, system, node, program, claude, run, out, env } = options;
+  const main = programPath(program, home, system);
+  const written =
+    system.platform === "win32"
+      ? await writeWindowsHost(options, system, main)
+      : writePosixHost(options, system, main);
+  if (!written) {
     return 1;
   }
-  mkdirSync(dirname(launcher), { recursive: true, mode: 0o700 });
-  // Only Foxleash uses this directory; the shared native-messaging-hosts one keeps its mode.
-  chmodSync(dirname(launcher), 0o700);
-  if (program.kind === "bundle") {
-    // Before the launcher and the manifest, so they never name a missing file.
-    copyProgram(program.file, paths.program);
-    out.write(`wrote ${paths.program}\n`);
-  }
-  const main = programPath(program, home, system);
-  writeFileSync(launcher, launcherScript(node, main), { mode: 0o700 });
-  // writeFileSync's mode applies only when it creates the file; this repairs an existing one.
-  chmodSync(launcher, 0o700);
-  mkdirSync(dirname(manifest), { recursive: true, mode: 0o700 });
-  writeFileSync(manifest, nativeManifest(launcher, program.kind), { mode: 0o600 });
-  chmodSync(manifest, 0o600);
-  out.write(`wrote ${launcher}\n`);
-  out.write(`wrote ${manifest}\n`);
-  if (homes !== undefined) {
-    out.write(`${homes}\n`);
-  }
   if (claude) {
-    const removed = await run("claude", REMOVE_ARGS, { timeoutMs: CLAUDE_TIMEOUT_MS });
+    const onPath = { platform: system.platform, env, run, timeoutMs: CLAUDE_TIMEOUT_MS };
+    const removed = await runOnPath("claude", REMOVE_ARGS, onPath);
     if (removed.status === "timeout") {
       // A remove still running in a grandchild could undo the add that follows.
       out.write("claude mcp remove did not finish in 30 s\n");
       return 1;
     }
     const addArgs = claudeAddArgs(node, main);
-    const added = await run("claude", addArgs, { timeoutMs: CLAUDE_TIMEOUT_MS });
+    const added = await runOnPath("claude", addArgs, onPath);
     if (added.status === "ok") {
       out.write("registered Foxleash with Claude Code\n");
     } else if (added.status === "missing") {
       out.write(
         "Claude Code (claude) was not found on PATH; to register Foxleash yourself, run:\n",
       );
-      out.write(`${["claude", ...addArgs].map(shellQuote).join(" ")}\n`);
+      out.write(`${pastedCommand(["claude", ...addArgs], system.platform)}\n`);
     } else if (added.status === "failed") {
       out.write(`claude mcp add: ${detail(added)}\n`);
       return 1;
@@ -129,22 +130,207 @@ export async function install(options: InstallOptions): Promise<number> {
     return 1;
   }
   if (options.newestRelease !== undefined) {
-    reportRelease(options.version, await options.newestRelease(), out);
+    reportRelease(options.version, await options.newestRelease(), system.platform, out);
   }
   out.write(
-    `Next: ${program.kind === "bundle" ? pinnedCommand(options.version, "doctor") : "npm run doctor"}\n`,
+    `Next: ${program.kind === "bundle" ? pinnedCommand(options.version, "doctor", system.platform) : "npm run doctor"}\n`,
   );
   return 0;
 }
 
-function reportRelease(version: string, newest: NewestRelease, out: NodeJS.WritableStream): void {
+function reportRelease(
+  version: string,
+  newest: NewestRelease,
+  platform: NodeJS.Platform,
+  out: NodeJS.WritableStream,
+): void {
   if (!newest.ok) {
     out.write(`could not ask npm for the newest release: ${newest.reason}\n`);
   } else if (compareVersions(version, newest.version) === -1) {
-    for (const line of olderRelease(version, newest.version, ["setup"])) {
+    for (const line of olderRelease(version, newest.version, ["setup"], platform)) {
       out.write(`${line}\n`);
     }
   }
+}
+
+/** Linux and macOS: the launcher, the manifest and the bundle's copy; false after a refusal. */
+function writePosixHost(options: InstallOptions, system: PosixSystem, main: string): boolean {
+  const { home, node, program, out, uid = process.getuid?.() } = options;
+  const paths = installPaths(home, system);
+  const { launcher, manifest } = paths;
+  const homes = homesDiffer(home, system);
+  const refusal =
+    homeRefusal(home, uid) ??
+    (homes === undefined
+      ? undefined
+      : launcherFolderRefusal(realFolder(home), dirname(launcher), uid));
+  if (refusal !== undefined) {
+    out.write(refusal);
+    return false;
+  }
+  mkdirSync(dirname(launcher), { recursive: true, mode: 0o700 });
+  // Only Foxleash uses this directory; the shared native-messaging-hosts one keeps its mode.
+  chmodSync(dirname(launcher), 0o700);
+  if (program.kind === "bundle") {
+    // Before the launcher and the manifest, so they never name a missing file.
+    copyProgram(program.file, paths.program);
+    out.write(`wrote ${paths.program}\n`);
+  }
+  writeFileSync(launcher, launcherScript(node, main), { mode: 0o700 });
+  // writeFileSync's mode applies only when it creates the file; this repairs an existing one.
+  chmodSync(launcher, 0o700);
+  mkdirSync(dirname(manifest), { recursive: true, mode: 0o700 });
+  writeFileSync(manifest, nativeManifest(launcher, program.kind), { mode: 0o600 });
+  chmodSync(manifest, 0o600);
+  out.write(`wrote ${launcher}\n`);
+  out.write(`wrote ${manifest}\n`);
+  if (homes !== undefined) {
+    out.write(`${homes}\n`);
+  }
+  return true;
+}
+
+/**
+ * Windows: the folders, each checked; the program, the launcher and the manifest; then the
+ * registry value, so nothing names a missing file. False after it printed a refusal.
+ */
+async function writeWindowsHost(
+  options: InstallOptions,
+  system: WindowsSystem,
+  main: string,
+): Promise<boolean> {
+  const { home, node, program, out, env, run } = options;
+  const paths = windowsHostPaths(system.localAppData);
+  const own = win32.dirname(paths.folder);
+  const refuse = (text: string): false => {
+    out.write(text);
+    return false;
+  };
+  const refusal =
+    cmdPathRefusal([
+      { what: "the native host folder", path: paths.folder },
+      { what: "Node.js", path: node },
+      ...(program.kind === "source" ? [{ what: "the program", path: main }] : []),
+    ]) ?? windowsHomeRefusal(home);
+  if (refusal !== undefined) {
+    return refuse(refusal);
+  }
+  const folderProblem = makeNativeHostFolder(system.localAppData, [own, paths.folder]);
+  if (folderProblem !== undefined) {
+    return refuse(`cannot set up the native host: ${folderProblem}\n`);
+  }
+  const runtime = resolveHostFilesDir(system.osHome);
+  try {
+    ensureHostFilesDir(runtime);
+  } catch (error: unknown) {
+    if (error instanceof HostFilesError) {
+      return refuse(`${error.message}\n`);
+    }
+    throw error;
+  }
+  const folders = [
+    ...foldersBetween(system.osHome, system.localAppData),
+    system.localAppData,
+    own,
+    paths.folder,
+    ...levelsOf(runtime),
+  ];
+  const acl = await aclProblems(folders, { env, run });
+  for (const warning of acl.warnings) {
+    out.write(warning);
+  }
+  if (acl.refusal !== undefined) {
+    return refuse(acl.refusal);
+  }
+  const write = (file: string, action: () => string): boolean => {
+    try {
+      out.write(`${action()}\n`);
+      return true;
+    } catch (error: unknown) {
+      // A host Firefox runs holds its files open, and Windows then refuses to replace them.
+      return refuse(
+        `could not write ${file}: ${String(codeOf(error))}; quit Firefox and run setup again\n`,
+      );
+    }
+  };
+  if (program.kind === "bundle") {
+    // Read first: setup run from the installed copy replaces the file it runs from.
+    const bytes = readFileSync(program.file);
+    const copied = write(paths.program, () => {
+      replaceFile(paths.program, bytes);
+      return `wrote ${paths.program}`;
+    });
+    if (!copied) {
+      return false;
+    }
+  }
+  const launcherText = windowsLauncherScript(node, main, paths.folder);
+  const manifestText = nativeManifest(win32.basename(paths.launcher), program.kind);
+  if (
+    !write(paths.launcher, () => replaceWhenChanged(paths.launcher, launcherText)) ||
+    !write(paths.manifest, () => {
+      replaceFile(paths.manifest, Buffer.from(manifestText));
+      return `wrote ${paths.manifest}`;
+    })
+  ) {
+    return false;
+  }
+  const registered = await setRegistryDefault(NATIVE_HOST_KEY, paths.manifest, { env, run });
+  if (!registered.ok) {
+    return refuse(`could not write ${NATIVE_HOST_KEY}: ${registered.reason}\n`);
+  }
+  out.write(`registered ${paths.manifest} in ${NATIVE_HOST_KEY}\n`);
+  return true;
+}
+
+/**
+ * Makes each missing level below `localAppData`, one at a time, and checks each is a folder, not
+ * a link or junction; returns why it cannot.
+ */
+function makeNativeHostFolder(localAppData: string, levels: readonly string[]): string | undefined {
+  if (!isFolder(localAppData)) {
+    return `${localAppData} does not exist`;
+  }
+  for (const level of levels) {
+    try {
+      // Not recursive: a planted link gives EEXIST, then the check refuses it.
+      mkdirSync(level, { mode: 0o700 });
+    } catch (error: unknown) {
+      const code = codeOf(error);
+      if (code !== "EEXIST") {
+        return `${level} cannot be created: ${String(code)}`;
+      }
+    }
+    const check = checkHostFilesLevel(level);
+    if (!check.ok) {
+      return `${level} ${check.reason}`;
+    }
+  }
+  return undefined;
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Replaces the launcher only when its text changed: cmd.exe reads a running batch file again by
+ * offset, and an unchanged file needs no rename while a host may be running it.
+ */
+function replaceWhenChanged(file: string, text: string): string {
+  let current: string | undefined;
+  try {
+    current = readFileSync(file, "utf8");
+  } catch {}
+  if (current === text) {
+    return `${file} is up to date`;
+  }
+  replaceFile(file, Buffer.from(text));
+  return `wrote ${file}`;
 }
 
 /**
@@ -154,33 +340,6 @@ function reportRelease(version: string, newest: NewestRelease, out: NodeJS.Writa
 function copyProgram(from: string, to: string): void {
   // Read first: setup run from the installed copy replaces the file it runs from.
   replaceFile(to, readFileSync(from));
-}
-
-/**
- * Writes `bytes` to `to` at mode 0600: under a new random name in the same folder, then renamed
- * onto `to`, so a reader sees the old file or the whole new one.
- */
-export function replaceFile(to: string, bytes: Uint8Array): void {
-  const temp = join(
-    dirname(to),
-    `.${basename(to)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
-  );
-  // O_EXCL: never through a symlink at the name, and never over an existing file.
-  const fd = openSync(temp, "wx", 0o600);
-  try {
-    try {
-      writeFileSync(fd, bytes);
-      // The umask may have removed bits from the mode openSync created the file with.
-      fchmodSync(fd, 0o600);
-    } finally {
-      closeSync(fd);
-    }
-    // Replaces a file or a symlink at `to`, without following it.
-    renameSync(temp, to);
-  } catch (error) {
-    removeFile(temp);
-    throw error;
-  }
 }
 
 /** False after it printed why the extension step failed. */
@@ -197,8 +356,8 @@ async function installExtension(options: InstallOptions): Promise<boolean> {
   if (path === undefined) {
     return false;
   }
-  if (options.system.platform === "darwin") {
-    // Not `open -a Firefox`: it would pick one of the installed Firefox channels.
+  if (options.system.platform === "darwin" || options.system.platform === "win32") {
+    // Not `open -a Firefox` on macOS: it would pick one of the installed Firefox channels.
     out.write(`Open ${path} in Firefox to install the extension\n`);
     return true;
   }
@@ -233,15 +392,23 @@ function isFile(path: string): boolean {
 }
 
 export async function uninstall(options: UninstallOptions): Promise<number> {
-  const { home, system, claude, run, out, uid = process.getuid?.() } = options;
-  const refusal = homeRefusal(home, uid);
+  const { home, system, claude, run, out, env, uid = process.getuid?.() } = options;
+  const refusal = system.platform === "win32" ? windowsHomeRefusal(home) : homeRefusal(home, uid);
   if (refusal !== undefined) {
     out.write(refusal);
     return 1;
   }
   if (claude) {
-    const result = await run("claude", REMOVE_ARGS, { timeoutMs: CLAUDE_TIMEOUT_MS });
+    const result = await runOnPath("claude", REMOVE_ARGS, {
+      platform: system.platform,
+      env,
+      run,
+      timeoutMs: CLAUDE_TIMEOUT_MS,
+    });
     out.write(`${removeMessage(result)}\n`);
+  }
+  if (system.platform === "win32") {
+    return removeWindowsHost(options, system);
   }
   const { launcher, manifest, program } = installPaths(home, system);
   const removed = [manifest, launcher, program].filter((path) => removeFile(path));
@@ -259,6 +426,56 @@ export async function uninstall(options: UninstallOptions): Promise<number> {
     out.write("the native host was not installed\n");
   }
   return 0;
+}
+
+/**
+ * The registry value first, then the files and the folders that are empty, so nothing names a
+ * missing file. Firefox runs a host in the launcher's folder, and Windows then refuses to remove
+ * that folder or a file the host holds: such a failure is printed, the rest still done, exit 1.
+ */
+async function removeWindowsHost(
+  options: UninstallOptions,
+  system: WindowsSystem,
+): Promise<number> {
+  const { out, env, run } = options;
+  let code = 0;
+  const failed = (path: string, error: unknown): void => {
+    code = 1;
+    out.write(
+      `could not remove ${path}: ${String(codeOf(error))}; quit Firefox and run uninstall again\n`,
+    );
+  };
+  const deleted = await deleteRegistryKey(NATIVE_HOST_KEY, { env, run });
+  if (deleted.status === "deleted") {
+    out.write(`removed ${NATIVE_HOST_KEY}\n`);
+  } else if (deleted.status === "failed") {
+    code = 1;
+    out.write(`could not remove ${NATIVE_HOST_KEY}: ${deleted.reason}\n`);
+  }
+  const paths = windowsHostPaths(system.localAppData);
+  let removed = 0;
+  for (const path of [paths.manifest, paths.launcher, paths.program]) {
+    try {
+      if (removeFile(path)) {
+        removed += 1;
+        out.write(`removed ${path}\n`);
+      }
+    } catch (error: unknown) {
+      failed(path, error);
+    }
+  }
+  const runtime = resolveHostFilesDir(system.osHome);
+  for (const folder of [runtime.dir, paths.folder, win32.dirname(paths.folder), runtime.parent]) {
+    try {
+      removeEmptyDir(folder);
+    } catch (error: unknown) {
+      failed(folder, error);
+    }
+  }
+  if (removed === 0 && deleted.status === "absent") {
+    out.write("the native host was not installed\n");
+  }
+  return code;
 }
 
 function homeRefusal(home: string, uid: number | undefined): string | undefined {
@@ -339,6 +556,10 @@ export function installPaths(
   manifest: string;
   program: string;
 } {
+  if (system.platform === "win32") {
+    const { launcher, manifest, program } = windowsHostPaths(system.localAppData);
+    return { launcher, manifest, program };
+  }
   const flavour = pathFlavour(system.platform);
   if (system.platform === "darwin") {
     // The real folder: the manifest outside HOME names this launcher, and a symlink on its way
@@ -375,6 +596,18 @@ export function shellQuote(s: string): string {
   return `'${s.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * The command for the user to paste: POSIX-quoted, or on Windows the program bare (PowerShell
+ * reads a quoted first word as a string) and each argument in double quotes.
+ */
+export function pastedCommand(words: readonly string[], platform: NodeJS.Platform): string {
+  if (platform !== "win32") {
+    return words.map(shellQuote).join(" ");
+  }
+  const [program = "", ...args] = words;
+  return [program, ...args.map((arg) => `"${arg}"`)].join(" ");
+}
+
 export function nativeManifest(launcherPath: string, kind: Program["kind"]): string {
   const manifest = {
     name: NATIVE_HOST_NAME,
@@ -407,18 +640,6 @@ function removeMessage(result: RunResult): string {
       return `claude mcp remove: ${detail(result)}`;
     case "timeout":
       return "claude mcp remove did not finish in 30 s; registration unknown";
-  }
-}
-
-function removeFile(path: string): boolean {
-  try {
-    unlinkSync(path);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      return false;
-    }
-    throw error;
   }
 }
 

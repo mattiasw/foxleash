@@ -5,7 +5,7 @@ import type {
   StdioPipe,
 } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import {
   ALL_WEBSITES_ACCESS_STEPS,
@@ -16,6 +16,7 @@ import {
   PROTOCOL_VERSION,
   parseMessage,
   protocolMismatch,
+  updateCommandFor,
   versionDifference,
   versionsOf,
   type WelcomeMessage,
@@ -24,6 +25,7 @@ import { BridgeError, connectToHost } from "./bridge.ts";
 import { createFrameReader, encodeFrame, NATIVE_MESSAGE_LIMIT } from "./framing.ts";
 import {
   checkHostFilesLevel,
+  DRIVE_PATH,
   type HostFiles,
   levelsOf,
   MISSING,
@@ -39,10 +41,18 @@ import {
   withOverride,
 } from "./newest-release.ts";
 import type { AuthSecret } from "./pipe-auth.ts";
-import { homesDiffer, type System } from "./platform.ts";
-import type { Run } from "./run-command.ts";
+import { asciiLower, homesDiffer, type System } from "./platform.ts";
+import { queryRegistryValue, readRegistryDefault } from "./registry.ts";
+import { type Run, systemToolPath } from "./run-command.ts";
+import { cmdUnsafe, runOnPath } from "./run-on-path.ts";
 import { checkSocketDir, isAlive, listSockets, type SocketDirSource } from "./socket-dir.ts";
 import { checkFolderAcl } from "./windows-acl.ts";
+import {
+  foldersBetween,
+  NATIVE_HOST_KEY,
+  windowsHostPaths,
+  windowsLauncherScript,
+} from "./windows-setup.ts";
 
 export type Spawn = (
   command: string,
@@ -168,16 +178,38 @@ const SHELL_FAILURES = new Map([
   ["code 126", "could not start"],
   ["code 127", "did not find"],
 ]);
+// cmd.exe exits with 9009 when it cannot find a command, and with 3 when its folder is missing.
+const CMD_FAILURES = new Map([
+  ["code 3", "did not find"],
+  ["code 9009", "did not find"],
+]);
+const TASKKILL_TIMEOUT_MS = 5_000;
+const RUNNABLE = /\.(bat|cmd|exe)$/i;
+const COMMAND_PROCESSOR = "Software\\Microsoft\\Command Processor";
 
 export async function doctor(options: DoctorOptions | PipeDoctorOptions): Promise<number> {
   const report = createReport(options.out);
   const seen =
     options.newestRelease === undefined
       ? undefined
-      : await checkRelease(options.version, options.newestRelease, report);
-  const launcher = checkManifest(options, report, seen);
-  if (launcher !== undefined) {
+      : await checkRelease(options.version, options.newestRelease, platformOf(options), report);
+  const manifest =
+    options.system.platform === "win32"
+      ? await registeredManifest(options, report, seen)
+      : posixManifest(options, report);
+  const launcher =
+    manifest === undefined ? undefined : checkManifest(manifest, options, report, seen);
+  const windows = options.system.platform === "win32";
+  // Before the launcher runs: doctor runs none another account could have replaced.
+  const open =
+    windows &&
+    manifest !== undefined &&
+    !(await checkNativeHostFolder(manifest, launcher, options, report));
+  if (launcher !== undefined && !open) {
     await checkLauncher(launcher, options, report, seen);
+  }
+  if (windows) {
+    await checkAutoRun(options, report);
   }
   await checkClaude(options, report, seen);
   if (options.pipe !== undefined) {
@@ -223,9 +255,14 @@ function escapeControls(text: string): string {
   );
 }
 
+function platformOf(options: AnyDoctorOptions): NodeJS.Platform {
+  return options.system.platform;
+}
+
 async function checkRelease(
   own: string,
   lookup: () => Promise<NewestRelease>,
+  platform: NodeJS.Platform,
   report: Report,
 ): Promise<Seen> {
   const newest = await lookup();
@@ -237,7 +274,7 @@ async function checkRelease(
   const seen: Seen = { programs: [], all: [latest], latest };
   const order = compareVersions(own, latest);
   if (order === -1) {
-    const [first = "", ...rest] = olderRelease(own, latest, ["setup", "doctor"]);
+    const [first = "", ...rest] = olderRelease(own, latest, ["setup", "doctor"], platform);
     report.line("warn", "release", first);
     for (const line of rest) {
       report.continuation(line);
@@ -250,16 +287,61 @@ async function checkRelease(
   return seen;
 }
 
-function checkManifest(
+/**
+ * The manifest the HKCU value names, which is the file Firefox reads, or undefined after a FAIL
+ * line when it names none.
+ */
+async function registeredManifest(
   options: AnyDoctorOptions,
   report: Report,
   seen: Seen | undefined,
-): string | undefined {
+): Promise<string | undefined> {
+  const value = await readRegistryDefault(NATIVE_HOST_KEY, {
+    env: envOf(options),
+    run: options.run,
+  });
+  const hint = setupHint(options, seen);
+  if (value === undefined || !DRIVE_PATH.test(value)) {
+    const names = value === undefined ? "names no manifest" : `names ${JSON.stringify(value)}`;
+    report.line("FAIL", "native manifest", `${NATIVE_HOST_KEY} ${names}; run ${hint}`);
+    return undefined;
+  }
+  const expected = installPaths(options.home, options.system).manifest;
+  if (comparable(value) !== comparable(expected)) {
+    report.line(
+      "warn",
+      "native host registry",
+      `${NATIVE_HOST_KEY} names ${value}, not ${expected}; run ${hint}`,
+    );
+  } else {
+    report.line("ok", "native host registry", `${NATIVE_HOST_KEY} names ${value}`);
+  }
+  return value;
+}
+
+/** SystemRoot and the rest for the Windows checks; the socket kind never runs on Windows. */
+function envOf(options: AnyDoctorOptions): NodeJS.ProcessEnv {
+  return options.pipe === undefined ? {} : options.env;
+}
+
+function comparable(file: string): string {
+  return asciiLower(win32.normalize(file));
+}
+
+function posixManifest(options: AnyDoctorOptions, report: Report): string {
   const homes = homesDiffer(options.home, options.system);
   if (homes !== undefined) {
     report.line("warn", "home", homes);
   }
-  const { manifest } = installPaths(options.home, options.system);
+  return installPaths(options.home, options.system).manifest;
+}
+
+function checkManifest(
+  manifest: string,
+  options: AnyDoctorOptions,
+  report: Report,
+  seen: Seen | undefined,
+): string | undefined {
   const fail = (detail: string): void =>
     report.line(
       "FAIL",
@@ -288,9 +370,12 @@ function checkManifest(
     failures.push(`does not allow the extension ${EXTENSION_ID}`);
   }
   const path = own(value, "path");
-  const launcher = typeof path === "string" && isAbsolute(path) ? path : undefined;
+  const windows = options.system.platform === "win32";
+  const launcher = windows ? windowsLauncherPath(path, manifest) : posixLauncherPath(path);
   if (launcher === undefined) {
-    failures.push("has no absolute path to the launcher");
+    failures.push(
+      windows ? "has no usable path to the launcher" : "has no absolute path to the launcher",
+    );
   }
   for (const failure of failures) {
     fail(failure);
@@ -301,13 +386,31 @@ function checkManifest(
   return launcher;
 }
 
+function posixLauncherPath(path: unknown): string | undefined {
+  return typeof path === "string" && isAbsolute(path) ? path : undefined;
+}
+
+/**
+ * The launcher as Firefox on Windows finds it: `/` read as `\`, and a relative path joined to the
+ * manifest's folder. Only a drive path is run, never a UNC or rooted one, and only a program or
+ * batch file: cmd.exe would open any other file with the program its type is associated with.
+ */
+function windowsLauncherPath(path: unknown, manifest: string): string | undefined {
+  if (typeof path !== "string") {
+    return undefined;
+  }
+  const given = path.replaceAll("/", "\\");
+  const resolved = win32.isAbsolute(given) ? given : win32.join(win32.dirname(manifest), given);
+  return DRIVE_PATH.test(resolved) && RUNNABLE.test(resolved) ? resolved : undefined;
+}
+
 // A repair, not an update: the newest program version seen (doctor's own until the launcher has
 // answered), so it never writes a program older than one doctor has read, and never npm's latest,
 // which a release-age limit may refuse.
 function setupHint(options: AnyDoctorOptions, seen: Seen | undefined): string {
   return seen === undefined
     ? options.setupCommand
-    : pinnedCommand(newestOf(options.version, seen.programs), "setup");
+    : pinnedCommand(newestOf(options.version, seen.programs), "setup", platformOf(options));
 }
 
 // Stat first: opening a FIFO blocks with no timer to end it, and a device can read forever.
@@ -348,6 +451,12 @@ async function checkLauncher(
     fail(`${launcher} ${read.reason}`);
     return;
   }
+  const windows = options.system.platform === "win32";
+  const unsafe = windows ? cmdUnsafe(launcher) : undefined;
+  if (unsafe !== undefined) {
+    fail(`cannot run ${launcher}: its path holds ${JSON.stringify(unsafe)}`);
+    return;
+  }
   const { outcome, dir, removeError } = await runLauncher(launcher, options);
   switch (outcome.kind) {
     case "cannot-run":
@@ -357,10 +466,10 @@ async function checkLauncher(
       fail(`${launcher} did not answer within ${seconds(welcomeMsOf(options))} s`);
       break;
     case "exited-early": {
-      const failure = SHELL_FAILURES.get(outcome.how);
+      const failure = (windows ? CMD_FAILURES : SHELL_FAILURES).get(outcome.how);
       fail(
         failure !== undefined
-          ? `${launcher} exited with ${outcome.how} before answering, so the shell ${failure} what it runs: ${launcherCommand(read.text)}`
+          ? `${launcher} exited with ${outcome.how} before answering, so the shell ${failure} what it runs: ${launcherCommand(read.text, windows)}`
           : `${launcher} exited with ${outcome.how} before answering`,
       );
       break;
@@ -403,20 +512,28 @@ async function checkLauncher(
   if (removeError !== undefined) {
     report.line("warn", "launcher", `cannot remove ${dir}: ${removeError}`);
   }
-  if (read.text !== launcherScript(options.node, options.main)) {
+  if (read.text !== expectedLauncher(options)) {
     report.line(
       "warn",
       "launcher",
-      `the launcher runs ${launcherCommand(read.text)}; run ${setupHint(options, seen)} to switch`,
+      `the launcher runs ${launcherCommand(read.text, windows)}; run ${setupHint(options, seen)} to switch`,
     );
   }
 }
 
+/** The launcher text setup writes now. */
+function expectedLauncher(options: AnyDoctorOptions): string {
+  const { system, node, main } = options;
+  return system.platform === "win32"
+    ? windowsLauncherScript(node, main, windowsHostPaths(system.localAppData).folder)
+    : launcherScript(node, main);
+}
+
 // The update names the newest version seen, so it never installs an older program.
-function updateOf(options: AnyDoctorOptions, seen: Seen | undefined): string | undefined {
+function updateOf(options: AnyDoctorOptions, seen: Seen | undefined): string {
   return seen === undefined
-    ? undefined
-    : withOverride(newestOf(options.version, seen.all), "setup");
+    ? `\`${updateCommandFor(platformOf(options))}\``
+    : withOverride(newestOf(options.version, seen.all), "setup", platformOf(options));
 }
 
 // A doctor that npx served from an older release must not advise the setup that writes it back.
@@ -433,10 +550,13 @@ function olderDoctor(
   ) {
     return undefined;
   }
-  return `this doctor (version ${options.version}) is older than ${name} (version ${host.version}); run ${withOverride(newestOf(options.version, seen.all), "doctor")} instead`;
+  return `this doctor (version ${options.version}) is older than ${name} (version ${host.version}); run ${withOverride(newestOf(options.version, seen.all), "doctor", platformOf(options))} instead`;
 }
 
 function runLauncher(launcher: string, options: AnyDoctorOptions): Promise<LauncherRun> {
+  if (options.system.platform === "win32") {
+    return runWindowsLauncher(launcher, options);
+  }
   let dir: string | undefined;
   let child: LauncherChild;
   try {
@@ -458,9 +578,44 @@ function runLauncher(launcher: string, options: AnyDoctorOptions): Promise<Launc
   return watchLauncher(child, dir, options);
 }
 
+/**
+ * Runs the `.bat` through cmd.exe, as Firefox does: Node refuses to spawn a batch file without a
+ * shell. No variable moves the runtime folder, which the pipe host builds from the OS home alone,
+ * so the host this starts writes its host file in the real one for the run and removes it when it
+ * exits cleanly. Windows adds the variables it requires, PATH among them, to the child's.
+ */
+function runWindowsLauncher(launcher: string, options: AnyDoctorOptions): Promise<LauncherRun> {
+  const env = envOf(options);
+  const cmd = systemToolPath(env, "cmd.exe");
+  if (cmd === undefined) {
+    return Promise.resolve({
+      outcome: { kind: "cannot-run", code: "SystemRoot is not a plain drive path" },
+      dir: undefined,
+      removeError: undefined,
+    });
+  }
+  let child: LauncherChild;
+  try {
+    child = options.spawn(cmd, ["/d", "/s", "/c", `""${launcher}""`], {
+      cwd: win32.dirname(launcher),
+      env: { SystemRoot: env.SystemRoot, USERPROFILE: env.USERPROFILE },
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+    });
+  } catch (error: unknown) {
+    return Promise.resolve({
+      outcome: { kind: "cannot-run", code: errorCode(error) },
+      dir: undefined,
+      removeError: undefined,
+    });
+  }
+  return watchLauncher(child, undefined, options);
+}
+
 function watchLauncher(
   child: LauncherChild,
-  dir: string,
+  dir: string | undefined,
   options: AnyDoctorOptions,
 ): Promise<LauncherRun> {
   const killMs = options.timeouts?.killMs ?? 1_000;
@@ -472,6 +627,7 @@ function watchLauncher(
   let expired: "welcome" | "exit" | undefined;
   let exitTimer: NodeJS.Timeout | undefined;
   let killTimer: NodeJS.Timeout | undefined;
+  let closed = false;
   // A launcher without its exec bit gives EACCES here, then close, and never exit.
   child.on("error", (error) => {
     spawnError ??= errorCode(error);
@@ -510,15 +666,39 @@ function watchLauncher(
     expired = which;
     // A grandchild holding the pipe would otherwise keep close from ever firing.
     child.stdout.destroy();
+    const taskkill =
+      options.system.platform === "win32"
+        ? systemToolPath(envOf(options), "taskkill.exe")
+        : undefined;
+    // An exited cmd.exe's pid may already name another process.
+    const exited = child.exitCode !== null || child.signalCode !== null;
+    if (taskkill === undefined || child.pid === undefined || exited) {
+      kill();
+      return;
+    }
+    // Killing cmd.exe alone would leave its node.exe running, with a host file in the real
+    // runtime folder; taskkill finds that child only while cmd.exe is alive.
+    options
+      .run(taskkill, ["/pid", String(child.pid), "/t", "/f"], { timeoutMs: TASKKILL_TIMEOUT_MS })
+      .catch(ignore)
+      .finally(() => {
+        if (!closed) {
+          kill();
+        }
+      });
+  }
+
+  function kill(): void {
     child.kill();
     killTimer = setTimeout(() => child.kill("SIGKILL"), killMs);
   }
 
   function onClose(code: number | null, signal: NodeJS.Signals | null): void {
+    closed = true;
     clearTimeout(welcomeTimer);
     clearTimeout(exitTimer);
     clearTimeout(killTimer);
-    const removeError = removeDir(dir);
+    const removeError = dir === undefined ? undefined : removeDir(dir);
     resolve({ outcome: outcomeOf(code, signal), dir, removeError });
   }
 
@@ -575,7 +755,8 @@ function seconds(ms: number): number {
   return ms / 1000;
 }
 
-function launcherCommand(text: string): string {
+/** The launcher's last line: after `exec ` in a sh script, before ` & exit /b` in a `.bat`. */
+function launcherCommand(text: string, windows: boolean): string {
   const lines = text
     .split("\n")
     .map((line) => line.trim())
@@ -584,8 +765,87 @@ function launcherCommand(text: string): string {
   if (last === undefined) {
     return "nothing";
   }
-  const command = last.startsWith("exec ") ? last.slice("exec ".length) : last;
+  const command = windows
+    ? last.replace(/ & exit \/b$/, "")
+    : last.startsWith("exec ")
+      ? last.slice("exec ".length)
+      : last;
   return command.length > OTHER_LIMIT ? `${command.slice(0, OTHER_LIMIT)}...` : command;
+}
+
+/**
+ * The folder of the manifest the registry names and the two above it, which are setup's
+ * `native host`, `foxleash` and LOCALAPPDATA, the folders setup checks above LOCALAPPDATA, and the
+ * launcher's folder: another account that can open one could replace what Firefox runs. False
+ * when one is open.
+ */
+async function checkNativeHostFolder(
+  manifest: string,
+  launcher: string | undefined,
+  options: AnyDoctorOptions,
+  report: Report,
+): Promise<boolean> {
+  const { system } = options;
+  const folder = win32.dirname(manifest);
+  const levels = new Map<string, string>();
+  for (const level of [
+    folder,
+    win32.dirname(folder),
+    win32.dirname(win32.dirname(folder)),
+    ...(system.platform === "win32"
+      ? foldersBetween(system.osHome, system.localAppData).reverse()
+      : []),
+    ...(launcher === undefined ? [] : [win32.dirname(launcher)]),
+  ]) {
+    levels.set(comparable(level), level);
+  }
+  let checked = true;
+  for (const level of levels.values()) {
+    const acl = await checkFolderAcl(level, { env: envOf(options), run: options.run });
+    if (acl.status === "open") {
+      report.line(
+        "FAIL",
+        "native host folder",
+        `${level} is open to other accounts (${acl.trustees.join(", ")}); another account could replace the launcher Firefox runs`,
+      );
+      return false;
+    }
+    if (acl.status === "unchecked") {
+      checked = false;
+      report.line(
+        "warn",
+        "native host folder",
+        `could not check who can open ${level}: ${acl.reason}`,
+      );
+    }
+  }
+  if (checked) {
+    report.line("ok", "native host folder", folder);
+  }
+  return true;
+}
+
+/** Firefox starts cmd.exe without /d, so an AutoRun command runs before the launcher. */
+async function checkAutoRun(options: AnyDoctorOptions, report: Report): Promise<void> {
+  for (const root of ["HKCU", "HKLM"]) {
+    const key = `${root}\\${COMMAND_PROCESSOR}`;
+    const autoRun = await queryRegistryValue(key, "AutoRun", {
+      env: envOf(options),
+      run: options.run,
+    });
+    if (autoRun === undefined || autoRun.value.trim() === "") {
+      continue;
+    }
+    const value =
+      autoRun.value.length > OTHER_LIMIT
+        ? `${autoRun.value.slice(0, OTHER_LIMIT)}...`
+        : autoRun.value;
+    report.line(
+      "warn",
+      "cmd AutoRun",
+      `${key} AutoRun runs ${value} each time cmd.exe starts, also before the Foxleash launcher, and anything it prints breaks Firefox's connection to the host`,
+    );
+  }
 }
 
 async function checkClaude(
@@ -593,7 +853,10 @@ async function checkClaude(
   report: Report,
   seen: Seen | undefined,
 ): Promise<void> {
-  const result = await options.run("claude", ["mcp", "get", "foxleash"], {
+  const result = await runOnPath("claude", ["mcp", "get", "foxleash"], {
+    platform: platformOf(options),
+    env: envOf(options),
+    run: options.run,
     timeoutMs: CLAUDE_TIMEOUT_MS,
   });
   switch (result.status) {

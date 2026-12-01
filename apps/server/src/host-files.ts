@@ -9,7 +9,7 @@ import {
   type Stats,
 } from "node:fs";
 import path from "node:path";
-import { replaceFile } from "./install.ts";
+import { replaceFile } from "./replace-file.ts";
 import { codeOf } from "./save-file.ts";
 
 /** Maps a pipe name to the path a server listens on and a client connects to. */
@@ -69,7 +69,7 @@ const MAX_PID = 0x7fffffff;
 const PIPE_NAME = /^foxleash-[0-9a-f]{32}$/;
 const KEY_HEX = /^[0-9a-f]{64}$/;
 const MAX_HOST_FILE_BYTES = 4096;
-const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+export const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 /** `\\.\pipe\<name>`, the local pipe namespace: never a pipe on another machine. */
 export function windowsPipePath(name: string): string {

@@ -7,6 +7,8 @@ Amended 2026-11-30: the socket directory on macOS, which has no `/run/user`.
 Amended 2026-11-30: the Windows transport, a named pipe with a key in a private folder and a mutual
 challenge-response.
 
+Amended 2026-12-01: Foxleash runs on Windows; its setup there is recorded in 0110.
+
 ## Context
 
 Foxleash connects an MCP client to a Firefox extension:
@@ -100,8 +102,8 @@ tab group and acts only on the tabs in it.
 
 ## Consequences
 
-The socket path follows Linux and macOS conventions. Windows has a transport of its own, but
-Foxleash does not run there yet: setup and the platform check still refuse it.
+The socket path follows Linux and macOS conventions. Windows has a transport of its own, and
+its setup is recorded in [0110](0110-windows-setup-registers-a-batch-launcher-in-hkcu.md).
 
 Firefox's native messaging limits cap a message from the host to the extension at 1 MB.
 Large payloads in that direction, such as file uploads, are sent in chunks. Messages the

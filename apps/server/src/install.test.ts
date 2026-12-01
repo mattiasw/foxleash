@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,14 +38,17 @@ import {
   launcherScript,
   nativeManifest,
   type Program,
+  pastedCommand,
   programPath,
-  replaceFile,
   shellQuote,
   uninstall,
 } from "./install.ts";
 import type { NewestRelease } from "./newest-release.ts";
-import type { System } from "./platform.ts";
+import type { System, WindowsSystem } from "./platform.ts";
 import { type LaunchResult, type RunResult, runCommand } from "./run-command.ts";
+import { TEMP_ROOT } from "./testing/temp-root.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
+import { windowsHostPaths, windowsLauncherScript } from "./windows-setup.ts";
 
 type Call = [string, string[], { timeoutMs: number }];
 
@@ -70,9 +74,11 @@ const MCP_HEADER = "For another MCP client, register this stdio server:";
 const MCP_CONFIG =
   '{"mcpServers":{"foxleash":{"command":"/opt/my node/it\'s/node","args":["/src/fox \'hand\'/main.ts","mcp"]}}}';
 const PAGE_LINE = `Install the Foxleash add-on in Firefox from ${ADDON_PAGE_URL}`;
-// Setup writes /bin/sh launchers and checks posix modes; Windows has no setup yet.
-const POSIX_SETUP = process.platform === "win32" && "setup and uninstall run on Linux and macOS";
+// Setup writes /bin/sh launchers and checks posix modes; Windows setup is tested apart.
+const POSIX_SETUP = process.platform === "win32" && "POSIX launchers and modes";
 const temps: string[] = [];
+const USER_SID = "S-1-5-21-1-2-3-1001";
+const PRIVATE_DACL = `D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${USER_SID})`;
 
 afterEach(() => {
   for (const dir of temps.splice(0)) {
@@ -1176,43 +1182,573 @@ describe("setup and uninstall of the bundle, on every system", () => {
   });
 });
 
-describe("replaceFile", () => {
-  it("writes the bytes under the name and leaves no temporary file", () => {
-    const dir = tempDir();
-    const file = join(dir, "1234.json");
-    writeFileSync(file, "old");
-    replaceFile(file, Buffer.from("new"));
-    assert.equal(readFileSync(file, "utf8"), "new");
-    assert.deepEqual(readdirSync(dir), ["1234.json"]);
+describe("setup and uninstall on Windows", { skip: OFF_WINDOWS }, () => {
+  const HOME = "C:\\root\\home";
+  const LOCAL = "C:\\root\\home\\AppData\\Local";
+  const WINDOWS: WindowsSystem = { platform: "win32", osHome: HOME, localAppData: LOCAL };
+  const NODE_EXE = "C:\\Program Files\\nodejs\\node.exe";
+  const paths = windowsHostPaths(LOCAL);
+  const OWN = "C:\\root\\home\\AppData\\Local\\foxleash";
+  const HOSTS = `${OWN}\\hosts`;
+  const KEY = "HKCU\\Software\\Mozilla\\NativeMessagingHosts\\foxleash";
+  const REG = "C:\\Windows\\System32\\reg.exe";
+  const CLAUDE = "C:\\root\\bin\\claude.exe";
+
+  it("writes the program, the launcher and the manifest before the registry value", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      writeFileSync(CLAUDE, "");
+      const file = bundleFile("bundle");
+      const xpi = localXpi();
+      const t = windowsSetup({
+        reg: (args) => {
+          // The value names a manifest whose launcher and program are already there.
+          assert.deepEqual(
+            [paths.program, paths.launcher, paths.manifest].map((name) => existsSync(name)),
+            [true, true, true],
+            args.join(" "),
+          );
+          return OK;
+        },
+      });
+      const program: Program = { kind: "bundle", file };
+      const code = await install({
+        ...t.options,
+        program,
+        claude: true,
+        extension: { kind: "file", path: xpi },
+      });
+      assert.equal(code, 0, t.output());
+      assert.equal(readFileSync(paths.program, "utf8"), "bundle");
+      assert.equal(
+        readFileSync(paths.launcher, "utf8"),
+        windowsLauncherScript(NODE_EXE, paths.program, paths.folder),
+      );
+      assert.equal(
+        readFileSync(paths.manifest, "utf8"),
+        nativeManifest("foxleash-host.bat", "bundle"),
+      );
+      assert.deepEqual(
+        t.calls.filter(([command]) => command === REG),
+        [
+          [
+            REG,
+            ["add", KEY, "/ve", "/t", "REG_SZ", "/d", paths.manifest, "/f"],
+            { timeoutMs: 5000 },
+          ],
+        ],
+      );
+      assert.deepEqual(
+        t.calls.filter(([command]) => command === CLAUDE),
+        [
+          [CLAUDE, REMOVE[1], { timeoutMs: 30000 }],
+          [CLAUDE, claudeAddArgs(NODE_EXE, paths.program), { timeoutMs: 30000 }],
+        ],
+      );
+      assert.equal(
+        t.output(),
+        [
+          `wrote ${paths.program}`,
+          `wrote ${paths.launcher}`,
+          `wrote ${paths.manifest}`,
+          `registered ${paths.manifest} in ${KEY}`,
+          "registered Foxleash with Claude Code",
+          MCP_HEADER,
+          JSON.stringify({
+            mcpServers: { foxleash: { command: NODE_EXE, args: [paths.program, "mcp"] } },
+          }),
+          `Open ${xpi} in Firefox to install the extension`,
+          "Next: npx.cmd foxleash@1.2.3 doctor",
+          "",
+        ].join("\n"),
+      );
+      assert.deepEqual(t.launches, []);
+    });
   });
 
-  it("creates the file at mode 0600", { skip: process.platform === "win32" && "mode bits" }, () => {
-    const file = join(tempDir(), "key.json");
-    replaceFile(file, Buffer.from("{}"));
-    assert.equal(mode(file), 0o600);
+  it("checks LOCALAPPDATA, the folders above it in the profile, its two levels and the runtime folder's, each once", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 0, t.output());
+      assert.deepEqual(t.icacls, [`${HOME}\\AppData`, LOCAL, OWN, paths.folder, HOSTS]);
+      assert.equal(statSync(HOSTS).isDirectory(), true);
+    });
   });
 
-  it("replaces a symlink at the name without following it", {
-    skip: process.platform === "win32" && "symlinks need a privilege",
-  }, () => {
-    const dir = tempDir();
-    const target = join(dir, "target");
-    writeFileSync(target, "kept");
-    const file = join(dir, "link.json");
-    symlinkSync(target, file);
-    replaceFile(file, Buffer.from("new"));
-    assert.equal(readFileSync(target, "utf8"), "kept");
-    assert.equal(lstatSync(file).isFile(), true);
-    assert.equal(readFileSync(file, "utf8"), "new");
+  it("refuses a folder between the profile and LOCALAPPDATA open to another account", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup({ dacls: { [`${HOME}\\AppData`]: `${PRIVATE_DACL}(A;;FA;;;BU)` } });
+      assert.equal(await install(t.options), 1);
+      assert.equal(
+        t.output(),
+        `${HOME}\\AppData is open to other accounts (BU); Foxleash keeps its launcher and keys only in folders no other account can open\n`,
+      );
+      assert.equal(existsSync(paths.launcher), false);
+    });
   });
 
-  it("removes its temporary file when the rename fails", () => {
-    const dir = tempDir();
-    const folder = join(dir, "taken");
-    mkdirSync(folder);
-    writeFileSync(join(folder, "inside"), "");
-    assert.throws(() => replaceFile(folder, Buffer.from("new")));
-    assert.deepEqual(readdirSync(dir), ["taken"]);
+  it("rewrites the launcher only when its text changes", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      assert.equal(await install(windowsSetup().options), 0);
+      const old = new Date(2020, 0, 1);
+      utimesSync(paths.launcher, old, old);
+      const again = windowsSetup();
+      assert.equal(await install(again.options), 0, again.output());
+      assert.ok(again.output().includes(`${paths.launcher} is up to date\n`), again.output());
+      assert.equal(statSync(paths.launcher).mtimeMs, old.getTime());
+      const other = windowsSetup();
+      assert.equal(await install({ ...other.options, node: "D:\\node\\node.exe" }), 0);
+      assert.ok(other.output().includes(`wrote ${paths.launcher}\n`), other.output());
+      assert.notEqual(statSync(paths.launcher).mtimeMs, old.getTime());
+      assert.equal(
+        readFileSync(paths.launcher, "utf8"),
+        windowsLauncherScript("D:\\node\\node.exe", MAIN, paths.folder),
+      );
+    });
+  });
+
+  it("refuses a Node.js path holding %, before anything else", async () => {
+    await inWindowsRoot(async () => {
+      const t = windowsSetup();
+      assert.equal(await install({ ...t.options, node: "C:\\100%\\node.exe" }), 1);
+      assert.equal(
+        t.output(),
+        'cannot set up the native host: Node.js "C:\\\\100%\\\\node.exe" holds "%", which cmd.exe expands as a variable, even inside quotes, on the command line Firefox starts the launcher with\n',
+      );
+      assert.deepEqual(readdirSync("."), []);
+      assert.deepEqual(t.calls, []);
+    });
+  });
+
+  it("refuses a checkout's main.ts holding %, which the launcher names literally", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup();
+      const main = "C:\\src\\100%\\main.ts";
+      assert.equal(await install({ ...t.options, program: { kind: "source", main } }), 1);
+      assert.equal(
+        t.output(),
+        `cannot set up the native host: the program ${JSON.stringify(main)} holds "%", which cmd.exe expands as a variable, even inside quotes, on the command line Firefox starts the launcher with\n`,
+      );
+    });
+  });
+
+  it("refuses a LOCALAPPDATA it cannot even look at", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      // Over 255 bytes in one name: stat fails with ENAMETOOLONG, not ENOENT.
+      const local = `C:\\root\\${"a".repeat(300)}`;
+      const t = windowsSetup();
+      const system: WindowsSystem = { ...WINDOWS, localAppData: local };
+      assert.equal(await install({ ...t.options, system }), 1);
+      assert.equal(t.output(), `cannot set up the native host: ${local} does not exist\n`);
+    });
+  });
+
+  it("refuses a folder it cannot create", {
+    skip: process.getuid?.() === 0 && "root creates folders in a read-only folder",
+  }, async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup();
+      chmodSync(".", 0o500);
+      try {
+        assert.equal(await install(t.options), 1);
+      } finally {
+        chmodSync(".", 0o700);
+      }
+      assert.equal(t.output(), `cannot set up the native host: ${OWN} cannot be created: EACCES\n`);
+    });
+  });
+
+  it("stops when it cannot copy the program, before the launcher", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      mkdirSync(OWN);
+      mkdirSync(paths.folder);
+      mkdirSync(paths.program);
+      const t = windowsSetup();
+      const program: Program = { kind: "bundle", file: bundleFile("x") };
+      assert.equal(await install({ ...t.options, program }), 1);
+      assert.equal(
+        t.output(),
+        `could not write ${paths.program}: EISDIR; quit Firefox and run setup again\n`,
+      );
+      assert.equal(existsSync(paths.launcher), false);
+    });
+  });
+
+  it("refuses a home folder that does not exist", async () => {
+    await inWindowsRoot(async () => {
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 1);
+      assert.equal(t.output(), 'your home folder "C:\\\\root\\\\home" does not exist\n');
+      assert.deepEqual(readdirSync("."), []);
+    });
+  });
+
+  it("refuses a LOCALAPPDATA that does not exist", async () => {
+    await inWindowsRoot(async () => {
+      mkdirSync(HOME);
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 1);
+      assert.equal(t.output(), `cannot set up the native host: ${LOCAL} does not exist\n`);
+      assert.deepEqual(readdirSync("."), [HOME]);
+    });
+  });
+
+  it("refuses a link where it makes a folder", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      mkdirSync("elsewhere");
+      symlinkSync("elsewhere", OWN);
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 1);
+      assert.equal(t.output(), `cannot set up the native host: ${OWN} is a link, not a folder\n`);
+      assert.deepEqual(t.calls, []);
+    });
+  });
+
+  it("refuses a folder open to another account, naming it, and writes no file", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup({ dacls: { [OWN]: `${PRIVATE_DACL}(A;OICI;FA;;;BU)` } });
+      assert.equal(await install(t.options), 1);
+      assert.equal(
+        t.output(),
+        `${OWN} is open to other accounts (BU); Foxleash keeps its launcher and keys only in folders no other account can open\n`,
+      );
+      assert.equal(existsSync(paths.launcher) || existsSync(paths.manifest), false);
+      assert.equal(
+        t.calls.some(([command]) => command === REG),
+        false,
+      );
+    });
+  });
+
+  it("warns for a folder it cannot check and goes on", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup({ dacls: { [LOCAL]: "D:(X;;FA;;;BU)" } });
+      assert.equal(await install(t.options), 0, t.output());
+      assert.ok(
+        t
+          .output()
+          .startsWith(
+            `warning: could not check who can open ${LOCAL}: the folder's access list has an entry of type X\nwrote ${paths.launcher}\n`,
+          ),
+        t.output(),
+      );
+    });
+  });
+
+  it("refuses a runtime folder that is a link", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      mkdirSync(OWN);
+      mkdirSync(paths.folder);
+      mkdirSync("elsewhere");
+      symlinkSync("elsewhere", HOSTS);
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 1);
+      assert.equal(
+        t.output(),
+        `The Foxleash runtime folder ${HOSTS} is a link, not a folder; remove it and try again.\n`,
+      );
+    });
+  });
+
+  it("stops at a file it cannot write, and writes no registry value", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      mkdirSync(paths.manifest);
+      const t = windowsSetup();
+      assert.equal(await install(t.options), 1);
+      assert.ok(
+        t
+          .output()
+          .endsWith(
+            `could not write ${paths.manifest}: EISDIR; quit Firefox and run setup again\n`,
+          ),
+        t.output(),
+      );
+      assert.equal(
+        t.calls.some(([command]) => command === REG),
+        false,
+      );
+    });
+  });
+
+  it("stops when reg.exe cannot write the value", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup({
+        reg: () => ({ status: "failed", code: 1, stdout: "", stderr: "denied" }),
+      });
+      assert.equal(await install(t.options), 1);
+      assert.ok(t.output().endsWith(`could not write ${KEY}: denied\n`), t.output());
+    });
+  });
+
+  it("gives the Claude Code command to paste in double quotes", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup();
+      assert.equal(await install({ ...t.options, claude: true }), 0);
+      assert.ok(
+        t
+          .output()
+          .includes(
+            `to register Foxleash yourself, run:\nclaude "mcp" "add" "-s" "user" "foxleash" "--" "${NODE_EXE}" "${MAIN}" "mcp"\n`,
+          ),
+        t.output(),
+      );
+    });
+  });
+
+  it("runs a claude.cmd through cmd.exe", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      writeFileSync("C:\\root\\bin\\claude.cmd", "");
+      const t = windowsSetup();
+      assert.equal(await install({ ...t.options, claude: true }), 0);
+      const cmd = t.calls.filter(([command]) => command === "C:\\Windows\\System32\\cmd.exe");
+      assert.deepEqual(
+        cmd.map(([, args]) => args[3]),
+        [
+          '""C:\\root\\bin\\claude.cmd" "mcp" "remove" "-s" "user" "foxleash""',
+          `""C:\\root\\bin\\claude.cmd" "mcp" "add" "-s" "user" "foxleash" "--" "${NODE_EXE}" "${MAIN}" "mcp""`,
+        ],
+      );
+    });
+  });
+
+  it("uninstalls: the registry value, the files, then the empty folders", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      writeFileSync(CLAUDE, "");
+      assert.equal(
+        await install({
+          ...windowsSetup().options,
+          program: { kind: "bundle", file: bundleFile("x") },
+        }),
+        0,
+      );
+      const t = windowsSetup();
+      assert.equal(await uninstall({ ...t.options, claude: true }), 0, t.output());
+      assert.equal(
+        t.output(),
+        [
+          "removed the Claude Code registration",
+          `removed ${KEY}`,
+          `removed ${paths.manifest}`,
+          `removed ${paths.launcher}`,
+          `removed ${paths.program}`,
+          "",
+        ].join("\n"),
+      );
+      assert.deepEqual(
+        t.calls.map(([command, args]) => [command, args[0]]),
+        [
+          [CLAUDE, "mcp"],
+          [REG, "delete"],
+        ],
+      );
+      assert.deepEqual(readdirSync(".").sort(), [HOME, LOCAL, "C:\\root\\bin", CLAUDE].sort());
+    });
+  });
+
+  it("takes a key already gone as no error and says nothing was installed", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const failed: RunResult = { status: "failed", code: 1, stdout: "", stderr: "not found" };
+      const t = windowsSetup({ reg: () => failed });
+      assert.equal(await uninstall(t.options), 0);
+      assert.equal(t.output(), "the native host was not installed\n");
+      assert.deepEqual(
+        t.calls.map(([, args]) => args.slice(0, 2)),
+        [
+          ["delete", KEY],
+          ["query", KEY],
+        ],
+      );
+    });
+  });
+
+  it("removes files whose registry value is already gone, and says so only for them", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      assert.equal(await install(windowsSetup().options), 0);
+      const failed: RunResult = { status: "failed", code: 1, stdout: "", stderr: "not found" };
+      const t = windowsSetup({ reg: () => failed });
+      assert.equal(await uninstall(t.options), 0);
+      assert.equal(t.output(), `removed ${paths.manifest}\nremoved ${paths.launcher}\n`);
+    });
+  });
+
+  it("reports a registry value it cannot remove and exits 1", async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      const t = windowsSetup({
+        reg: (args) =>
+          args[0] === "delete" ? { status: "failed", code: 1, stdout: "", stderr: "denied" } : OK,
+      });
+      assert.equal(await uninstall(t.options), 1);
+      assert.equal(t.output(), `could not remove ${KEY}: denied\n`);
+    });
+  });
+
+  it("reports each file it cannot remove, still does the rest, and exits 1", {
+    skip: process.getuid?.() === 0 && "root removes files from a read-only folder",
+  }, async () => {
+    await inWindowsRoot(async () => {
+      makeHome();
+      assert.equal(await install(windowsSetup().options), 0);
+      const t = windowsSetup();
+      chmodSync(".", 0o500);
+      try {
+        assert.equal(await uninstall(t.options), 1);
+      } finally {
+        chmodSync(".", 0o700);
+      }
+      const quit = "EACCES; quit Firefox and run uninstall again";
+      assert.equal(
+        t.output(),
+        [
+          `removed ${KEY}`,
+          `could not remove ${paths.manifest}: ${quit}`,
+          `could not remove ${paths.launcher}: ${quit}`,
+          `could not remove ${HOSTS}: ${quit}`,
+          `could not remove ${paths.folder}: ${quit}`,
+          `could not remove ${OWN}: ${quit}`,
+          `could not remove ${OWN}: ${quit}`,
+          "",
+        ].join("\n"),
+      );
+    });
+  });
+
+  function makeHome(): void {
+    mkdirSync(HOME);
+    mkdirSync(LOCAL);
+    mkdirSync("C:\\root\\bin");
+  }
+
+  function windowsSetup(
+    fakes: { dacls?: Record<string, string>; reg?: (args: readonly string[]) => RunResult } = {},
+  ) {
+    const calls: Call[] = [];
+    const icacls: string[] = [];
+    const launches: [string, string[]][] = [];
+    const chunks: string[] = [];
+    const run = async (
+      command: string,
+      args: readonly string[],
+      options: { timeoutMs: number; windowsVerbatimArguments?: boolean },
+    ): Promise<RunResult> => {
+      if (command === "C:\\Windows\\System32\\whoami.exe") {
+        return { status: "ok", code: 0, stdout: `"pc\\user","${USER_SID}"\r\n`, stderr: "" };
+      }
+      if (command === "C:\\Windows\\System32\\icacls.exe") {
+        const folder = args[0] ?? "";
+        icacls.push(folder);
+        const dacl = fakes.dacls?.[folder] ?? PRIVATE_DACL;
+        writeFileSync(args[2] ?? "", Buffer.from(`${folder}\r\n${dacl}\r\n`, "utf16le"));
+        return OK;
+      }
+      calls.push([command, [...args], options]);
+      return command === REG ? (fakes.reg?.(args) ?? OK) : OK;
+    };
+    return {
+      calls,
+      icacls,
+      launches,
+      output: () => chunks.join(""),
+      options: {
+        home: HOME,
+        system: WINDOWS,
+        node: NODE_EXE,
+        program: { kind: "source", main: MAIN } as Program,
+        claude: false,
+        extension: { kind: "none" } as ExtensionSource,
+        run,
+        launch: async (command: string, args: readonly string[]): Promise<LaunchResult> => {
+          launches.push([command, [...args]]);
+          return { status: "ok" };
+        },
+        out: collector(chunks),
+        env: { SystemRoot: "C:\\Windows", Path: "C:\\root\\bin" },
+        version: VERSION,
+      },
+    };
+  }
+});
+
+describe("setup and uninstall in real Windows folders", {
+  skip: process.platform !== "win32" && "real drive paths only on Windows",
+}, () => {
+  it("writes the files and the value, and removes them, keeping a folder that holds a file", async () => {
+    const base = mkdtempSync(join(TEMP_ROOT, "foxleash-win-"));
+    temps.push(base);
+    const osHome = join(base, "home");
+    const local = join(osHome, "AppData", "Local");
+    mkdirSync(local, { recursive: true });
+    const system: WindowsSystem = { platform: "win32", osHome, localAppData: local };
+    const paths = windowsHostPaths(local);
+    const registry: string[][] = [];
+    const run = async (command: string, args: readonly string[]): Promise<RunResult> => {
+      if (command.endsWith("whoami.exe")) {
+        return { status: "ok", code: 0, stdout: `"pc\\user","${USER_SID}"\r\n`, stderr: "" };
+      }
+      if (command.endsWith("icacls.exe")) {
+        writeFileSync(args[2] ?? "", Buffer.from(`${args[0]}\r\n${PRIVATE_DACL}\r\n`, "utf16le"));
+        return OK;
+      }
+      registry.push([...args]);
+      return OK;
+    };
+    const chunks: string[] = [];
+    const options = {
+      home: osHome,
+      system,
+      node: process.execPath,
+      program: { kind: "bundle", file: bundleFile("x") } as Program,
+      claude: false,
+      extension: { kind: "none" } as ExtensionSource,
+      run,
+      launch: async (): Promise<LaunchResult> => assert.fail("launch called"),
+      out: collector(chunks),
+      env: { SystemRoot: "C:\\Windows" },
+      version: VERSION,
+    };
+    assert.equal(await install(options), 0, chunks.join(""));
+    for (const file of [paths.program, paths.launcher, paths.manifest]) {
+      assert.equal(statSync(file).isFile(), true, file);
+    }
+    writeFileSync(join(paths.folder, "kept.txt"), "");
+    assert.equal(await uninstall(options), 0, chunks.join(""));
+    assert.deepEqual(readdirSync(paths.folder), ["kept.txt"]);
+    assert.equal(existsSync(join(osHome, "AppData", "Local", "foxleash", "hosts")), false);
+    assert.deepEqual(
+      registry.map((args) => args[0]),
+      ["add", "delete"],
+    );
+  });
+});
+
+describe("pastedCommand", () => {
+  it("quotes for a POSIX shell off Windows", () => {
+    assert.equal(pastedCommand(["claude", "a b", "it's"], "linux"), "'claude' 'a b' 'it'\\''s'");
+  });
+
+  it("leaves the program bare and puts each argument in double quotes on Windows", () => {
+    assert.equal(
+      pastedCommand(["claude", "mcp", "C:\\a b\\node.exe"], "win32"),
+      'claude "mcp" "C:\\a b\\node.exe"',
+    );
   });
 });
 
@@ -1477,6 +2013,7 @@ function setup(home: string, results: Scripted[], launchResult: LaunchResult = {
       run,
       launch,
       out: collector(chunks),
+      env: {},
       version: VERSION,
     },
   };

@@ -197,6 +197,27 @@ describe("watchProgram", { timeout: 10000 }, () => {
     });
   }
 
+  it("shows the npx.cmd commands on Windows", async (t) => {
+    const { elements } = setup(t, true, async () => ({ os: "win", arch: "x86-64" }));
+    assert.equal(elements.command.textContent, SETUP_COMMAND);
+    await flush();
+    assert.equal(elements.command.textContent, "npx.cmd foxleash setup");
+    assert.equal(elements.updateCommand.textContent, "npx.cmd foxleash@latest setup");
+  });
+
+  for (const os of ["linux", "mac"]) {
+    it(`keeps the npx commands on ${os}, written once`, async (t) => {
+      const { elements } = setup(t, true, async () => ({ os, arch: "x86-64" }));
+      assert.equal(elements.command.textContent, "npx foxleash setup");
+      assert.equal(elements.updateCommand.textContent, "npx foxleash@latest setup");
+      elements.command.textContent = "unchanged";
+      elements.updateCommand.textContent = "unchanged";
+      await flush();
+      assert.equal(elements.command.textContent, "unchanged");
+      assert.equal(elements.updateCommand.textContent, "unchanged");
+    });
+  }
+
   it("keeps the Flatpak step hidden and logs it when the platform cannot be read", async (t) => {
     const { elements, requests, warnings } = setup(t, true, async () => {
       throw new Error("no platform");

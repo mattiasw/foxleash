@@ -1,19 +1,32 @@
-import { compareVersions } from "@foxleash/protocol";
+import { compareVersions, npxCommand } from "@foxleash/protocol";
 import type { Run, RunResult } from "./run-command.ts";
+import { type PathContext, runOnPath } from "./run-on-path.ts";
 
 export type NewestRelease = { ok: true; version: string } | { ok: false; reason: string };
 
 const NPM_TIMEOUT_MS = 15_000;
 const VERSION_LIMIT = 64;
 
-/** Asks npm for the version its `latest` tag names, which no release-age limit holds back. */
-export async function newestRelease(run: Run): Promise<NewestRelease> {
+/**
+ * Asks npm for the version its `latest` tag names, which no release-age limit holds back. On
+ * Windows npm is `npm.cmd`, which only the PATH search finds.
+ */
+export async function newestRelease(
+  run: Run,
+  system: Pick<PathContext, "platform" | "env" | "isFile">,
+): Promise<NewestRelease> {
   let result: RunResult;
   try {
     // Without --fetch-retries=0 npm retries an unreachable registry for over a minute.
-    result = await run("npm", ["view", "foxleash", "dist-tags", "--json", "--fetch-retries=0"], {
-      timeoutMs: NPM_TIMEOUT_MS,
-    });
+    result = await runOnPath(
+      "npm",
+      ["view", "foxleash", "dist-tags", "--json", "--fetch-retries=0"],
+      {
+        ...system,
+        run,
+        timeoutMs: NPM_TIMEOUT_MS,
+      },
+    );
   } catch {
     // spawn throws for some errors (ELOOP for one), and the lookup must never end setup or doctor.
     return { ok: false, reason: "npm could not be started" };
@@ -54,25 +67,28 @@ function latestOf(value: unknown): string | undefined {
   return latest;
 }
 
-/** The command that runs this exact version of Foxleash, which npx never swaps for an older one. */
-export function pinnedCommand(version: string, subcommand: string): string {
-  return `npx foxleash@${version} ${subcommand}`;
+/**
+ * The command that runs this exact version of Foxleash, which npx never swaps for an older one,
+ * as run on `os` (`npx.cmd` on Windows).
+ */
+export function pinnedCommand(version: string, subcommand: string, os: NodeJS.Platform): string {
+  return npxCommand(os, `foxleash@${version} ${subcommand}`);
 }
 
 /** `pinnedCommand` with npm's min-release-age limit switched off for this one run. */
-export function overrideCommand(version: string, subcommand: string): string {
-  return `npx --min-release-age=0 foxleash@${version} ${subcommand}`;
+export function overrideCommand(version: string, subcommand: string, os: NodeJS.Platform): string {
+  return npxCommand(os, `--min-release-age=0 foxleash@${version} ${subcommand}`);
 }
 
 /**
  * The pinned command and both override forms, in backticks: on npm 11.10 to 11.14
  * --min-release-age=0 fails against a `before` setting, and npm before 11.10 ignores it.
  */
-export function withOverride(version: string, subcommand: string): string {
+export function withOverride(version: string, subcommand: string, os: NodeJS.Platform): string {
   return (
-    `\`${pinnedCommand(version, subcommand)}\` (to skip an npm release-age limit: ` +
-    `\`${overrideCommand(version, subcommand)}\`, or with \`before\` set, ` +
-    `\`npx --before=2099-01-01 foxleash@${version} ${subcommand}\`)`
+    `\`${pinnedCommand(version, subcommand, os)}\` (to skip an npm release-age limit: ` +
+    `\`${overrideCommand(version, subcommand, os)}\`, or with \`before\` set, ` +
+    `\`${npxCommand(os, `--before=2099-01-01 foxleash@${version} ${subcommand}`)}\`)`
   );
 }
 
@@ -81,10 +97,11 @@ export function olderRelease(
   own: string,
   newest: string,
   subcommands: readonly string[],
+  os: NodeJS.Platform,
 ): string[] {
   return [
     `Foxleash ${own} is older than the newest release, ${newest}. npx runs an older release when your npm configuration has a release-age limit (min-release-age or before) and the newest release is younger than it. To get ${newest} now, which skips your limit for Foxleash, run:`,
-    ...subcommands.map((subcommand) => overrideCommand(newest, subcommand)),
+    ...subcommands.map((subcommand) => overrideCommand(newest, subcommand, os)),
     "With before in your npm configuration, use --before=2099-01-01 in place of --min-release-age=0. With a limit of 14 days or less you can also wait: the release npx gives you works with the current add-on.",
   ];
 }

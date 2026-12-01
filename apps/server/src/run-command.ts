@@ -18,7 +18,7 @@ export type Launch = typeof launchDetached;
 export function runCommand(
   command: string,
   args: readonly string[],
-  options: { timeoutMs: number },
+  options: { timeoutMs: number; windowsVerbatimArguments?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<RunResult> {
   return new Promise((resolve) => {
     // Our own flag, not execFile's timeout: a child that exits cleanly on SIGTERM must not read as ok.
@@ -26,7 +26,14 @@ export function runCommand(
     const child = execFile(
       command,
       [...args],
-      { shell: false, encoding: "utf8" },
+      {
+        shell: false,
+        encoding: "utf8",
+        // A console program started without a console would otherwise open a window.
+        windowsHide: true,
+        windowsVerbatimArguments: options.windowsVerbatimArguments ?? false,
+        ...(options.env === undefined ? {} : { env: options.env }),
+      },
       (error, stdout, stderr) => {
         clearTimeout(timer);
         resolve(timedOut ? { status: "timeout" } : toResult(error, stdout, stderr));

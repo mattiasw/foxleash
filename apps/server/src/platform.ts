@@ -1,28 +1,51 @@
 import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
+import { DRIVE_PATH } from "./host-files.ts";
+import { isInside } from "./save-file.ts";
 
-export type Platform = "linux" | "darwin";
+export type Platform = "linux" | "darwin" | "win32";
 
 /** The supported systems, as messages name them. */
-export const SUPPORTED_SYSTEMS = "Linux and macOS";
+export const SUPPORTED_SYSTEMS = "Linux, macOS and Windows";
 
 /**
- * What the path functions need to know about the system. Only macOS reads the OS home, which is
- * always an absolute path: `supportedSystem` refuses another.
+ * What the path functions need to know about the system. Only macOS and Windows read the OS
+ * home, which is always an absolute path: `supportedSystem` refuses another.
  */
-export type System = { platform: "linux" } | { platform: "darwin"; osHome: string };
+export type PosixSystem = { platform: "linux" } | { platform: "darwin"; osHome: string };
+
+export type WindowsSystem = { platform: "win32"; osHome: string; localAppData: string };
+
+export type System = PosixSystem | WindowsSystem;
 
 export interface SystemProcess {
   platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
   getuid?: () => number;
 }
 
-/** The system and uid when `proc` runs on Linux or macOS with getuid, else undefined. */
+/** Windows has no uid: the folder ACLs, read by SID, stand in for owner checks there. */
+export type SupportedSystem =
+  | { system: PosixSystem; uid: number }
+  | { system: WindowsSystem; uid?: undefined };
+
+/** The system, and the uid on Linux and macOS, when `proc` runs on one of them; else undefined. */
 export function supportedSystem(
   proc: SystemProcess,
   readOsHome: () => string = osHomeOf,
-): { system: System; uid: number } | undefined {
+): SupportedSystem | undefined {
+  if (proc.platform === "win32") {
+    const osHome = readOsHome();
+    if (!DRIVE_PATH.test(osHome)) {
+      throw new Error(
+        `your account's home folder ${JSON.stringify(osHome)} is not an absolute path`,
+      );
+    }
+    return {
+      system: { platform: "win32", osHome, localAppData: localAppDataOf(proc.env, osHome) },
+    };
+  }
   if (proc.getuid === undefined) {
     return undefined;
   }
@@ -38,6 +61,41 @@ export function supportedSystem(
     throw new Error(`your account's home folder ${JSON.stringify(osHome)} is not an absolute path`);
   }
   return { system: { platform: "darwin", osHome }, uid: proc.getuid() };
+}
+
+/**
+ * LOCALAPPDATA when it is a plain, normalized drive path inside the account's profile, else
+ * `<osHome>\AppData\Local`. Outside the profile, an account allowed to rename children of a
+ * folder above it could swap the launcher's folder. Local, not Roaming: a roaming profile would
+ * copy a machine-specific Node.js path to other machines.
+ */
+export function localAppDataOf(env: NodeJS.ProcessEnv, osHome: string): string {
+  const value = env.LOCALAPPDATA;
+  if (
+    value !== undefined &&
+    DRIVE_PATH.test(value) &&
+    path.win32.normalize(value) === value &&
+    insideProfile(value, osHome)
+  ) {
+    return value;
+  }
+  return path.win32.join(osHome, "AppData", "Local");
+}
+
+// path.win32.relative folds case beyond ASCII (the Kelvin sign to k), which NTFS does not: the
+// leading part must also match with ASCII letters folded alone.
+function insideProfile(value: string, osHome: string): boolean {
+  const relative = path.win32.relative(osHome, value);
+  return (
+    relative !== "" &&
+    isInside(relative, path.win32) &&
+    asciiLower(value.slice(0, osHome.length)) === asciiLower(osHome)
+  );
+}
+
+/** `text` with only its ASCII letters lower-cased, a fold NTFS agrees with. */
+export function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 /** The running process's system, for callers that do not gate. */

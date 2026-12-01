@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { Writable } from "node:stream";
 import { describe, it } from "node:test";
@@ -15,6 +16,7 @@ import {
   USAGE,
   uninstallCommand,
 } from "./cli.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
 
 describe("runCli usage", () => {
   for (const args of [[], ["nope"], ["constructor"], ["__proto__"], ["toString"]]) {
@@ -315,14 +317,14 @@ describe("runCli subcommands", () => {
 
 describe("the commands on a system Foxleash does not run on", () => {
   const systems = [
-    ["Windows", { platform: "win32", env: {} }],
+    ["AIX", { platform: "aix", env: {} }],
     ["FreeBSD, which has getuid", { platform: "freebsd", env: {}, getuid: () => 1001 }],
   ] as const;
   for (const [name, proc] of systems) {
     it(`makes doctor fail on ${name}`, async () => {
       const { deps, stdout, stderr } = setup();
       assert.equal(await doctorCommand({ noClaude: false }, deps, proc, unread), 1);
-      assert.equal(stdout(), "FAIL platform: Foxleash runs on Linux and macOS\n");
+      assert.equal(stdout(), "FAIL platform: Foxleash runs on Linux, macOS and Windows\n");
       assert.equal(stderr(), "");
     });
 
@@ -333,7 +335,7 @@ describe("the commands on a system Foxleash does not run on", () => {
       it(`makes ${command} refuse ${name}`, async () => {
         const { deps, stdout, stderr } = setup();
         assert.equal(await run({ noClaude: true }, deps, proc, unread), 1);
-        assert.equal(stderr(), "Foxleash runs on Linux and macOS.\n");
+        assert.equal(stderr(), "Foxleash runs on Linux, macOS and Windows.\n");
         assert.equal(stdout(), "");
       });
     }
@@ -349,6 +351,38 @@ describe("the commands on a system Foxleash does not run on", () => {
       const proc = { platform: "darwin", env: {}, getuid: () => 501 } as const;
       await assert.rejects(async () => run({ noClaude: true }, deps, proc, () => "relative"), {
         message: 'your account\'s home folder "relative" is not an absolute path',
+      });
+    });
+
+    it(`makes ${command} take the Windows route`, { skip: OFF_WINDOWS }, async () => {
+      await inWindowsRoot(async () => {
+        const { deps, stdout } = setup();
+        // No SystemRoot and no PATH: reg.exe, cmd.exe and claude cannot be found, let alone run.
+        const proc = { platform: "win32", env: {} } as const;
+        const code = await run({ noClaude: true }, deps, proc, () => "C:\\root\\home");
+        assert.equal(code, 1);
+        assert.equal(
+          stdout().split("\n")[0],
+          command === "doctor"
+            ? "FAIL native manifest: HKCU\\Software\\Mozilla\\NativeMessagingHosts\\foxleash names no manifest; run npm run setup"
+            : `your home folder ${JSON.stringify(homedir())} is not an absolute drive path`,
+        );
+        if (command === "doctor") {
+          assert.ok(
+            stdout().includes(
+              "FAIL runtime folder: no host has started yet in C:\\root\\home\\AppData\\Local\\foxleash\\hosts;",
+            ),
+            stdout(),
+          );
+        }
+      });
+    });
+
+    it(`makes ${command} pass Windows, reading the OS home it is given`, async () => {
+      const { deps } = setup();
+      const proc = { platform: "win32", env: {} } as const;
+      await assert.rejects(async () => run({ noClaude: true }, deps, proc, () => "\\Users\\a"), {
+        message: 'your account\'s home folder "\\\\Users\\\\a" is not an absolute path',
       });
     });
   }

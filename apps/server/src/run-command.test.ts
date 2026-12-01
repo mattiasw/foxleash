@@ -83,6 +83,15 @@ describe("runCommand", () => {
     });
   });
 
+  it("gives the child the environment it is passed, else this process's", LIMIT, async () => {
+    const script = "process.stdout.write(process.env.FOXLEASH_PROBE ?? 'unset')";
+    const env = { ...process.env, FOXLEASH_PROBE: "given" };
+    const given = await runCommand(process.execPath, ["-e", script], { timeoutMs: 5000, env });
+    assert.equal(given.status === "ok" ? given.stdout : given.status, "given");
+    const own = await runCommand(process.execPath, ["-e", script], { timeoutMs: 5000 });
+    assert.equal(own.status === "ok" ? own.stdout : own.status, "unset");
+  });
+
   it("returns timeout for a child that exits cleanly on SIGTERM", LIMIT, async () => {
     const script = "process.on('SIGTERM', () => process.exit(0)); setTimeout(() => {}, 3000)";
     assert.deepEqual(await runCommand(process.execPath, ["-e", script], { timeoutMs: 1000 }), {
@@ -131,6 +140,23 @@ if (result.status !== "ok") process.exit(9);`;
     });
     assert.deepEqual(result, { status: "ok", code: 0, stdout: "", stderr: "" });
     assert.ok(Date.now() - started < 10_000);
+  });
+});
+
+describe("runCommand on Windows", {
+  skip: process.platform !== "win32" && "cmd.exe runs only on Windows",
+}, () => {
+  it("passes a quoted cmd.exe line through only with windowsVerbatimArguments", LIMIT, async () => {
+    const cmd = systemToolPath(process.env, "cmd.exe");
+    assert.ok(cmd !== undefined, "SystemRoot is not a plain drive path");
+    const args = ["/d", "/s", "/c", '"echo "x y""'];
+    const verbatim = await runCommand(cmd, args, {
+      timeoutMs: 5000,
+      windowsVerbatimArguments: true,
+    });
+    assert.deepEqual(verbatim, { status: "ok", code: 0, stdout: '"x y"\r\n', stderr: "" });
+    const quoted = await runCommand(cmd, args, { timeoutMs: 5000 });
+    assert.notEqual(quoted.status === "ok" ? quoted.stdout : "", '"x y"\r\n');
   });
 });
 

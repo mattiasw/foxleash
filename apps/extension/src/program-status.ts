@@ -2,7 +2,9 @@ import {
   ADDON_PAGE_URL,
   NODE_REQUIREMENT,
   SETUP_COMMAND,
+  setupCommandFor,
   UPDATE_COMMAND,
+  updateCommandFor,
 } from "@foxleash/protocol";
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { warn } from "./log.ts";
@@ -75,6 +77,11 @@ export function watchProgram<Handle>({
   browser.runtime.getPlatformInfo().then(
     (info) => {
       elements.flatpak.hidden = info.os !== "linux";
+      const command = setupCommandFor(info.os);
+      if (command !== SETUP_COMMAND) {
+        elements.command.textContent = command;
+        elements.updateCommand.textContent = updateCommandFor(info.os);
+      }
     },
     (error: unknown) => warn({ event: "platform_info_failed", error: String(error) }),
   );

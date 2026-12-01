@@ -1,11 +1,13 @@
 import net from "node:net";
 import {
   type MethodName,
+  npxCommand,
   type Params,
   PROTOCOL_VERSION,
   parseMessage,
   protocolMismatch,
   type ResponseErrorData,
+  updateCommandFor,
   type WelcomeMessage,
 } from "@foxleash/protocol";
 import {
@@ -107,8 +109,8 @@ interface Pending {
   timer: NodeJS.Timeout;
 }
 
-const NO_HOST =
-  "No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run `npx foxleash doctor` (in a Foxleash checkout, `npm run doctor`) if it still fails.";
+const NO_HOST = `No Foxleash native host is running: start Firefox with the Foxleash extension installed, and run \`${npxCommand(process.platform, "foxleash doctor")}\` (in a Foxleash checkout, \`npm run doctor\`) if it still fails.`;
+const UPDATE = `\`${updateCommandFor(process.platform)}\``;
 const TIMEOUT = "The Foxleash native host did not answer in time.";
 const CLOSING = "the MCP server is closing";
 const HOST_CLOSED = "the host closed the connection";
@@ -267,6 +269,7 @@ export class Bridge {
       mismatch: protocolMismatch(
         { part: "mcp", protocol: PROTOCOL_VERSION, version: this.#version },
         { part: "host", protocol: welcome.protocol, version: welcome.version },
+        UPDATE,
       ),
       lostReason: null,
     };

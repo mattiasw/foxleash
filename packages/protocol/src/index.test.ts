@@ -6,6 +6,7 @@ import {
   NATIVE_HOST_NAME,
   OLDEST_SERVED_PROTOCOL,
   PROTOCOL_VERSION,
+  SETUP_COMMAND,
 } from "./index.ts";
 
 describe("protocol constants", () => {
@@ -21,6 +22,10 @@ describe("protocol constants", () => {
   it("gives the dev build an email-style add-on ID of its own", () => {
     assert.match(DEV_EXTENSION_ID, /^[a-z0-9-]+@[a-z0-9.-]+\.[a-z]+$/);
     assert.notEqual(DEV_EXTENSION_ID, EXTENSION_ID);
+  });
+
+  it("keeps the setup command's text", () => {
+    assert.equal(SETUP_COMMAND, "npx foxleash setup");
   });
 
   it("starts the protocol at a positive integer", () => {

@@ -19,6 +19,7 @@ import { parseProbeResult, probeCommand, runProbe } from "./probe.ts";
 import { type ProbeReport, renderMarkdown } from "./probe-report.ts";
 import { type FakeHost, startFakeHost, testEndpoint } from "./testing/fake-host.ts";
 import { TEMP_ROOT } from "./testing/temp-root.ts";
+import { inWindowsRoot, OFF_WINDOWS } from "./testing/windows-root.ts";
 import { SERVER_VERSION } from "./version.ts";
 
 interface Base {
@@ -471,7 +472,7 @@ describe("runProbe", () => {
 
 describe("probeCommand", () => {
   for (const [name, getuid, platform] of [
-    ["Windows", undefined, "win32"],
+    ["AIX", undefined, "aix"],
     ["FreeBSD, which has getuid", () => uid, "freebsd"],
     ["Linux without getuid", undefined, "linux"],
   ] as const) {
@@ -491,10 +492,40 @@ describe("probeCommand", () => {
         unreadOsHome,
       );
       assert.equal(code, 1);
-      assert.equal(stderr.text(), "foxleash probe runs on Linux and macOS.\n");
+      assert.equal(stderr.text(), "foxleash probe runs on Linux, macOS and Windows.\n");
       assert.equal(stdout.text(), "");
     });
   }
+
+  it("reads host files in the runtime folder under the OS home on Windows", {
+    ...LIMIT,
+    skip: OFF_WINDOWS,
+  }, async () => {
+    await inWindowsRoot(async () => {
+      // A file where the runtime folder should be: only the named-pipe kind reads it.
+      writeFileSync("C:\\root\\home\\AppData\\Local\\foxleash", "");
+      const cwd = process.cwd();
+      const stderr = collector();
+      const stdout = collector();
+      const code = await probeCommand(
+        {
+          urls: ["https://a.example/"],
+          out: undefined,
+          stdout: stdout.stream,
+          stderr: stderr.stream,
+        },
+        { env: {}, platform: "win32", cwd: () => cwd },
+        () => "C:\\root\\home",
+      );
+      assert.equal(code, 1);
+      assert.equal(
+        stderr.text(),
+        "foxleash probe: opening https://a.example/; Firefox may ask in the new tab whether to allow its site\n" +
+          "foxleash probe: The Foxleash runtime folder C:\\root\\home\\AppData\\Local\\foxleash is not a directory; remove it and try again.\n",
+      );
+      assert.equal(stdout.text(), "");
+    });
+  });
 
   it("finds the host in Application Support under the OS home on macOS", {
     ...LIMIT,
@@ -519,7 +550,7 @@ describe("probeCommand", () => {
 
   it("runs the probe with the process's environment and working directory", {
     ...LIMIT,
-    skip: PIPES && "the platform gate refuses Windows",
+    skip: PIPES && "Unix sockets",
   }, async () => {
     const base = privateBase();
     await fakeHost(base.socketDir, standard());

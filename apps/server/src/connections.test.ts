@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 // docs/amo/listing.md says which network connections Foxleash makes itself: a command or a
 // module added here that opens another one changes that sentence too.
 describe("the program's source", () => {
-  const COMMAND = /\b(?:run|launch)\(\s*"([^"]+)"(?:,\s*\[\s*"([^"]+)")?/g;
+  const COMMAND = /\b(?:run|runOnPath|launch)\(\s*"([^"]+)"(?:,\s*\[\s*"([^"]+)")?/g;
   const CONNECTION = /"node:(?:http|https|http2|tls|dgram)"|\bfetch\(|\bWebSocket\(/;
 
   it("runs no other command than claude, firefox and npm view", async () => {
