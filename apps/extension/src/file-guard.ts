@@ -12,6 +12,7 @@ import type {
   RequestDetails,
   Tab,
   TabChangeInfo,
+  Timers,
 } from "./browser-api.ts";
 import { warn } from "./log.ts";
 import { MAX_REMEMBERED_GROUPS, type SessionGroups } from "./session-groups.ts";
@@ -46,11 +47,19 @@ export const MAX_GONE_TABS = 200;
 export const DOCUMENT_AGE_MS = 60_000;
 /** The most sites whose documents a tab keeps; past it, the tab's document flood mark. */
 export const MAX_TAB_SITES = 200;
+/**
+ * When a refused complete download's file is removed again, after the first removal: a file can
+ * come back at its path. On Windows Firefox reports a download complete before it writes the file's
+ * Zone.Identifier stream (`DownloadIntegration.downloadDone`), which probably recreates a file
+ * removed meanwhile, empty. All run before `upload_file` would take such a file for its age.
+ */
+export const REMOVE_AGAIN_MS = [1_000, 4_000] as const;
 
-export interface FileGuardDeps {
+export interface FileGuardDeps<Handle> {
   browser: Pick<BrowserApi, "webRequest" | "tabs" | "webNavigation" | "downloads" | "runtime">;
   groups: Pick<SessionGroups, "sessionOf" | "rememberedSessionOf">;
   access: Pick<SiteAccess, "view" | "onRunningChange" | "onWithdraw" | "running">;
+  timers: Timers<Handle>;
   /** The epoch clock webRequest's timeStamp is on: Date.now in the background. */
   now: () => number;
 }
@@ -301,7 +310,13 @@ const PAGE_TYPES: ReadonlySet<string> = new Set(["text/html", "application/xhtml
  * for a listener added there, and holds the request meanwhile (ADR 0071). They are never removed:
  * a session's group outlives its session, and a page left open in it can load a file at any time.
  */
-export function createFileGuard({ browser, groups, access, now }: FileGuardDeps): FileGuard {
+export function createFileGuard<Handle>({
+  browser,
+  groups,
+  access,
+  timers,
+  now,
+}: FileGuardDeps<Handle>): FileGuard {
   const refusals = new Map<number, Refusal[]>();
   const listeners = new Set<RefusalListener>();
   const removalListeners = new Set<RemovalListener>();
@@ -1287,10 +1302,14 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
         // Resolving means the file is gone; a search right after can still say it exists.
         await browser.downloads.removeFile(id);
         gone = true;
+        const { filename } = item;
+        for (const after of REMOVE_AGAIN_MS) {
+          timers.setTimeout(() => void removeAgain(id, filename, after), after);
+        }
       } else {
         // Firefox deletes the partial file of a download it interrupts, and removes the file of
         // no other download that is not complete.
-        gone = item?.state === "interrupted" && item.exists !== true;
+        gone = isInterruptedWithoutFile(item);
       }
     } catch (error: unknown) {
       // Not removed.
@@ -1316,6 +1335,30 @@ export function createFileGuard({ browser, groups, access, now }: FileGuardDeps)
       attempt(() => listener(removal));
     }
     return true;
+  }
+
+  /** Removes a refused complete download's file again if Firefox wrote it back. Never rejects. */
+  async function removeAgain(id: number, filename: string, after: number): Promise<void> {
+    // Which call a rejection came from, for the kept warning.
+    let step: "search_again" | "removeFile_again" = "search_again";
+    try {
+      // Every item at the path, compared ignoring case, this one included.
+      const items = await browser.downloads.search({ filename });
+      if (items.find((other) => other.id === id)?.state !== "complete") return;
+      // Firefox numbers downloads in the order they began: a later one at the path owns the file
+      // there, unless it ended with none, and is judged on its own.
+      if (items.some((other) => other.id > id && !isInterruptedWithoutFile(other))) return;
+      step = "removeFile_again";
+      await browser.downloads.removeFile(id);
+    } catch (error: unknown) {
+      const message = String(error);
+      if (message.endsWith(`Could not remove download id ${id} because the file doesn't exist`)) {
+        return;
+      }
+      warn({ event: "file_guard_download_kept", id, after, step, error: message });
+      return;
+    }
+    warn({ event: "file_guard_file_returned", id, after });
   }
 
   /** Forgets what is too old to match. */
@@ -1406,6 +1449,11 @@ function attempt(step: () => void): void {
   } catch {
     // The response is cancelled all the same.
   }
+}
+
+/** Whether the download was interrupted and its file is gone. */
+function isInterruptedWithoutFile(item: DownloadItem | undefined): boolean {
+  return item?.state === "interrupted" && item.exists !== true;
 }
 
 /** A document's site; a `blob:` document, which a page can open, has its origin's. */

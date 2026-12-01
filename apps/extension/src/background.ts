@@ -63,7 +63,7 @@ const recordings = createConsoleRecording({
   now: () => Date.now(),
 });
 const network = createNetworkLog({ browser, groups, access, now: () => Date.now() });
-const files = createFileGuard({ browser, groups, access, now: () => Date.now() });
+const files = createFileGuard({ browser, groups, access, timers, now: () => Date.now() });
 createRemovedFiles({ browser, files, access, recipes, now: () => Date.now() });
 const hops = createLoadHops({ browser, access, timers });
 const views = createPageViews({ browser, groups, access });

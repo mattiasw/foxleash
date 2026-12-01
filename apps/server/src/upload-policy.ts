@@ -66,7 +66,9 @@ interface Policy {
 
 /**
  * A file saved or changed less than this long ago is refused: a file guard in the extension may
- * still be removing it, after the fact, when a page in the agent's tabs got it saved.
+ * still be removing it, after the fact, when a page in the agent's tabs got it saved. It removes
+ * such a file again later (`REMOVE_AGAIN_MS` in the extension's `file-guard.ts`), so this must stay
+ * above the last of those delays; a test of the extension holds it there.
  */
 export const FRESH_FILE_MS = 5_000;
 

@@ -242,7 +242,7 @@
         { "file": "apps/extension/src/file-guard.ts", "contains": "return { cancel: true };" },
         {
           "file": "apps/extension/src/background.ts",
-          "contains": "createFileGuard({ browser, groups, access, now: () => Date.now() })"
+          "contains": "createFileGuard({ browser, groups, access, timers, now: () => Date.now() })"
         },
         {
           "file": "apps/extension/src/file-guard.ts",

@@ -12040,6 +12040,7 @@ function setup({
     browser: { ...fake.browser, tabs: { ...fake.browser.tabs } },
     groups,
     access,
+    timers: createFakeTimers(),
     now: () => timers.now(),
   });
   // Its own clock: a wait that saw no request, as every load of the fake is, leaves a timer that

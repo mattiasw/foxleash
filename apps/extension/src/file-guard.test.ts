@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { FRESH_FILE_MS } from "../../server/src/upload-policy.ts";
 import type {
   BrowserApi,
   HeadersReceivedDetails,
@@ -26,6 +27,7 @@ import {
   MAX_REFUSALS,
   MAX_TAB_HOPS,
   MAX_TAB_SITES,
+  REMOVE_AGAIN_MS,
   type Removal,
 } from "./file-guard.ts";
 import { createSessionGroups, MAX_REMEMBERED_GROUPS } from "./session-groups.ts";
@@ -812,7 +814,13 @@ describe("a tab or window opened from another tab", { timeout: 10000 }, () => {
   it("is tied to the group of an opener seen only among the tabs open at the start", async (t) => {
     const unhandled = unhandledRejections(t);
     const { fake, groups, access, opener } = await groupedBeforeGuard();
-    createFileGuard({ browser: fake.browser, groups, access, now: () => 0 });
+    createFileGuard({
+      browser: fake.browser,
+      groups,
+      access,
+      timers: createFakeTimers(),
+      now: () => 0,
+    });
     await flush();
     assert.equal(fake.createdNavigationTargetListenerCount(), 1);
     fake.removeTab(opener.id);
@@ -840,7 +848,7 @@ describe("a tab or window opened from another tab", { timeout: 10000 }, () => {
         },
       },
     };
-    createFileGuard({ browser, groups, access, now: () => 0 });
+    createFileGuard({ browser, groups, access, timers: createFakeTimers(), now: () => 0 });
     await flush();
     fake.ungroup(opener.id);
     gate.resolve();
@@ -1909,6 +1917,178 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
       { event: "file_guard_download_kept", id: 7, state: "in_progress" },
       { event: "file_guard_download_kept", id: 7, step: "search", error: "Error: Cannot search" },
     ]);
+  });
+
+  it("when complete, has its file removed again later, reported once and logged by nobody", async (t) => {
+    const warned = warnings(t);
+    const { fake, guardTimers, guard, tab, heard, removed } = await refusedComplete();
+    // All of it before any follow-up: `idle` waited for `settled()`.
+    assert.deepEqual(fake.removedFiles, [1]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
+    assert.deepEqual(heard, [[tab.id, B, 0]]);
+    assert.equal(removed.length, 1);
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.equal(heard.length, 1);
+    assert.equal(removed.length, 1);
+    // The follow-up found no file: Firefox's "doesn't exist" is not logged.
+    assert.deepEqual(warned(), []);
+  });
+
+  it("when its file comes back, has it removed and logged, with no second report", async (t) => {
+    const warned = warnings(t);
+    const { fake, clock, guardTimers, guard, tab, heard, removed } = await refusedComplete();
+    fake.restoreFile(1);
+    clock.now = 5_000;
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.deepEqual(warned(), [
+      { event: "file_guard_file_returned", id: 1, after: REMOVE_AGAIN_MS[0] },
+    ]);
+    assert.deepEqual(guard.refusedSince(tab.id, 5_000), []);
+    assert.equal(heard.length, 1);
+    assert.equal(removed.length, 1);
+  });
+
+  it("is removed again only after each of REMOVE_AGAIN_MS, each from the first removal", async () => {
+    const { fake, guardTimers, guard } = await refusedComplete();
+    const steps = [
+      [REMOVE_AGAIN_MS[0] - 1, 1],
+      [1, 2],
+      [REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0] - 1, 2],
+      [1, 3],
+    ] as const;
+    for (const [ms, calls] of steps) {
+      guardTimers.advance(ms);
+      await idle(guard);
+      assert.equal(fake.removedFiles.length, calls, `${guardTimers.now()}`);
+    }
+    assert.equal(guardTimers.pending(), 0);
+  });
+
+  it("is removed again for the last time before upload_file would take a file for its age", () => {
+    assert.ok(Math.max(...REMOVE_AGAIN_MS) < FRESH_FILE_MS);
+  });
+
+  it("is not removed again when a download begun later that can have a file has its path", async (t) => {
+    const warned = warnings(t);
+    for (const [later, stops] of [
+      [{ state: "complete" }, true],
+      [{ state: "in_progress" }, true],
+      [{ state: "interrupted", exists: true }, true],
+      [{ state: "interrupted", exists: false }, false],
+      [{ state: "interrupted" }, false],
+    ] as const) {
+      const { fake, guardTimers, guard } = await refusedComplete();
+      fake.downloads.set(2, {
+        id: 2,
+        url: `${C}/2`,
+        filename: "/home/user/Downloads/file-1",
+        startTime: new Date(1020).toISOString(),
+        ...later,
+      });
+      fake.restoreFile(1);
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      assert.deepEqual(fake.removedFiles, stops ? [1] : [1, 1, 1], JSON.stringify(later));
+    }
+    // The file came back once, for each of the two that did not stop it.
+    assert.deepEqual(warned(), [
+      { event: "file_guard_file_returned", id: 1, after: REMOVE_AGAIN_MS[0] },
+      { event: "file_guard_file_returned", id: 1, after: REMOVE_AGAIN_MS[0] },
+    ]);
+  });
+
+  it("is removed again when a download begun earlier has its path", async (t) => {
+    const warned = warnings(t);
+    const { fake, guardTimers, guard } = await refusedComplete(2);
+    fake.downloads.set(1, {
+      id: 1,
+      url: `${C}/1`,
+      filename: "/home/user/Downloads/file-2",
+      state: "complete",
+      startTime: new Date(1000).toISOString(),
+    });
+    fake.restoreFile(2);
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [2, 2]);
+    assert.deepEqual(warned(), [
+      { event: "file_guard_file_returned", id: 2, after: REMOVE_AGAIN_MS[0] },
+    ]);
+  });
+
+  it("is not removed again once erased from the list or no longer complete", async (t) => {
+    const warned = warnings(t);
+    for (const how of ["erased", "interrupted"] as const) {
+      const { fake, guardTimers, guard } = await refusedComplete();
+      if (how === "erased") fake.downloads.delete(1);
+      const item = fake.downloads.get(1);
+      if (item !== undefined) item.state = "interrupted";
+      fake.restoreFile(1);
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      assert.deepEqual(fake.removedFiles, [1], how);
+    }
+    assert.deepEqual(warned(), []);
+  });
+
+  it("schedules no later removal when its file was not removed by the guard", async (t) => {
+    const warned = warnings(t);
+    for (const how of ["interrupted by the cancel", "removal fails"] as const) {
+      const { fake, clock, guardTimers, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      hop(fake, { tabId: tab.id, timeStamp: 1000 });
+      clock.now = 1010;
+      if (how === "removal fails") fake.failRemoveFile(new Error("Cannot remove"));
+      download(fake, {
+        id: 1,
+        started: 1004,
+        state: how === "removal fails" ? "complete" : undefined,
+      });
+      await idle(guard);
+      assert.equal(guardTimers.pending(), 0, how);
+    }
+    assert.deepEqual(warned(), [
+      {
+        event: "file_guard_download_kept",
+        id: 1,
+        state: "complete",
+        step: "removeFile",
+        error: "Error: Cannot remove",
+      },
+    ]);
+  });
+
+  it("logs a later removal or search that fails, and lets nothing escape", async (t) => {
+    const unhandled = unhandledRejections(t);
+    const warned = warnings(t);
+    for (const how of ["removal fails", "search fails"] as const) {
+      const { fake, guardTimers, guard } = await refusedComplete();
+      if (how === "removal fails") fake.failRemoveFile(new Error("Cannot remove"));
+      if (how === "search fails") {
+        t.mock.method(fake.browser.downloads, "search", async () => {
+          throw new Error("Cannot search");
+        });
+      }
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+    }
+    const kept = (step: string, error: string) =>
+      REMOVE_AGAIN_MS.map((after) => ({
+        event: "file_guard_download_kept",
+        id: 1,
+        after,
+        step,
+        error,
+      }));
+    assert.deepEqual(warned(), [
+      ...kept("removeFile_again", "Error: Cannot remove"),
+      ...kept("search_again", "Error: Cannot search"),
+    ]);
+    assert.deepEqual(unhandled, []);
   });
 
   it("is refused once when a load arrives while its own judgement waits", async (t) => {
@@ -4031,7 +4211,13 @@ function restart(fake: FakeBrowser, browser: BrowserApi = fake.browser) {
   const groups = createSessionGroups(browser);
   const sessions: SessionMemory = new Map();
   const access = createSiteAccess({ browser, groups, sessions, timers });
-  const guard = createFileGuard({ browser, groups, access, now: () => 0 });
+  const guard = createFileGuard({
+    browser,
+    groups,
+    access,
+    timers: createFakeTimers(),
+    now: () => 0,
+  });
   return { groups, sessions, access, guard };
 }
 
@@ -4070,7 +4256,15 @@ function setup() {
   const groups = createSessionGroups(fake.browser);
   const sessions: SessionMemory = new Map();
   const access = createSiteAccess({ browser: fake.browser, groups, sessions, timers });
-  const guard = createFileGuard({ browser: fake.browser, groups, access, now: () => clock.now });
+  // The guard's own timers: advancing them runs no timer of the site access.
+  const guardTimers = createFakeTimers();
+  const guard = createFileGuard({
+    browser: fake.browser,
+    groups,
+    access,
+    timers: guardTimers,
+    now: () => clock.now,
+  });
 
   /** A tab on A's page in the session's group, with A stored as approved. */
   async function tabIn(session: string): Promise<FakeTab> {
@@ -4086,7 +4280,7 @@ function setup() {
     return respondOnce(fake, details);
   }
 
-  return { fake, clock, groups, sessions, access, guard, tabIn, respond };
+  return { fake, clock, guardTimers, groups, sessions, access, guard, tabIn, respond };
 }
 
 /**
@@ -4104,4 +4298,23 @@ async function refusedByLoad(item: { state?: string; exists?: boolean } = {}) {
   download(fake, { id: 1, started: 1004, ...item });
   await idle(guard);
   return { ...context, first, heard };
+}
+
+/**
+ * A setup where download `id` of B's export, complete, was refused by a load in `tab`, a tab of
+ * the session s1, and its file removed; `heard` and `removed` collect what `onRefused` and
+ * `onRemoved` heard.
+ */
+async function refusedComplete(id = 1) {
+  const context = setup();
+  const { fake, clock, guard, tabIn } = context;
+  const tab = await tabIn("s1");
+  const heard: unknown[][] = [];
+  guard.onRefused((...refusal) => heard.push(refusal));
+  const removed = removals(guard);
+  hop(fake, { tabId: tab.id, timeStamp: 1000 });
+  clock.now = 1010;
+  download(fake, { id, started: 1004, state: "complete" });
+  await idle(guard);
+  return { ...context, tab, heard, removed };
 }

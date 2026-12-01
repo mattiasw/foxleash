@@ -53,6 +53,12 @@ in front, in no tab group, so no agent sees it; the page has no control. Why: Fi
 only showed the file as cancelled, or as moved or missing. A load stopped before Firefox starts a
 download saves no file and is not listed.
 
+Amended 2026-12-01: after removing a complete download's file, `refuse` removes it again twice in
+the next 4 seconds unless a later download has its path: on Windows a removed file was seen to come
+back, empty, at the download's path, and `upload_file` then accepted it. Why it comes back is not
+established; probably Firefox writing the file's Zone.Identifier stream, which it does on Windows
+after it reports the download complete.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -165,7 +171,15 @@ Once it is gone, a match by a hop, a kept document or a shown frame is recorded 
 frame; one by a document that a later top page of another site replaced before the file began is
 recorded with `recordOnly`; a flood mark's is not. A download a hop refused stays in
 `refusedDownloads` for `HOP_GRACE_MS`, and `tell` records it for each load of its address begun
-before it and heard after it whose own verdict refuses, once per tab and frame.
+before it and heard after it whose own verdict refuses, once per tab and frame. After removing a
+complete item's file, `refuse` removes it again 1 and 4 seconds later (`REMOVE_AGAIN_MS`), both
+inside `upload_file`'s 5 second window for new files, unless a download Firefox began later has that
+path and can have a file there (its file is judged on its own); a file that came back is logged
+(`file_guard_file_returned`), and nothing more is recorded or told to the removal listeners. A later
+download the follow-up cannot see, one in a private window where Foxleash may not run or one removed
+from the download list meanwhile, does not stop it, so its file at that path is removed, as is the
+file of one that begins between a follow-up's search and its removal; a file that comes back after
+the last follow-up stays.
 
 **Results.** `refused` records the site (`redactedUrl`) for the tab and its tie's opener, each step
 in an `attempt` of its own so nothing turns a cancel into a pass, and tells `onRefused` listeners

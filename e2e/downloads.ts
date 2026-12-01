@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Firefox, isRecord } from "./firefox.ts";
@@ -35,6 +35,11 @@ export interface ListedDownload {
   size: number | undefined;
   /** Why the file at `filename` could not be read, when it could not. */
   diskError: string | undefined;
+  /**
+   * On Windows, what the Zone.Identifier stream of the file at `filename` holds, for the latest
+   * download there with a file on disk; else undefined.
+   */
+  zone: string | undefined;
 }
 
 /**
@@ -142,18 +147,45 @@ async function readDownloads(
   return downloads.map((download): ListedDownload => {
     const latest = !seen.has(download.filename);
     seen.add(download.filename);
-    if (!latest) return { ...download, latest, size: undefined, diskError: undefined };
+    if (!latest) {
+      return { ...download, latest, size: undefined, diskError: undefined, zone: undefined };
+    }
     // Checked on disk: Firefox's own `exists` can stay true after the guard removed the file.
     try {
       const size =
         download.filename === ""
           ? undefined
           : statSync(download.filename, { throwIfNoEntry: false })?.size;
-      return { ...download, latest, size, diskError: undefined };
+      const zone = size === undefined ? undefined : zoneOf(download.filename);
+      return { ...download, latest, size, diskError: undefined, zone };
     } catch (error: unknown) {
-      return { ...download, latest, size: undefined, diskError: messageOf(error) };
+      return { ...download, latest, size: undefined, diskError: messageOf(error), zone: undefined };
     }
   });
+}
+
+/**
+ * On Windows, what the Zone.Identifier stream of the file at `path` holds; Node reads an NTFS
+ * alternate data stream by that path. Elsewhere undefined, read nothing. Never throws.
+ */
+function zoneOf(path: string): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  try {
+    const zone = /^ZoneId=(\d+)\r?$/m.exec(readFileSync(`${path}:Zone.Identifier`, "utf8"));
+    return `Zone.Identifier ZoneId=${zone?.[1] ?? "?"}`;
+  } catch (error: unknown) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      return `Zone.Identifier not read: ${messageOf(error)}`;
+    }
+    try {
+      // The file guard removes files up to seconds after a refusal, so the read can lose the race.
+      return statSync(path, { throwIfNoEntry: false }) === undefined
+        ? "file removed while read"
+        : "no Zone.Identifier";
+    } catch (statError: unknown) {
+      return `Zone.Identifier not read: ${messageOf(statError)}`;
+    }
+  }
 }
 
 function describeDownload(download: ListedDownload): string {
@@ -170,5 +202,7 @@ function describeDownload(download: ListedDownload): string {
 function diskOf(download: ListedDownload): string {
   if (!download.latest) return "a later download has this path";
   if (download.diskError !== undefined) return `disk not read: ${download.diskError}`;
-  return download.size === undefined ? "not on disk" : `on disk, ${download.size} bytes`;
+  if (download.size === undefined) return "not on disk";
+  const zone = download.zone === undefined ? "" : `, ${download.zone}`;
+  return `on disk, ${download.size} bytes${zone}`;
 }

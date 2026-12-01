@@ -2038,7 +2038,13 @@ function setup() {
   const sessions: SessionMemory = new Map();
   const access = createSiteAccess({ browser: fake.browser, groups, sessions, timers });
   const navigations = createTabNavigations({ browser: fake.browser, timers });
-  const files = createFileGuard({ browser: fake.browser, groups, access, now: () => Date.now() });
+  const files = createFileGuard({
+    browser: fake.browser,
+    groups,
+    access,
+    timers: createFakeTimers(),
+    now: () => Date.now(),
+  });
   // Its own clock, so the timer a wait that saw no request leaves is not among the pending ones.
   const hops = createLoadHops({ browser: fake.browser, access, timers: createFakeTimers() });
   const pages = createPageScripts({ browser: fake.browser, groups, access, timers, navigations });

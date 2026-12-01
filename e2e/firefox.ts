@@ -34,6 +34,12 @@ const LIFETIME_WRAPPER =
 const TAIL_BYTES = 8 * 1024;
 // Holds a whole start and extension install with FOXLEASH_E2E_FIREFOX_LOGS on.
 const FIREFOX_LOGS_TAIL_BYTES = 64 * 1024;
+/** How many of the extension's warning lines a failure message shows, the last ones. */
+const WARNING_LINES = 100;
+/** How much of each of those lines it keeps. */
+const WARNING_LINE_CHARACTERS = 2_000;
+/** How a line of the extension's `warn()` starts in Firefox's console echo (stdout). */
+const WARNING_START = 'console.warn: "{\\"event\\":';
 const LISTEN_TIMEOUT_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 30_000;
@@ -235,6 +241,8 @@ export interface FirefoxOutput {
   stderr: string;
   /** How much of each stream the tails keep. */
   tailBytes: number;
+  /** The extension's warning lines, the last WARNING_LINES. */
+  warnings: string[];
 }
 
 /** A browsing context, a tab or a frame, and the URL of its document. */
@@ -468,10 +476,19 @@ export async function launchFirefox({
   const tailBytes = firefoxLogs ? FIREFOX_LOGS_TAIL_BYTES : TAIL_BYTES;
   const stdoutTail = tailBuffer(tailBytes);
   const stderrTail = tailBuffer(tailBytes);
+  const warnings: string[] = [];
+  const stdoutLines = lineSplitter((line) => collectWarning(warnings, line));
+  const stderrLines = lineSplitter((line) => collectWarning(warnings, line));
   child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", (chunk: string) => stdoutTail.push(chunk));
+  child.stdout?.on("data", (chunk: string) => {
+    stdoutTail.push(chunk);
+    stdoutLines.push(chunk);
+  });
   child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk: string) => stderrTail.push(chunk));
+  child.stderr?.on("data", (chunk: string) => {
+    stderrTail.push(chunk);
+    stderrLines.push(chunk);
+  });
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => resolve());
   });
@@ -482,7 +499,12 @@ export async function launchFirefox({
   });
 
   function output(): FirefoxOutput {
-    return { stdout: stdoutTail.read(), stderr: stderrTail.read(), tailBytes };
+    return {
+      stdout: stdoutTail.read(),
+      stderr: stderrTail.read(),
+      tailBytes,
+      warnings: [...warnings],
+    };
   }
 
   let marionette: Marionette | undefined;
@@ -1257,6 +1279,29 @@ function tailBuffer(size: number): Tail {
 }
 
 /**
+ * Calls `onLine` with each whole line of the chunks pushed, without its line break. The unfinished
+ * last line is carried to the next chunk, only its first WARNING_LINE_CHARACTERS characters: a
+ * stream that writes no line break cannot grow it without bound.
+ */
+function lineSplitter(onLine: (line: string) => void): { push(chunk: string): void } {
+  let carried = "";
+  return {
+    push(chunk) {
+      const lines = (carried + chunk).split("\n");
+      carried = (lines.pop() ?? "").slice(0, WARNING_LINE_CHARACTERS);
+      for (const line of lines) onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+    },
+  };
+}
+
+/** Keeps `line` in `warnings` when it is the extension's, and only the last WARNING_LINES. */
+function collectWarning(warnings: string[], line: string): void {
+  if (!line.startsWith(WARNING_START)) return;
+  warnings.push(line.slice(0, WARNING_LINE_CHARACTERS));
+  if (warnings.length > WARNING_LINES) warnings.shift();
+}
+
+/**
  * Resolves with the first match of `parse` in any of the output `streams`, checked whenever
  * Firefox writes to stdout or stderr.
  */
@@ -1625,8 +1670,9 @@ function messageOf(error: unknown): string {
 }
 
 /** The output tails, for a failure message. */
-export function describeOutput({ stdout, stderr, tailBytes }: FirefoxOutput): string {
+export function describeOutput({ stdout, stderr, tailBytes, warnings }: FirefoxOutput): string {
   return (
+    `\n--- the extension's warnings (last ${WARNING_LINES} lines) ---\n${warnings.join("\n") || "(none)"}` +
     `\n--- Firefox stderr (last ${tailBytes} bytes) ---\n${stderr || "(empty)"}` +
     `\n--- Firefox stdout (last ${tailBytes} bytes) ---\n${stdout || "(empty)"}`
   );

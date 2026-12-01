@@ -276,6 +276,8 @@ export interface FakeBrowser {
   removedFiles: number[];
   /** Makes every later `downloads.removeFile` reject with `error`. */
   failRemoveFile(error: unknown): void;
+  /** Puts download `id`'s file back, as Firefox can after a removal; the next `removeFile` resolves. */
+  restoreFile(id: number): void;
   /** Lists the download, as `downloads.search` answers for it, and fires `downloads.onCreated`. */
   emitDownloadCreated(item: DownloadItem): void;
   /** Listeners on `downloads.onChanged`. */
@@ -476,6 +478,8 @@ export function createFakeBrowser(): FakeBrowser {
   let downloadFailure: { error: unknown } | undefined;
   let cancelFailure: { error: unknown } | undefined;
   let removeFileFailure: { error: unknown } | undefined;
+  /** The downloads whose file `removeFile` removed. */
+  const removedFileIds = new Set<number>();
   const onDownloadCreated = createEvent<(item: DownloadItem) => void>();
   let nextDownloadId = 1;
 
@@ -825,9 +829,16 @@ export function createFakeBrowser(): FakeBrowser {
         }
         return id;
       },
-      search: async ({ id }) => {
-        const item = fake.downloads.get(id);
-        return item === undefined ? [] : [{ ...item }];
+      search: async (query) => {
+        if ("id" in query) {
+          const item = fake.downloads.get(query.id);
+          return item === undefined ? [] : [{ ...item }];
+        }
+        const path = query.filename.toLowerCase();
+        return [...fake.downloads.values()]
+          .filter((item) => item.filename.toLowerCase() === path)
+          .sort((a, b) => a.id - b.id)
+          .map((item) => ({ ...item }));
       },
       cancel: async (id) => {
         fake.cancelledDownloads.push(id);
@@ -840,6 +851,10 @@ export function createFakeBrowser(): FakeBrowser {
       removeFile: async (id) => {
         fake.removedFiles.push(id);
         if (removeFileFailure !== undefined) throw removeFileFailure.error;
+        if (removedFileIds.has(id)) {
+          throw new Error(`Could not remove download id ${id} because the file doesn't exist`);
+        }
+        removedFileIds.add(id);
       },
       onChanged: onDownloadChanged,
       onCreated: onDownloadCreated,
@@ -1109,6 +1124,9 @@ export function createFakeBrowser(): FakeBrowser {
     removedFiles: [],
     failRemoveFile: (error) => {
       removeFileFailure = { error };
+    },
+    restoreFile: (id) => {
+      removedFileIds.delete(id);
     },
     emitDownloadCreated: (item) => {
       fake.downloads.set(item.id, item);

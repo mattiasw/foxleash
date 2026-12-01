@@ -190,7 +190,8 @@ export interface BrowserApi {
       saveAs: false;
       conflictAction: "uniquify";
     }): Promise<number>;
-    search(query: { id: number }): Promise<DownloadItem[]>;
+    /** Firefox matches `filename` as the whole absolute path, ignoring case. */
+    search(query: { id: number } | { filename: string }): Promise<DownloadItem[]>;
     /** Rejects for a download that is already complete. */
     cancel(id: number): Promise<void>;
     /** Deletes a complete download's file from the disk, its entry staying in the list; rejects for any other. */
