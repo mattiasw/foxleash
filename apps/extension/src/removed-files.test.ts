@@ -319,6 +319,32 @@ describe("the removals the page lists", { timeout: 10000 }, () => {
     assert.equal(MAX_ROWS, MAX_REMOVALS);
   });
 
+  it("drops the oldest removed file first, and one Foxleash could not remove only when no other is left", async (t) => {
+    for (const keptIds of [[1], [1, 2]]) {
+      const { remove, list } = setup(t);
+      for (let id = 1; id <= MAX_REMOVALS + 2; id += 1) {
+        remove({ id, at: id, kept: keptIds.includes(id) });
+      }
+      await settle();
+      const { removals, total } = await list();
+      assert.equal(removals.length, MAX_REMOVALS);
+      assert.deepEqual(
+        removals.filter(({ kept }) => kept).map(({ id }) => id),
+        keptIds.toReversed(),
+      );
+      assert.equal(removals[0]?.id, MAX_REMOVALS + 2);
+      assert.equal(removals.at(-keptIds.length - 1)?.id, 3 + keptIds.length);
+      assert.equal(total, MAX_REMOVALS + 2);
+    }
+    // Every one kept: the oldest goes.
+    const { remove, list } = setup(t);
+    for (let id = 1; id <= MAX_REMOVALS + 1; id += 1) remove({ id, at: id, kept: true });
+    await settle();
+    const { removals } = await list();
+    assert.equal(removals.length, MAX_REMOVALS);
+    assert.equal(removals.at(-1)?.id, 2);
+  });
+
   it("holds each removal's file name, site, cause, time, tie and matched tab", async (t) => {
     const { fake, remove, list } = setup(t);
     const tab = fake.openTab({ url: `${B}:8443/a?b=c`, title: "Reports" });
@@ -332,9 +358,26 @@ describe("the removals the page lists", { timeout: 10000 }, () => {
       cause: "built_file",
       tied: true,
       blocked: false,
+      kept: false,
       tab: { title: "Reports", site: `${B}:8443` },
     };
     assert.deepEqual((await list()).removals, [expected]);
+  });
+
+  it("marks a file Foxleash could not remove as kept, and counts it", async (t) => {
+    const { remove, list } = setup(t);
+    remove({ id: 1, at: 1 });
+    remove({ id: 2, at: 2, kept: true });
+    await settle();
+    const { removals, total } = await list();
+    assert.deepEqual(
+      removals.map(({ id, kept }) => [id, kept]),
+      [
+        [2, true],
+        [1, false],
+      ],
+    );
+    assert.equal(total, 2);
   });
 
   it("names a matched tab that is gone as closed", async (t) => {
@@ -528,6 +571,7 @@ function setup(t: TestContext, fake: FakeBrowser = createFakeBrowser()) {
       tabId: matched.id,
       tied: false,
       at: 1,
+      kept: false,
       ...fields,
     });
   }

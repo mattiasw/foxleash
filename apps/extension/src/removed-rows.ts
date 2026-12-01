@@ -35,16 +35,18 @@ const CAUSES: ReadonlySet<string> = new Set<RemovalCause>([
   "document_flood",
 ]);
 
+/** Each cause's reason; one in ACTED ends with what Foxleash did to the file, added to it. */
 const WHY: Record<RemovalCause, string> = {
   kept_load:
-    "A page in the agent's tab named below started loading this address, on a site the agent may not use. Foxleash cannot tell that load apart from your own download, so it removed the file.",
+    "A page in the agent's tab named below started loading this address, on a site the agent may not use. Foxleash cannot tell that load apart from your own download, so it",
   load_flood:
     "A page in the agent's tab named below kept more than 200 loads waiting. While that lasts, Foxleash removes every download, from any tab, of a site the agent may not use.",
   built_file:
-    "A page of this site, shown in the agent's tab named below now or in the last minute, built this file itself, and the agent may not use this site. Foxleash cannot tell which tab built it, so it removed the file.",
+    "A page of this site, shown in the agent's tab named below now or in the last minute, built this file itself, and the agent may not use this site. Foxleash cannot tell which tab built it, so it",
   document_flood:
     "A page in the agent's tab named below showed pages of more than 200 sites within a minute. While that lasts, Foxleash removes every file that a page of a site the agent may not use builds itself, unless a tab of your own shows that site.",
 };
+const ACTED: ReadonlySet<RemovalCause> = new Set<RemovalCause>(["kept_load", "built_file"]);
 
 /**
  * Asks the background for the removals at load, every POLL_MS also while the page is hidden,
@@ -125,7 +127,7 @@ export function watchRemoved<Handle>({
 export function rowOf(value: unknown): RemovedRow | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const fields: Record<string, unknown> = { ...value };
-  const { id, at, file, site, cause, tied, blocked } = fields;
+  const { id, at, file, site, cause, tied, blocked, kept } = fields;
   const tab = tabOf(fields.tab);
   if (
     typeof id !== "number" ||
@@ -138,11 +140,12 @@ export function rowOf(value: unknown): RemovedRow | undefined {
     !isCause(cause) ||
     typeof tied !== "boolean" ||
     typeof blocked !== "boolean" ||
+    typeof kept !== "boolean" ||
     tab === undefined
   ) {
     return undefined;
   }
-  return { id, at, file, site, cause, tied, blocked, tab };
+  return { id, at, file, site, cause, tied, blocked, kept, tab };
 }
 
 function tabOf(value: unknown): RemovedRow["tab"] | undefined {
@@ -159,8 +162,8 @@ function isCause(value: unknown): value is RemovalCause {
 }
 
 /**
- * The rows shown with those of an answer added, newest first, at most MAX_ROWS; `added` are the
- * answer's rows that were not shown and are listed now.
+ * The rows shown with those of an answer added, newest first, at most MAX_ROWS, dropping the oldest
+ * removed ones first; `added` are the answer's rows that were not shown and are listed now.
  */
 export function mergeRows(
   shown: readonly RemovedRow[],
@@ -174,7 +177,11 @@ export function mergeRows(
     byKey.set(key, row);
     added.push(row);
   }
-  const rows = [...byKey.values()].sort(newestFirst).slice(0, MAX_ROWS);
+  const all = [...byKey.values()].sort(newestFirst);
+  // A file still on disk is the one the user has to act on.
+  const kept = all.filter((row) => row.kept).slice(0, MAX_ROWS);
+  const removed = all.filter((row) => !row.kept).slice(0, MAX_ROWS - kept.length);
+  const rows = [...kept, ...removed].sort(newestFirst);
   const listed = new Set(rows);
   return { rows, added: added.filter((row) => listed.has(row)) };
 }
@@ -192,30 +199,50 @@ function newestFirst(a: RemovedRow, b: RemovedRow): number {
 export function announcementOf(added: readonly RemovedRow[]): string {
   const [only] = added;
   if (added.length === 1 && only !== undefined) {
+    const did = only.kept ? "could not remove" : "removed";
     return only.file === ""
-      ? "Foxleash removed a download with no name."
-      : `Foxleash removed ${only.file}.`;
+      ? `Foxleash ${did} a download with no name.`
+      : `Foxleash ${did} ${only.file}.`;
   }
-  return `Foxleash removed ${added.length} more downloads.`;
+  const kept = added.filter((row) => row.kept).length;
+  if (kept === 0) return `Foxleash removed ${added.length} more downloads.`;
+  const which = kept === 1 ? "one of them" : `${kept} of them`;
+  return `${added.length} more downloads are listed. Foxleash could not remove ${which}.`;
 }
 
-/** The note that the page lists only the newest rows, when the background removed more. */
+/** The note that the page lists only some rows, when the background heard of more. */
 export function moreText(total: number, listed: number): string | undefined {
   if (total <= listed) return undefined;
-  return `Foxleash removed ${total} downloads since it last started. This page lists the newest ${MAX_ROWS}.`;
+  return `Foxleash removed or tried to remove ${total} downloads since it last started. This page lists ${MAX_ROWS}: those it could not remove, and the newest of the others.`;
 }
 
-/** The row's heading: the file's name. */
+/** The row's heading: the file's name, after "Not removed: " for a file still on disk. */
 export function nameParts(row: RemovedRow): Part[] {
+  if (row.kept) {
+    return row.file === ""
+      ? ["Not removed: a download with no name"]
+      : ["Not removed: ", { isolate: row.file }];
+  }
   return row.file === "" ? ["A download with no name"] : [{ isolate: row.file }];
 }
 
 export function fromParts(row: RemovedRow): Part[] {
+  if (row.kept) {
+    return [
+      "From ",
+      row.site,
+      ". Foxleash could not remove it (last tried at ",
+      { time: row.at },
+      ").",
+    ];
+  }
   return ["From ", row.site, ", removed at ", { time: row.at }, "."];
 }
 
 export function whyText(row: RemovedRow): string {
-  return WHY[row.cause];
+  const why = WHY[row.cause];
+  if (!ACTED.has(row.cause)) return why;
+  return `${why} ${row.kept ? "tried to remove the file." : "removed the file."}`;
 }
 
 export function tabParts(row: RemovedRow): Part[] {
@@ -225,8 +252,17 @@ export function tabParts(row: RemovedRow): Part[] {
   return ["The agent's tab: ", { isolate: tab.title }, ` (${tab.site}).`];
 }
 
-/** What the user can do so the file downloads, only the steps that work for the row. */
+/**
+ * What the user can do so the file downloads, only the steps that work for the row; for a file
+ * still on disk, what to do with it.
+ */
 export function stepsOf(row: RemovedRow): string[] {
+  if (row.kept) {
+    // The download folder is an upload folder by default.
+    return [
+      "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. Until you do, the agent may be able to upload it to a web page.",
+    ];
+  }
   const open = !("gone" in row.tab);
   const steps = [
     open

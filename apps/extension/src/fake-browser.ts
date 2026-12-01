@@ -276,6 +276,11 @@ export interface FakeBrowser {
   removedFiles: number[];
   /** Makes every later `downloads.removeFile` reject with `error`. */
   failRemoveFile(error: unknown): void;
+  /**
+   * Makes one later `downloads.removeFile` reject with `error`; the errors queued are used oldest
+   * first, before `failRemoveFile`'s.
+   */
+  failNextRemoveFile(error: unknown): void;
   /** Puts download `id`'s file back, as Firefox can after a removal; the next `removeFile` resolves. */
   restoreFile(id: number): void;
   /** Lists the download, as `downloads.search` answers for it, and fires `downloads.onCreated`. */
@@ -478,6 +483,8 @@ export function createFakeBrowser(): FakeBrowser {
   let downloadFailure: { error: unknown } | undefined;
   let cancelFailure: { error: unknown } | undefined;
   let removeFileFailure: { error: unknown } | undefined;
+  /** The errors the next `removeFile` calls reject with, one each, in order. */
+  const nextRemoveFileFailures: unknown[] = [];
   /** The downloads whose file `removeFile` removed. */
   const removedFileIds = new Set<number>();
   const onDownloadCreated = createEvent<(item: DownloadItem) => void>();
@@ -850,6 +857,7 @@ export function createFakeBrowser(): FakeBrowser {
       },
       removeFile: async (id) => {
         fake.removedFiles.push(id);
+        if (nextRemoveFileFailures.length > 0) throw nextRemoveFileFailures.shift();
         if (removeFileFailure !== undefined) throw removeFileFailure.error;
         if (removedFileIds.has(id)) {
           throw new Error(`Could not remove download id ${id} because the file doesn't exist`);
@@ -1124,6 +1132,9 @@ export function createFakeBrowser(): FakeBrowser {
     removedFiles: [],
     failRemoveFile: (error) => {
       removeFileFailure = { error };
+    },
+    failNextRemoveFile: (error) => {
+      nextRemoveFileFailures.push(error);
     },
     restoreFile: (id) => {
       removedFileIds.delete(id);

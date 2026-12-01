@@ -8,7 +8,7 @@ import { fieldsOf, type SiteAccess } from "./site-access.ts";
 
 /** The page that names the downloads the file guard removed. */
 export const REMOVED_PAGE = "removed.html";
-/** The most removals kept, newest first. */
+/** The most removals kept, newest first; the oldest removed file goes first. */
 export const MAX_REMOVALS = 50;
 /** The most code points of a file's name or a tab's title shown. */
 export const MAX_NAME_CHARS = 200;
@@ -38,6 +38,8 @@ export interface RemovedRow {
   tied: boolean;
   /** The site is on the blocklist, or the blocklist could not be read. */
   blocked: boolean;
+  /** Foxleash could not remove the file: it is still on disk. */
+  kept: boolean;
   /** The matched tab as it was when the removal came; its title cleaned and cut. */
   tab: { title: string; site: string } | { gone: true };
 }
@@ -99,10 +101,18 @@ export function createRemovedFiles({
       // No advice that may not work.
       access.blocklisted(removal.site).catch(() => true),
     ]);
-    const { id, at, site, cause, tied } = removal;
-    rows.unshift({ id, at, file: cleaned(nameOf(removal.file)), site, cause, tied, blocked, tab });
+    const { id, at, site, cause, tied, kept } = removal;
+    const file = cleaned(nameOf(removal.file));
+    rows.unshift({ id, at, file, site, cause, tied, blocked, kept, tab });
     total += 1;
-    if (rows.length > MAX_REMOVALS) rows.length = MAX_REMOVALS;
+    if (rows.length > MAX_REMOVALS) {
+      // The oldest removed one; a file still on disk, which the user has to act on, only when
+      // every row is one (-1: the last).
+      rows.splice(
+        rows.findLastIndex((row) => !row.kept),
+        1,
+      );
+    }
     await ensureTab();
   }
 

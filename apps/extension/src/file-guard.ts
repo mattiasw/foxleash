@@ -48,10 +48,12 @@ export const DOCUMENT_AGE_MS = 60_000;
 /** The most sites whose documents a tab keeps; past it, the tab's document flood mark. */
 export const MAX_TAB_SITES = 200;
 /**
- * When a refused complete download's file is removed again, after the first removal: a file can
- * come back at its path. On Windows Firefox reports a download complete before it writes the file's
- * Zone.Identifier stream (`DownloadIntegration.downloadDone`), which probably recreates a file
- * removed meanwhile, empty. All run before `upload_file` would take such a file for its age.
+ * When a refused complete download's file is removed again, each measured from the first removal:
+ * a file can come back at its path. On Windows Firefox reports a download complete before it writes
+ * the file's Zone.Identifier stream (`DownloadIntegration.downloadDone`), which probably recreates a
+ * file removed meanwhile, empty. When Firefox refused the first removal, they time its retries
+ * instead, until one removes the file. All are due before `upload_file` would take the file for its
+ * age when the first removal came within a second of the file's last write.
  */
 export const REMOVE_AGAIN_MS = [1_000, 4_000] as const;
 
@@ -74,8 +76,8 @@ export interface FileGuard {
   /** Calls `listener` at each refusal; returns the function that removes it. */
   onRefused(listener: RefusalListener): () => void;
   /**
-   * Calls `listener` once per download Foxleash did not start whose file the guard removed;
-   * returns the function that removes it.
+   * Calls `listener` once per download Foxleash did not start whose file the guard removed, or
+   * refused and could not remove; returns the function that removes it.
    */
   onRemoved(listener: RemovalListener): () => void;
   /**
@@ -90,7 +92,7 @@ export type RefusalListener = (tabId: number, site: string, frameId: number) => 
 /** What matched a removed download with a tab. */
 export type RemovalCause = "kept_load" | "load_flood" | "built_file" | "document_flood";
 
-/** A download the guard removed, for telling the user. */
+/** A download the guard removed, or refused and could not remove, for telling the user. */
 export interface Removal {
   /** The download's id. */
   id: number;
@@ -103,8 +105,10 @@ export interface Removal {
   tabId: number;
   /** Whether that tab is judged by a tie to the tab it was opened from. */
   tied: boolean;
-  /** now() when the file was gone. */
+  /** now() when the file was gone, or when the guard gave up removing it. */
   at: number;
+  /** Foxleash could not remove its file: it is still on disk. */
+  kept: boolean;
 }
 
 export type RemovalListener = (removal: Removal) => void;
@@ -271,6 +275,28 @@ interface Matched {
 interface RefuseOptions extends BuiltMatch {
   site: string;
 }
+
+/**
+ * How a refused download's file ended: gone; not shown gone when the guard gave up, which the user
+ * is told of; or left with nothing to tell, as when Firefox says it has no file.
+ */
+type Ending = "gone" | "kept" | "untold";
+
+/** One `REMOVE_AGAIN_MS` timer, set at the first removal; `reached` resolves when it fires. */
+interface Offset {
+  after: number;
+  reached: Promise<void>;
+  clear: () => void;
+}
+
+/** What a removal after the first came to. */
+type LaterRemoval =
+  | { outcome: "removed" }
+  | { outcome: "absent" }
+  /** `found` is "unlisted" or the state Firefox gave. */
+  | { outcome: "not_complete"; found: string }
+  | { outcome: "later"; later: number }
+  | { outcome: "failed"; step: "search_again" | "removeFile_again"; error: string };
 
 /** What one built file's judgement reads of Firefox, each at most once. */
 interface BuiltReads {
@@ -512,7 +538,8 @@ export function createFileGuard<Handle>({
 
   /**
    * The only place a refusal is recorded. The opener hears of it for `refusedSince` only, and with
-   * `recordOnly` so does the tab.
+   * `recordOnly` so does the tab. With `listening`, a listener added since it was taken hears
+   * nothing.
    */
   function refused(
     tabId: number,
@@ -520,7 +547,10 @@ export function createFileGuard<Handle>({
     frameId: number,
     at: number,
     opener?: number,
-    { recordOnly = false }: { recordOnly?: boolean } = {},
+    {
+      recordOnly = false,
+      listening,
+    }: { recordOnly?: boolean; listening?: ReadonlySet<RefusalListener> } = {},
   ): void {
     const refusal = { site, frameId, at };
     // Nothing from here on can turn the cancel into a pass.
@@ -528,6 +558,7 @@ export function createFileGuard<Handle>({
     if (opener !== undefined) attempt(() => record(opener, refusal));
     if (recordOnly) return;
     for (const listener of [...listeners]) {
+      if (listening?.has(listener) === false) continue;
       attempt(() => listener(tabId, site, frameId));
     }
   }
@@ -595,8 +626,10 @@ export function createFileGuard<Handle>({
   }
 
   function refusedSince(tabId: number, since: number): string[] {
+    // Recorded out of order when a retry removed the file, or the header layer stamped it.
     const sites = (refusals.get(tabId) ?? [])
       .filter((refusal) => refusal.at >= since)
+      .sort((a, b) => a.at - b.at)
       .map((refusal) => refusal.site);
     return [...new Set(sites)];
   }
@@ -1191,13 +1224,17 @@ export function createFileGuard<Handle>({
     // Checked again: another path may have told this tab and frame meanwhile.
     if (!verdict.refuse || told.has(pair)) return;
     told.add(pair);
+    // Taken before a retry of the removal can hold the refusal back, as in `refuse`.
+    const at = now();
+    const listening = new Set(listeners);
     if (await download.refusal) {
       refused(
         candidate.hop.tabId,
         redactedUrl(download.url),
         candidate.hop.frameId,
-        now(),
+        at,
         verdict.judged?.opener,
+        { listening },
       );
     }
   }
@@ -1278,8 +1315,10 @@ export function createFileGuard<Handle>({
   }
 
   /**
-   * Cancels the download and removes its file; one matched in a tab's frame is recorded for it, by
-   * `site`, once the file is gone, and the removal listeners hear of every removed file.
+   * Cancels the download and removes its file, trying again when Firefox refuses; one matched in a
+   * tab's frame is recorded for it, by `site`, once the file is gone. The removal listeners hear of
+   * every removed file, and of every file the guard gave up removing, which is never recorded.
+   * Resolves true once the file is gone.
    */
   async function refuse(
     id: number,
@@ -1290,75 +1329,140 @@ export function createFileGuard<Handle>({
     } catch {
       // Firefox rejects for a download already complete: its file is removed below.
     }
-    let gone = false;
     let item: DownloadItem | undefined;
-    // Which call a rejection came from, for the kept warning.
-    let step: "search" | "removeFile" = "search";
-    let failure: string | undefined;
     try {
       [item] = await browser.downloads.search({ id });
-      if (item?.state === "complete") {
-        step = "removeFile";
-        // Resolving means the file is gone; a search right after can still say it exists.
-        await browser.downloads.removeFile(id);
-        gone = true;
-        const { filename } = item;
-        for (const after of REMOVE_AGAIN_MS) {
-          timers.setTimeout(() => void removeAgain(id, filename, after), after);
-        }
-      } else {
-        // Firefox deletes the partial file of a download it interrupts, and removes the file of
-        // no other download that is not complete.
-        gone = isInterruptedWithoutFile(item);
-      }
     } catch (error: unknown) {
-      // Not removed.
-      failure = String(error);
-    }
-    if (!gone) {
-      warn({
-        event: "file_guard_download_kept",
-        id,
-        state: item?.state,
-        exists: item?.exists,
-        ...(failure === undefined ? {} : { step, error: failure }),
-      });
+      warn({ event: "file_guard_download_kept", id, step: "search", error: String(error) });
       return false;
     }
-    if (tie !== undefined && site !== undefined) {
-      refused(tie.tabId, site, tie.frameId, now(), judged?.opener, {
+    // A refusal is recorded as of its first removal, for the listeners then, even when a retry
+    // removes the file: a wait that began since is not for the load that saved it.
+    const refusedAt = now();
+    const listening = new Set(listeners);
+    let ending: Ending = "untold";
+    if (item?.state === "complete") {
+      ending = await removeComplete(item);
+    } else if (isInterruptedWithoutFile(item)) {
+      // Firefox deletes the partial file of a download it interrupts.
+      ending = "gone";
+    } else {
+      // Firefox removes the file of no other download that is not complete.
+      warn({ event: "file_guard_download_kept", id, state: item?.state, exists: item?.exists });
+    }
+    if (ending === "untold") return false;
+    const gone = ending === "gone";
+    if (gone && tie !== undefined && site !== undefined) {
+      refused(tie.tabId, site, tie.frameId, refusedAt, judged?.opener, {
         recordOnly: recordOnly === true,
+        listening,
       });
     }
-    const removal: Removal = { id, file: item?.filename ?? "", site, at: now(), ...matched };
+    const file = item?.filename ?? "";
+    const removal: Removal = { id, file, site, at: now(), kept: !gone, ...matched };
     for (const listener of [...removalListeners]) {
       attempt(() => listener(removal));
     }
-    return true;
+    return gone;
+  }
+
+  /**
+   * Removes a refused complete download's file, and again at each REMOVE_AGAIN_MS offset: as a
+   * retry, one after another, while Firefox refuses, and as `removeAgain` once the file is gone.
+   * Never rejects.
+   */
+  async function removeComplete({ id, filename, state, exists }: DownloadItem): Promise<Ending> {
+    const kept = { event: "file_guard_download_kept", id, state, exists };
+    let failed: { after: number; step: string; error: string } | undefined;
+    try {
+      // Resolving means the file is gone; a search right after can still say it exists.
+      await browser.downloads.removeFile(id);
+    } catch (error: unknown) {
+      failed = { after: 0, step: "removeFile", error: String(error) };
+    }
+    if (failed !== undefined && isAbsent(failed.error, id)) {
+      warn({ ...kept, step: failed.step, error: failed.error });
+      return "untold";
+    }
+    // Set at once, so that every attempt is due within the last offset of the first.
+    const offsets = REMOVE_AGAIN_MS.map(offsetAt);
+    if (failed === undefined) {
+      followUp(id, filename, offsets);
+      return "gone";
+    }
+    for (const [index, { after, reached }] of offsets.entries()) {
+      warn({ event: "file_guard_remove_failed", id, ...failed });
+      await reached;
+      const later = await removeLater(id, filename);
+      const rest = offsets.slice(index + 1);
+      if (later.outcome === "failed") {
+        failed = { after, step: later.step, error: later.error };
+        continue;
+      }
+      if (later.outcome === "removed" || later.outcome === "absent") {
+        const absent = later.outcome === "absent" ? { absent: true } : {};
+        warn({ event: "file_guard_removed_late", id, after, ...absent });
+        followUp(id, filename, rest);
+        return "gone";
+      }
+      for (const { clear } of rest) clear();
+      if (later.outcome === "later") {
+        // The file at the path is the later download's, judged on its own.
+        warn({ ...kept, after, later: later.later });
+        return "untold";
+      }
+      // Nothing can remove it now: `removeFile` needs the item, complete.
+      warn({ ...kept, after, found: later.found });
+      return "kept";
+    }
+    warn({ ...kept, ...failed });
+    return "kept";
+  }
+
+  function offsetAt(after: number): Offset {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const handle = timers.setTimeout(() => resolve(), after);
+    return { after, reached: promise, clear: () => timers.clearTimeout(handle) };
+  }
+
+  /** Has `removeAgain` run at each offset, for a file that is gone. */
+  function followUp(id: number, filename: string, offsets: Offset[]): void {
+    for (const { after, reached } of offsets) {
+      void reached.then(() => removeAgain(id, filename, after));
+    }
   }
 
   /** Removes a refused complete download's file again if Firefox wrote it back. Never rejects. */
   async function removeAgain(id: number, filename: string, after: number): Promise<void> {
-    // Which call a rejection came from, for the kept warning.
+    const later = await removeLater(id, filename);
+    if (later.outcome === "removed") warn({ event: "file_guard_file_returned", id, after });
+    if (later.outcome === "failed") {
+      warn({ event: "file_guard_download_kept", id, after, step: later.step, error: later.error });
+    }
+  }
+
+  /** Removes a refused complete download's file once more, unless no longer its. Never rejects. */
+  async function removeLater(id: number, filename: string): Promise<LaterRemoval> {
+    // Which call a rejection came from, for the warnings.
     let step: "search_again" | "removeFile_again" = "search_again";
     try {
       // Every item at the path, compared ignoring case, this one included.
       const items = await browser.downloads.search({ filename });
-      if (items.find((other) => other.id === id)?.state !== "complete") return;
+      const item = items.find((other) => other.id === id);
+      if (item === undefined) return { outcome: "not_complete", found: "unlisted" };
+      if (item.state !== "complete") return { outcome: "not_complete", found: item.state };
       // Firefox numbers downloads in the order they began: a later one at the path owns the file
       // there, unless it ended with none, and is judged on its own.
-      if (items.some((other) => other.id > id && !isInterruptedWithoutFile(other))) return;
+      const owner = items.find((other) => other.id > id && !isInterruptedWithoutFile(other));
+      if (owner !== undefined) return { outcome: "later", later: owner.id };
       step = "removeFile_again";
       await browser.downloads.removeFile(id);
     } catch (error: unknown) {
       const message = String(error);
-      if (message.endsWith(`Could not remove download id ${id} because the file doesn't exist`)) {
-        return;
-      }
-      warn({ event: "file_guard_download_kept", id, after, step, error: message });
-      return;
+      if (isAbsent(message, id)) return { outcome: "absent" };
+      return { outcome: "failed", step, error: message };
     }
-    warn({ event: "file_guard_file_returned", id, after });
+    return { outcome: "removed" };
   }
 
   /** Forgets what is too old to match. */
@@ -1454,6 +1558,11 @@ function attempt(step: () => void): void {
 /** Whether the download was interrupted and its file is gone. */
 function isInterruptedWithoutFile(item: DownloadItem | undefined): boolean {
   return item?.state === "interrupted" && item.exists !== true;
+}
+
+/** Whether `removeFile(id)` was refused for there being no file, by Firefox's own message. */
+function isAbsent(message: string, id: number): boolean {
+  return message.endsWith(`Could not remove download id ${id} because the file doesn't exist`);
 }
 
 /** A document's site; a `blob:` document, which a page can open, has its origin's. */

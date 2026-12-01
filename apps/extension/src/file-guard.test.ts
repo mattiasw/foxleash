@@ -1319,6 +1319,7 @@ describe("onRemoved", { timeout: 10000 }, () => {
         cause: "kept_load",
         tabId: tab.id,
         tied: false,
+        kept: false,
         at: 1010,
       },
     ]);
@@ -1378,6 +1379,7 @@ describe("onRemoved", { timeout: 10000 }, () => {
         cause: "load_flood",
         tabId: tab.id,
         tied: false,
+        kept: false,
         at: 1600,
       },
     ]);
@@ -1414,6 +1416,7 @@ describe("onRemoved", { timeout: 10000 }, () => {
             cause: "built_file",
             tabId: tab.id,
             tied: false,
+            kept: false,
             at: clock.now,
           },
         ],
@@ -1437,19 +1440,20 @@ describe("onRemoved", { timeout: 10000 }, () => {
         cause: "document_flood",
         tabId: tab.id,
         tied: false,
+        kept: false,
         at: clock.now,
       },
     ]);
     assert.deepEqual(guard.refusedSince(tab.id, 0), []);
   });
 
-  it("hears of nothing for a file the guard could not remove, a download Foxleash started, or one it let through", async (t) => {
-    warnings(t);
-    for (const how of ["not removed", "Foxleash's", "allowed", "outside the groups"] as const) {
-      const { fake, clock, guard, tabIn } = setup();
+  it("hears of nothing for a file Firefox says is not there, a download Foxleash started, or one it let through", async (t) => {
+    const warned = warnings(t);
+    for (const how of ["not there", "Foxleash's", "allowed", "outside the groups"] as const) {
+      const { fake, clock, guardTimers, guard, tabIn } = setup();
       const tab = await tabIn("s1");
       const heard = removals(guard);
-      if (how === "not removed") fake.failRemoveFile(new Error("Cannot remove"));
+      if (how === "not there") fake.failNextRemoveFile(absentError(1));
       const url = how === "allowed" ? `${A}/export` : `${B}/export`;
       const own = fake.openTab({ url: `${C}/page` });
       hop(fake, { tabId: how === "outside the groups" ? own.id : tab.id, url, timeStamp: 1000 });
@@ -1462,9 +1466,20 @@ describe("onRemoved", { timeout: 10000 }, () => {
         ...(how === "Foxleash's" ? { byExtensionId: FAKE_EXTENSION_ID } : {}),
       });
       await idle(guard);
-      assert.deepEqual(fake.cancelledDownloads, how === "not removed" ? [1] : [], how);
+      assert.deepEqual(fake.cancelledDownloads, how === "not there" ? [1] : [], how);
       assert.deepEqual(heard, [], how);
+      // Nothing is tried again.
+      assert.equal(guardTimers.pending(), 0, how);
     }
+    assert.deepEqual(warned(), [
+      {
+        event: "file_guard_download_kept",
+        id: 1,
+        state: "complete",
+        step: "removeFile",
+        error: String(absentError(1)),
+      },
+    ]);
   });
 
   it("keeps the refusal, its record and the other listeners when a listener throws, and stops calling a removed one", async () => {
@@ -1881,7 +1896,7 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
       "still in progress",
       "search fails",
     ] as const) {
-      const { fake, clock, guard, tabIn } = setup();
+      const { fake, clock, guardTimers, guard, tabIn } = setup();
       const tab = await tabIn("s1");
       const heard: unknown[][] = [];
       guard.onRefused((...refusal) => heard.push(refusal));
@@ -1900,17 +1915,30 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
         state: how === "removal fails" ? "complete" : undefined,
       });
       if (how === "gone from the list") fake.downloads.delete(7);
+      await idle(guard, false);
+      // Its retries.
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
       await idle(guard);
       assert.deepEqual(fake.cancelledDownloads, [7], how);
       assert.deepEqual(guard.refusedSince(tab.id, 0), [], how);
       assert.deepEqual(heard, [], how);
     }
+    const failed = (after: number, step: string) => ({
+      event: "file_guard_remove_failed",
+      id: 7,
+      after,
+      step,
+      error: "Error: Cannot remove",
+    });
     assert.deepEqual(warned(), [
+      failed(0, "removeFile"),
+      failed(REMOVE_AGAIN_MS[0], "removeFile_again"),
       {
         event: "file_guard_download_kept",
         id: 7,
         state: "complete",
-        step: "removeFile",
+        after: REMOVE_AGAIN_MS[1],
+        step: "removeFile_again",
         error: "Error: Cannot remove",
       },
       { event: "file_guard_download_kept", id: 7 },
@@ -2035,8 +2063,8 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
     assert.deepEqual(warned(), []);
   });
 
-  it("schedules no later removal when its file was not removed by the guard", async (t) => {
-    const warned = warnings(t);
+  it("schedules no later removal when the cancel removed its file, and only the retries, none left after the last, when the removal fails", async (t) => {
+    warnings(t);
     for (const how of ["interrupted by the cancel", "removal fails"] as const) {
       const { fake, clock, guardTimers, guard, tabIn } = setup();
       const tab = await tabIn("s1");
@@ -2048,18 +2076,14 @@ describe("a download from a load whose headers never came", { timeout: 10000 }, 
         started: 1004,
         state: how === "removal fails" ? "complete" : undefined,
       });
+      await idle(guard, false);
+      const retries = how === "removal fails" ? REMOVE_AGAIN_MS.length : 0;
+      assert.equal(guardTimers.pending(), retries, how);
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
       await idle(guard);
       assert.equal(guardTimers.pending(), 0, how);
+      assert.deepEqual(fake.removedFiles, how === "removal fails" ? [1, 1, 1] : [], how);
     }
-    assert.deepEqual(warned(), [
-      {
-        event: "file_guard_download_kept",
-        id: 1,
-        state: "complete",
-        step: "removeFile",
-        error: "Error: Cannot remove",
-      },
-    ]);
   });
 
   it("logs a later removal or search that fails, and lets nothing escape", async (t) => {
@@ -3964,6 +3988,370 @@ describe("settled", { timeout: 10000 }, () => {
   });
 });
 
+describe("a refused complete download whose removal Firefox refuses", { timeout: 10000 }, () => {
+  const UNEXPECTED = new Error("An unexpected error occurred");
+  const failed = (after: number, step: string, error = String(UNEXPECTED)) => ({
+    event: "file_guard_remove_failed",
+    id: 1,
+    after,
+    step,
+    error,
+  });
+
+  it("has its file removed by a retry, and is then treated as removed at once, only later", async (t) => {
+    const warned = warnings(t);
+    const { fake, clock, guardTimers, guard, tab, heard, removed } = await refusedFailing((fake) =>
+      fake.failNextRemoveFile(UNEXPECTED),
+    );
+    const done = tracked(guard.settled());
+    await idle(guard, false);
+    assert.equal(done(), false);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), []);
+    assert.deepEqual(heard, []);
+    assert.deepEqual(removed, []);
+    clock.now = 2010;
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.equal(done(), true);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
+    assert.deepEqual(heard, [[tab.id, B, 0]]);
+    assert.deepEqual(removed, [
+      {
+        id: 1,
+        file: "/home/user/Downloads/file-1",
+        site: B,
+        cause: "kept_load",
+        tabId: tab.id,
+        tied: false,
+        at: 2010,
+        kept: false,
+      },
+    ]);
+    // The follow-up finds no file, and says nothing.
+    guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1, 1]);
+    assert.equal(heard.length, 1);
+    assert.equal(removed.length, 1);
+    assert.equal(guardTimers.pending(), 0);
+    assert.deepEqual(warned(), [
+      failed(0, "removeFile"),
+      { event: "file_guard_removed_late", id: 1, after: REMOVE_AGAIN_MS[0] },
+    ]);
+  });
+
+  it("is recorded as of when it was refused or told, and heard by no listener added since, when a retry removes it", async (t) => {
+    warnings(t);
+    const { fake, clock, guardTimers, guard, tab, heard, tabIn } = await refusedFailing((fake) =>
+      fake.failNextRemoveFile(UNEXPECTED),
+    );
+    const second = await tabIn("s1");
+    clock.now = 1500;
+    // A load begun before the download and heard after it: told once the file is gone.
+    hop(fake, { tabId: second.id, requestId: "h2", timeStamp: 1002 });
+    await idle(guard, false);
+    // As a load's wait begun meanwhile listens.
+    const since: unknown[][] = [];
+    guard.onRefused((...refusal) => since.push(refusal));
+    clock.now = 2010;
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.deepEqual(heard, [
+      [tab.id, B, 0],
+      [second.id, B, 0],
+    ]);
+    assert.deepEqual(since, []);
+    assert.deepEqual(guard.refusedSince(tab.id, 1010), [B]);
+    assert.deepEqual(guard.refusedSince(tab.id, 1011), []);
+    assert.deepEqual(guard.refusedSince(second.id, 1500), [B]);
+    assert.deepEqual(guard.refusedSince(second.id, 1501), []);
+  });
+
+  it("is listed before a refusal of the tab made after it, though recorded after it", async (t) => {
+    warnings(t);
+    const { fake, clock, guardTimers, guard, tab } = await refusedFailing((fake) =>
+      fake.failNextRemoveFile(UNEXPECTED),
+    );
+    hop(fake, { tabId: tab.id, requestId: "h2", url: `${C}/export`, timeStamp: 1500 });
+    clock.now = 1510;
+    download(fake, { id: 2, url: `${C}/export`, started: 1504, state: "complete" });
+    await idle(guard, false);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [C]);
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.deepEqual(fake.removedFiles, [1, 2, 1, 2]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B, C]);
+  });
+
+  it("is told to the removal listeners as kept, and to no agent, when every attempt fails", async (t) => {
+    const warned = warnings(t);
+    const { fake, clock, guardTimers, guard, tab, heard, removed } = await refusedFailing((fake) =>
+      fake.failRemoveFile(UNEXPECTED),
+    );
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.deepEqual(removed, []);
+    clock.now = 5010;
+    guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1, 1]);
+    assert.deepEqual(removed, [
+      {
+        id: 1,
+        file: "/home/user/Downloads/file-1",
+        site: B,
+        cause: "kept_load",
+        tabId: tab.id,
+        tied: false,
+        at: 5010,
+        kept: true,
+      },
+    ]);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), []);
+    assert.deepEqual(heard, []);
+    assert.equal(guardTimers.pending(), 0);
+    assert.deepEqual(warned(), [
+      failed(0, "removeFile"),
+      failed(REMOVE_AGAIN_MS[0], "removeFile_again"),
+      {
+        event: "file_guard_download_kept",
+        id: 1,
+        state: "complete",
+        after: REMOVE_AGAIN_MS[1],
+        step: "removeFile_again",
+        error: String(UNEXPECTED),
+      },
+    ]);
+  });
+
+  it("is tried again only at each of REMOVE_AGAIN_MS from the first attempt, whether a retry removes the file or none does", async (t) => {
+    warnings(t);
+    for (const how of ["a retry removes it", "none removes it"] as const) {
+      const { fake, guardTimers, guard } = await refusedFailing((fake) =>
+        how === "none removes it"
+          ? fake.failRemoveFile(UNEXPECTED)
+          : fake.failNextRemoveFile(UNEXPECTED),
+      );
+      let elapsed = 0;
+      for (const [index, after] of REMOVE_AGAIN_MS.entries()) {
+        guardTimers.advance(after - 1 - elapsed);
+        await idle(guard, false);
+        assert.equal(fake.removedFiles.length, index + 1, `${how} at ${after - 1}`);
+        guardTimers.advance(1);
+        await idle(guard, false);
+        assert.equal(fake.removedFiles.length, index + 2, `${how} at ${after}`);
+        elapsed = after;
+      }
+      await idle(guard);
+      assert.equal(guardTimers.pending(), 0, how);
+    }
+  });
+
+  it("is tried again at the next offset when a retry's search fails", async (t) => {
+    const warned = warnings(t);
+    const { fake, guardTimers, guard, removed } = await refusedFailing((fake) =>
+      fake.failNextRemoveFile(UNEXPECTED),
+    );
+    const search = fake.browser.downloads.search;
+    let searches = 0;
+    t.mock.method(fake.browser.downloads, "search", async (query: Parameters<typeof search>[0]) => {
+      searches += 1;
+      if (searches === 1) throw new Error("Cannot search");
+      return search(query);
+    });
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.deepEqual(fake.removedFiles, [1]);
+    guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.deepEqual(
+      removed.map(({ kept }) => kept),
+      [false],
+    );
+    assert.deepEqual(warned(), [
+      failed(0, "removeFile"),
+      failed(REMOVE_AGAIN_MS[0], "search_again", "Error: Cannot search"),
+      { event: "file_guard_removed_late", id: 1, after: REMOVE_AGAIN_MS[1] },
+    ]);
+  });
+
+  it("counts a retry Firefox answers with no file there as a removal", async (t) => {
+    const warned = warnings(t);
+    const { fake, guardTimers, guard, tab, heard, removed } = await refusedFailing((fake) => {
+      fake.failNextRemoveFile(UNEXPECTED);
+      fake.failNextRemoveFile(absentError(1));
+    });
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.deepEqual(guard.refusedSince(tab.id, 0), [B]);
+    assert.deepEqual(heard, [[tab.id, B, 0]]);
+    assert.deepEqual(
+      removed.map(({ kept }) => kept),
+      [false],
+    );
+    assert.deepEqual(warned(), [
+      failed(0, "removeFile"),
+      { event: "file_guard_removed_late", id: 1, after: REMOVE_AGAIN_MS[0], absent: true },
+    ]);
+    // The follow-up still runs.
+    guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+    await idle(guard);
+    assert.deepEqual(fake.removedFiles, [1, 1, 1]);
+    assert.equal(guardTimers.pending(), 0);
+  });
+
+  it("stops trying, with nothing to tell, when a download begun later that can have a file has its path", async (t) => {
+    const warned = warnings(t);
+    for (const [later, stops] of [
+      [{ state: "complete" }, true],
+      [{ state: "in_progress" }, true],
+      [{ state: "interrupted", exists: true }, true],
+      [{ state: "interrupted", exists: false }, false],
+      [{ state: "interrupted" }, false],
+    ] as const) {
+      const how = JSON.stringify(later);
+      const { fake, guardTimers, guard, tab, heard, removed } = await refusedFailing((fake) =>
+        fake.failRemoveFile(UNEXPECTED),
+      );
+      fake.downloads.set(2, {
+        id: 2,
+        url: `${C}/2`,
+        filename: "/home/user/Downloads/file-1",
+        startTime: new Date(1020).toISOString(),
+        ...later,
+      });
+      guardTimers.advance(REMOVE_AGAIN_MS[0]);
+      await idle(guard, false);
+      // Its last retry is not left waiting.
+      assert.equal(guardTimers.pending(), stops ? 0 : 1, how);
+      guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+      await idle(guard);
+      assert.deepEqual(fake.removedFiles, stops ? [1] : [1, 1, 1], how);
+      assert.deepEqual(
+        removed.map(({ kept }) => kept),
+        stops ? [] : [true],
+        how,
+      );
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [], how);
+      assert.deepEqual(heard, [], how);
+      if (stops) {
+        assert.deepEqual(
+          warned().at(-1),
+          {
+            event: "file_guard_download_kept",
+            id: 1,
+            state: "complete",
+            after: REMOVE_AGAIN_MS[0],
+            later: 2,
+          },
+          how,
+        );
+      }
+    }
+  });
+
+  it("stops trying, and is told as kept, once erased from the list or no longer complete", async (t) => {
+    const warned = warnings(t);
+    for (const how of ["erased", "interrupted"] as const) {
+      const { fake, guardTimers, guard, tab, heard, removed } = await refusedFailing((fake) =>
+        fake.failRemoveFile(UNEXPECTED),
+      );
+      if (how === "erased") fake.downloads.delete(1);
+      const item = fake.downloads.get(1);
+      if (item !== undefined) item.state = "interrupted";
+      guardTimers.advance(REMOVE_AGAIN_MS[0]);
+      await idle(guard);
+      assert.equal(guardTimers.pending(), 0, how);
+      assert.deepEqual(fake.removedFiles, [1], how);
+      assert.deepEqual(
+        removed.map(({ kept }) => kept),
+        [true],
+        how,
+      );
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [], how);
+      assert.deepEqual(heard, [], how);
+      assert.deepEqual(
+        warned().at(-1),
+        {
+          event: "file_guard_download_kept",
+          id: 1,
+          state: "complete",
+          after: REMOVE_AGAIN_MS[0],
+          found: how === "erased" ? "unlisted" : "interrupted",
+        },
+        how,
+      );
+    }
+  });
+
+  it("starts the next retry as soon as a slow one ends, never alongside it", async (t) => {
+    warnings(t);
+    const { fake, guardTimers, guard, removed } = await refusedFailing((fake) =>
+      fake.failNextRemoveFile(UNEXPECTED),
+    );
+    const search = fake.browser.downloads.search;
+    const gate = Promise.withResolvers<void>();
+    let searches = 0;
+    t.mock.method(fake.browser.downloads, "search", async (query: Parameters<typeof search>[0]) => {
+      searches += 1;
+      if (searches > 1) return search(query);
+      await gate.promise;
+      throw new Error("Cannot search");
+    });
+    guardTimers.advance(REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.equal(searches, 1);
+    // The last offset passes while the retry is held.
+    guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+    await idle(guard, false);
+    assert.equal(searches, 1);
+    assert.deepEqual(fake.removedFiles, [1]);
+    gate.resolve();
+    await idle(guard, false);
+    assert.equal(searches, 2);
+    assert.deepEqual(fake.removedFiles, [1, 1]);
+    assert.deepEqual(
+      removed.map(({ kept }) => kept),
+      [false],
+    );
+    await idle(guard);
+    assert.equal(guardTimers.pending(), 0);
+  });
+
+  it("is told as kept with its cause when a page built it or during a flood", async (t) => {
+    warnings(t);
+    for (const cause of ["built_file", "load_flood"] as const) {
+      const { fake, clock, guardTimers, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      const heard = removals(guard);
+      fake.failRemoveFile(UNEXPECTED);
+      if (cause === "built_file") {
+        clock.now = 1000;
+        fake.emitCommitted({ tabId: tab.id, frameId: 0, url: `${B}/page`, timeStamp: 1000 });
+        clock.now = 1040;
+        download(fake, { id: 1, url: BLOB, started: 1030, state: "complete" });
+      } else {
+        flood(fake, tab.id, 1000);
+        hop(fake, { tabId: tab.id, requestId: "over", url: `${B}/over`, timeStamp: 1001 });
+        clock.now = 1010;
+        download(fake, { id: 1, url: `${C}/own`, started: 1004, state: "complete" });
+      }
+      await idle(guard, false);
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      assert.deepEqual(
+        heard.map(({ cause, kept }) => ({ cause, kept })),
+        [{ cause, kept: true }],
+        cause,
+      );
+      assert.deepEqual(guard.refusedSince(tab.id, 0), [], cause);
+    }
+  });
+});
+
 /** Fires `onBeforeRequest` for a page or frame load: B's export in the top frame by default. */
 function hop(
   fake: FakeBrowser,
@@ -4242,6 +4630,11 @@ function respondOnce(fake: FakeBrowser, details: Overrides & { tabId: number }):
   return answers[0];
 }
 
+/** The error Firefox rejects `downloads.removeFile(id)` with when the file is not there. */
+function absentError(id: number): Error {
+  return new Error(`Could not remove download id ${id} because the file doesn't exist`);
+}
+
 /** Collects what is logged with console.warn, parsed. */
 function warnings(t: TestContext): () => unknown[] {
   const warn = t.mock.method(console, "warn", () => {});
@@ -4316,5 +4709,26 @@ async function refusedComplete(id = 1) {
   clock.now = 1010;
   download(fake, { id, started: 1004, state: "complete" });
   await idle(guard);
+  return { ...context, tab, heard, removed };
+}
+
+/**
+ * As `refusedComplete` for download 1, with `removeFile` set by `fail` to reject before the
+ * download is listed: the first removal was tried and the retries are due.
+ */
+async function refusedFailing(fail: (fake: FakeBrowser) => void) {
+  const context = setup();
+  const { fake, clock, guardTimers, guard, tabIn } = context;
+  const tab = await tabIn("s1");
+  const heard: unknown[][] = [];
+  guard.onRefused((...refusal) => heard.push(refusal));
+  const removed = removals(guard);
+  fail(fake);
+  hop(fake, { tabId: tab.id, timeStamp: 1000 });
+  clock.now = 1010;
+  download(fake, { id: 1, started: 1004, state: "complete" });
+  await idle(guard, false);
+  assert.deepEqual(fake.removedFiles, [1]);
+  assert.equal(guardTimers.pending(), REMOVE_AGAIN_MS.length);
   return { ...context, tab, heard, removed };
 }

@@ -59,6 +59,12 @@ back, empty, at the download's path, and `upload_file` then accepted it. Why it 
 established; probably Firefox writing the file's Zone.Identifier stream, which it does on Windows
 after it reports the download complete.
 
+Amended 2026-12-01: when Firefox refuses to remove a complete download's file, `refuse` tries again
+at `REMOVE_AGAIN_MS`, and a file it still could not remove is told to the removal listeners as kept,
+so the notice page lists it for the user to delete. Why: on Windows `removeFile` sometimes rejects
+with "An unexpected error occurred", and the file then stayed on disk untold. Why Windows refuses
+is not measured.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -171,15 +177,23 @@ Once it is gone, a match by a hop, a kept document or a shown frame is recorded 
 frame; one by a document that a later top page of another site replaced before the file began is
 recorded with `recordOnly`; a flood mark's is not. A download a hop refused stays in
 `refusedDownloads` for `HOP_GRACE_MS`, and `tell` records it for each load of its address begun
-before it and heard after it whose own verdict refuses, once per tab and frame. After removing a
-complete item's file, `refuse` removes it again 1 and 4 seconds later (`REMOVE_AGAIN_MS`), both
-inside `upload_file`'s 5 second window for new files, unless a download Firefox began later has that
-path and can have a file there (its file is judged on its own); a file that came back is logged
-(`file_guard_file_returned`), and nothing more is recorded or told to the removal listeners. A later
-download the follow-up cannot see, one in a private window where Foxleash may not run or one removed
-from the download list meanwhile, does not stop it, so its file at that path is removed, as is the
-file of one that begins between a follow-up's search and its removal; a file that comes back after
-the last follow-up stays.
+before it and heard after it whose own verdict refuses, once per tab and frame. Right after the
+first `removeFile`, `refuse` sets a timer for 1 and 4 seconds later (`REMOVE_AGAIN_MS`), both inside
+`upload_file`'s 5 second window for new files. Each attempt then searches the path and stops when
+the item left the list or is not complete, or when a download Firefox began later has that path and
+can have a file there (its file is judged on its own). When the first removal was rejected, other
+than with Firefox's "file doesn't exist", these attempts are retries, one after another, each logged
+(`file_guard_remove_failed`, `file_guard_removed_late`): one that removes the file, or finds it
+absent, records the refusal as of the first removal and tells only the `onRefused` listeners there
+then, since a load's wait begun later is not for the load that saved the file. `settled()` waits for
+the retries, so an act waits up to about 4 seconds longer, within its deadline. A file still not removed, or whose item left the list or
+stopped being complete, is told to the removal listeners as kept, never recorded and never told to
+the agent; a later download at the path ends the retries with nothing told. Once the file is gone,
+the attempts left remove it again if it came back (`file_guard_file_returned`), and nothing more is
+recorded or told. A later download an attempt cannot see, one in a private window where Foxleash may
+not run or one removed from the download list meanwhile, does not stop it, so its file at that path
+is removed, as is the file of one that begins between an attempt's search and its removal; a file
+that comes back after the last attempt stays.
 
 **Results.** `refused` records the site (`redactedUrl`) for the tab and its tie's opener, each step
 in an `attempt` of its own so nothing turns a cancel into a pass, and tells `onRefused` listeners

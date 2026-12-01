@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, a file Foxleash had to remove, because a page in the agent's tabs saved it from a
+  site the agent may not use, could stay in the download folder without being listed when Firefox
+  could not delete it at once. Foxleash now tries again 1 and 4 seconds later, and lists a file it
+  still could not remove on the page "Downloads Foxleash removed", so you can delete it.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added

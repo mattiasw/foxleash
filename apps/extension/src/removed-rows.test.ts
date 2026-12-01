@@ -28,6 +28,8 @@ const OWN_TAB =
   "Or open this site in a tab of your own, outside the agent's tab groups, and download the file there.";
 const ALLOW =
   "If you trust this site and want the agent to use it, ask the agent to open it, and allow it when Foxleash asks you.";
+const DELETE =
+  "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. Until you do, the agent may be able to upload it to a web page.";
 
 describe("watchRemoved", { timeout: 10000 }, () => {
   it("asks at once and every POLL_MS, also while the page is hidden", (t) => {
@@ -138,14 +140,20 @@ describe("watchRemoved", { timeout: 10000 }, () => {
 describe("rowOf", () => {
   it("takes a row as the background sends it, field by field", () => {
     for (const tab of [{ title: "T", site: "https://a.example" }, { gone: true }] as const) {
-      const sent = { ...row({ id: 3 }), tab };
-      assert.deepEqual(rowOf({ ...sent, extra: "dropped" }), sent);
+      for (const kept of [false, true]) {
+        const sent = { ...row({ id: 3, kept }), tab };
+        assert.deepEqual(rowOf({ ...sent, extra: "dropped" }), sent);
+      }
     }
   });
 
   it("refuses a row with any field missing or of the wrong kind", () => {
     const good = row({ id: 3 });
+    const { kept: _kept, ...unmarked } = good;
     for (const bad of [
+      unmarked,
+      { ...good, kept: "true" },
+      { ...good, kept: 1 },
       null,
       "row",
       { ...good, id: "3" },
@@ -202,6 +210,35 @@ describe("mergeRows", () => {
       [2],
     );
   });
+
+  it("drops a row Foxleash could not remove only when no removed one is left to drop", () => {
+    const shown = [
+      row({ id: 1, at: 1, kept: true }),
+      ...Array.from({ length: MAX_ROWS - 1 }, (_, index) => row({ id: index + 10, at: 100 })),
+    ];
+    const { rows, added } = mergeRows(shown, [
+      row({ id: 2, at: 200 }),
+      row({ id: 3, at: 2, kept: true }),
+    ]);
+    assert.equal(rows.length, MAX_ROWS);
+    assert.deepEqual(
+      rows.filter(({ kept }) => kept).map(({ id }) => id),
+      [3, 1],
+    );
+    assert.deepEqual(
+      rows.slice(0, 2).map(({ id }) => id),
+      [2, MAX_ROWS + 8],
+    );
+    assert.equal(rows.at(-3)?.id, 12);
+    assert.deepEqual(
+      added.map(({ id }) => id),
+      [2, 3],
+    );
+    const allKept = Array.from({ length: MAX_ROWS + 1 }, (_, index) =>
+      row({ id: index + 1, at: index + 1, kept: true }),
+    );
+    assert.equal(mergeRows([], allKept).rows.at(-1)?.id, 2);
+  });
 });
 
 describe("the sentences of a row", () => {
@@ -212,6 +249,27 @@ describe("the sentences of a row", () => {
     assert.match(whyText(row({ cause: "load_flood" })), /more than 200 loads/);
     assert.match(whyText(row({ cause: "built_file" })), /built this file itself/);
     assert.match(whyText(row({ cause: "document_flood" })), /more than 200 sites within a minute/);
+    assert.equal(
+      whyText(row({ cause: "kept_load" })),
+      "A page in the agent's tab named below started loading this address, on a site the agent may not use. Foxleash cannot tell that load apart from your own download, so it removed the file.",
+    );
+    assert.equal(
+      whyText(row({ cause: "built_file" })),
+      "A page of this site, shown in the agent's tab named below now or in the last minute, built this file itself, and the agent may not use this site. Foxleash cannot tell which tab built it, so it removed the file.",
+    );
+  });
+
+  it("say for a file still on disk that Foxleash tried to remove it, where it said it did", () => {
+    for (const cause of CAUSES) {
+      const removed = whyText(row({ cause }));
+      const kept = whyText(row({ cause, kept: true }));
+      if (cause === "kept_load" || cause === "built_file") {
+        assert.ok(removed.endsWith(", so it removed the file."), cause);
+        assert.equal(kept, removed.replace(/removed the file\.$/, "tried to remove the file."));
+      } else {
+        assert.equal(kept, removed, cause);
+      }
+    }
   });
 
   it("name the file, or say it has none, and its site and time", () => {
@@ -224,6 +282,35 @@ describe("the sentences of a row", () => {
       { time: 7 },
       ".",
     ]);
+  });
+
+  it("say of a file still on disk that it was not removed, and when Foxleash last tried", () => {
+    assert.deepEqual(nameParts(row({ file: "a.csv", kept: true })), [
+      "Not removed: ",
+      { isolate: "a.csv" },
+    ]);
+    assert.deepEqual(nameParts(row({ file: "", kept: true })), [
+      "Not removed: a download with no name",
+    ]);
+    assert.deepEqual(fromParts(row({ at: 7, kept: true })), [
+      "From ",
+      "https://b.example",
+      ". Foxleash could not remove it (last tried at ",
+      { time: 7 },
+      ").",
+    ]);
+  });
+
+  it("give a file still on disk the one step of deleting it, whatever the cause, tab or site", () => {
+    const open = { title: "T", site: "https://a.example" };
+    for (const cause of CAUSES) {
+      for (const tab of [open, { gone: true } as const]) {
+        for (const flag of [false, true]) {
+          const fields = { cause, tab, tied: flag, blocked: flag, kept: true };
+          assert.deepEqual(stepsOf(row(fields)), [DELETE], JSON.stringify(fields));
+        }
+      }
+    }
   });
 
   it("name the matched tab by its title and site, by its site alone, or as closed", () => {
@@ -260,26 +347,65 @@ describe("the sentences of a row", () => {
   it("use no em dash", () => {
     const texts = [
       ...CAUSES.flatMap((cause) =>
-        [false, true].flatMap((tied) => [
-          whyText(row({ cause, tied })),
-          ...stepsOf(row({ cause, tied })),
-          ...stepsOf(row({ cause, tied, tab: { gone: true } })),
-        ]),
+        [false, true].flatMap((tied) =>
+          [false, true].flatMap((kept) => [
+            whyText(row({ cause, tied, kept })),
+            ...stepsOf(row({ cause, tied, kept })),
+            ...stepsOf(row({ cause, tied, kept, tab: { gone: true } })),
+          ]),
+        ),
       ),
       ...tabParts(row({ tab: { gone: true } })),
-      announcementOf([row({}), row({})]),
-      announcementOf([row({ file: "" })]),
+      ...[false, true].flatMap((kept) => [
+        ...nameParts(row({ file: "", kept })),
+        ...fromParts(row({ kept })),
+        announcementOf([row({ file: "", kept })]),
+        announcementOf([row({}), row({ kept })]),
+        announcementOf([row({ kept }), row({ kept })]),
+      ]),
       moreText(60, MAX_ROWS) ?? "",
     ].map(String);
     for (const text of texts) assert.equal(text.includes("\u2014"), false, text);
   });
 
-  it("say that the page lists only the newest rows when the background counted more", () => {
+  it("say that the page lists only some rows when the background counted more", () => {
     assert.equal(moreText(MAX_ROWS, MAX_ROWS), undefined);
     assert.equal(moreText(3, 7), undefined);
     assert.equal(
       moreText(MAX_ROWS + 1, MAX_ROWS),
-      `Foxleash removed ${MAX_ROWS + 1} downloads since it last started. This page lists the newest ${MAX_ROWS}.`,
+      `Foxleash removed or tried to remove ${MAX_ROWS + 1} downloads since it last started. This page lists ${MAX_ROWS}: those it could not remove, and the newest of the others.`,
+    );
+  });
+});
+
+describe("announcementOf", () => {
+  it("names one row, removed or not, by its file or as having none", () => {
+    assert.equal(announcementOf([row({ file: "a.csv" })]), "Foxleash removed a.csv.");
+    assert.equal(announcementOf([row({ file: "" })]), "Foxleash removed a download with no name.");
+    assert.equal(
+      announcementOf([row({ file: "a.csv", kept: true })]),
+      "Foxleash could not remove a.csv.",
+    );
+    assert.equal(
+      announcementOf([row({ file: "", kept: true })]),
+      "Foxleash could not remove a download with no name.",
+    );
+  });
+
+  it("counts several rows, and says how many of them Foxleash could not remove", () => {
+    const rows = (kept: number) => [1, 2, 3].map((id) => row({ id, kept: id <= kept }));
+    assert.equal(announcementOf(rows(0)), "Foxleash removed 3 more downloads.");
+    assert.equal(
+      announcementOf(rows(1)),
+      "3 more downloads are listed. Foxleash could not remove one of them.",
+    );
+    assert.equal(
+      announcementOf(rows(2)),
+      "3 more downloads are listed. Foxleash could not remove 2 of them.",
+    );
+    assert.equal(
+      announcementOf(rows(3)),
+      "3 more downloads are listed. Foxleash could not remove 3 of them.",
     );
   });
 });
@@ -300,6 +426,7 @@ function row(fields: Partial<RemovedRow>): RemovedRow {
     cause: "built_file",
     tied: false,
     blocked: false,
+    kept: false,
     tab: { title: "Agent page", site: "https://b.example" },
     ...fields,
   };

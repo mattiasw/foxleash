@@ -892,12 +892,13 @@ names the file on a page of its own, "Downloads Foxleash removed", in a tab at t
 Firefox window in front, in no tab group: the file's name, its site, the agent's tab it matched the
 file with (that tab's title and site, or that the tab is closed), why, and what you can do to get
 the file. A name or title longer than 200 characters is cut in the middle, so that its end, where
-a file's type is named, stays. The page has no buttons and allows nothing. It lists the newest 50
-removed downloads, kept in memory only: restarting Firefox empties the list. The agent does not
-see the page: it is in no agent's tab group, so `tabs_list`, the page tools and screenshots do not
-reach it, and no tool result names a removed file. Not listed are a load Foxleash stops before
-Firefox starts a download, which saves no file and leaves nothing in Firefox's download list, and
-a file Foxleash could not remove.
+a file's type is named, stays. The page has no buttons and allows nothing. It also lists a file
+Foxleash could not remove, marked as not removed, so that you can delete it from your download
+folder. It lists 50 such downloads, kept in memory only: the files Foxleash could not remove, and
+the newest of the others. Restarting Firefox empties the list. The agent does not see the page: it is in no agent's tab group, so `tabs_list`, the page tools
+and screenshots do not reach it, and no tool result names a removed file. Not listed is a load
+Foxleash stops before Firefox starts a download, which saves no file and leaves nothing in Firefox's
+download list.
 
 What counts as a web page: an answer with one `Content-Type` header of `text/html` or
 `application/xhtml+xml`, and no `Content-Disposition` header or one of the type `inline`.
@@ -927,9 +928,11 @@ Exceptions and limits:
   a PDF, an image or text, is still shown: it starts no download.
 - A download whose address is not that of a load of the tab is not cancelled, such as one that a
   service worker answers with a redirect it builds. Neither is one whose load the worker held for
-  more than 10 minutes before answering. A file Foxleash could not remove, which is logged, or took
-  more than 5 seconds to remove, which is possible while a page saves files many times a second
-  and Firefox's download list holds thousands of entries, is refused by `upload_file` only for its
+  more than 10 minutes before answering. When Firefox refuses to remove a file, Foxleash tries
+  again 1 and 4 seconds later; a file it still could not remove is logged and listed on the page
+  "Downloads Foxleash removed", for you to delete. A file Foxleash could not remove, or took more
+  than 5 seconds to remove, which is possible while a page saves files many times a second and
+  Firefox's download list holds thousands of entries, is refused by `upload_file` only for its
   first 5 seconds.
 - A download of your own is cancelled and its file removed when a tab of an agent's group began a
   load of exactly that address in the 10 minutes before, on a site that session may not act on,
