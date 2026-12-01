@@ -384,6 +384,13 @@ above them, and answer again a full second after. While Firefox's own question f
 opened by the warning's button, is open, they do not answer, and they answer again a full second
 after it closes.
 
+These rules were measured on Linux. The automated tests run them on Linux, macOS and Windows, in a
+Firefox that puts no window on screen, so they cannot show Firefox's menus or how a desktop moves
+focus between windows. How Firefox's menu bar on macOS and Windows interacts with the question
+pages is not measured, and no screen reader (VoiceOver, Narrator, NVDA or Orca) was measured on any
+system. [The measurements](measurements/prompts.md#macos-and-windows-2026-12-01) list what is not
+measured on macOS and Windows.
+
 ## Stopping an agent session
 
 The settings page lists each running agent session, numbered in the order it started, with a

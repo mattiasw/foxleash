@@ -3,6 +3,14 @@
 Measurements behind [ADR 0017](../adr/0017-text-input-and-keys-without-key-event-defaults.md)'s
 focus events.
 
+The tables below were taken on Linux, in a headless Firefox. The end-to-end checks each section
+names also run, headless and in the release Firefox only, on macOS in CI since 2026-11-30 and on
+Windows since 2026-12-01; they repeat only those checks. No section measures a headed Firefox on a
+desktop (a window behind another, a minimized window), on any system. When Firefox reports a
+question's window as not focused 2 seconds after the question showed,
+[ADR 0057](../adr/0057-an-open-question-stays-in-view-and-is-answered-only-by-input-made-for-it.md)
+ends the waiting call with `approval_timeout`.
+
 ## Focus and blur in a window behind another, and in a tab that is not selected (2026-11-25)
 
 Experiments on Firefox 160.0.1, headless, on Linux, through the end-to-end harness, with the

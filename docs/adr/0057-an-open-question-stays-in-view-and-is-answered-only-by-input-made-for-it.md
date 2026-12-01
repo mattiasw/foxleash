@@ -60,6 +60,12 @@ also shows a desktop notification naming no site; a click on it focuses the ques
 selects its tab while the question is open. Why: the early end tells only the agent, which may not
 pass it on to the user; optional so existing users get no permission prompt on update.
 
+Amended 2026-12-01: the records name the system each measurement was taken on (Linux: by hand,
+under Xvfb, headless); macOS Ctrl+F2 and Option, the Windows menu bar (assumed as on Linux),
+whether Firefox on macOS or Windows reports a window kept behind as not focused, and screen readers
+on any system are unmeasured. Why: the end-to-end tests now also run on macOS and Windows, headless,
+which shows neither Firefox's menus, a desktop's window focus nor a screen reader.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
@@ -304,15 +310,15 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   before the user turned the setting off may stay in the desktop's list.
 - A keyboard user who Tabs during the second, or after a resize, is refused once and starts again
   from the question (on the propose page with no current version, from the top of the page); Save
-  answers a second after the last key typed. A screen reader's own activation answers when armed;
-  one moving focus with no `relatedTarget` would be refused once (unverified hypothesis). Pointer
-  input is unchanged.
+  answers a second after the last key typed. No screen reader (VoiceOver, Narrator, NVDA, Orca) is
+  measured: its own activation should answer when armed, and one moving focus with no
+  `relatedTarget` would be refused once (unverified hypothesis). Pointer input is unchanged.
 - Residuals: a pause, exactly k Tabs, Enter (Tab completion cycling three times could reach "Always
   allow"); the user's own click or press in the page as a starting point.
 - A click right after a hold trigger is refused once; a right-click, the Menu key, F10, an Alt+Tab
-  or Alt+digit whose Alt comes up on the page, and macOS Option with a letter cost the same; a
-  screen reader's activation after a lone Alt answers a second later, and holds when made with Alt
-  down.
+  or Alt+digit whose Alt comes up on the page, and macOS Option, alone or with a letter (not
+  measured there), cost the same; a screen reader's activation after a lone Alt should answer a
+  second later, and hold when made with Alt down.
 - Menu residuals: a tab strip or toolbar context menu used with the mouse, and a menu access key
   changed to Control (measured, answered when closed with a click outside the page); a lone Alt as
   the question's tab opens, before its script runs (measured, answers only with keys into the menu
@@ -320,7 +326,7 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   bare menu bar after a lone Alt; unverified, Control with a letter then the access chord, a press
   synthesized in the content process during an Alt, another shortcut opening a popup without a blur,
   a Space held through a menu input, a main thread busy over 85 ms between two handlers; Wayland and
-  GNOME.
+  GNOME; macOS Ctrl+F2 and the Windows menu bar (assumed as on Linux).
 - Resizes, not measured: whether a zoom or pinch fires `resize`; a press and release between a
   viewport change and its event; another session restoring a maximized window to its own size.
   Moving a window fires no `resize`, and no tool moves one. A session that keeps resizing a shared
@@ -343,7 +349,7 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
 - `e2e/approval.test.ts`, `e2e/recipes.test.ts`, `e2e/tab-close.test.ts` and
   `e2e/session-window.test.ts` pin the window focus, the key and resize rules, the refusals and
   Firefox's selects; a Firefox that changes them fails when `bin/firefox-version.json` moves.
-  Firefox's menus are measured by hand only, and no test fails when they change. Revisit if Firefox
-  lets an extension close or load a tab without the unload check or calls non-blocking
-  `onAuthRequired` for top-level loads, or on a report of a dialog or sign-in tabs used to hide a
-  question.
+  Firefox's menus are measured on Linux only, outside the tests, and no test fails when they
+  change; the tests run on macOS and Windows too, headless. Revisit if Firefox lets an extension
+  close or load a tab without the unload check or calls non-blocking `onAuthRequired` for top-level
+  loads, or on a report of a dialog or sign-in tabs used to hide a question.

@@ -4,8 +4,8 @@ Measurements behind [ADR 0057](../adr/0057-an-open-question-stays-in-view-and-is
 
 ## The session's own window on a desktop, by hand (2026-11-14)
 
-Checked by hand on Ubuntu 26.04, GNOME on Wayland, Firefox from Mozilla's APT repository, a
-development build, with the session's window a second window of the same Firefox as the user's:
+Checked by hand on Linux (Ubuntu 26.04, GNOME on Wayland), Firefox from Mozilla's APT repository,
+a development build, with the session's window a second window of the same Firefox as the user's:
 
 - **Focus**: the session's window took focus when Firefox opened it, also when its first tab was
   a page on a site allowed beforehand, so no prompt was shown. `focused: false` is not honoured
@@ -19,10 +19,10 @@ development build, with the session's window a second window of the same Firefox
 
 ## Keys typed into a prompt that took the keyboard (2026-11-14)
 
-Shown end to end by `e2e/approval.test.ts` in headless Firefox 156.0.1 with WebDriver keys, before
-the first keyboard rule of 2026-11-14, when an Enter or Space answered whenever it went down while
-the page was armed, wherever the focus on the button came from. "Answered" means the prompt took
-the button's answer.
+Shown end to end by `e2e/approval.test.ts` in headless Firefox 156.0.1 on Linux with WebDriver
+keys, before the first keyboard rule of 2026-11-14, when an Enter or Space answered whenever it
+went down while the page was armed, wherever the focus on the button came from. "Answered" means
+the prompt took the button's answer.
 
 A prompt page that takes keyboard focus while the user types in another window (a prompt selected
 in the window the user types in, or the session's own window brought to the front by ADR 0057)
@@ -34,10 +34,10 @@ went on for more than a second reached armed buttons the same way with a later T
 
 ## Key sequences and focus on the prompt pages (2026-11-14)
 
-Measured end to end in Firefox 156, headless, with WebDriver keys, under the first keyboard rule of
-2026-11-14 (an Enter or Space answered on a button focused while armed, and Enter or Space on an
-answer button did not restart the arming second). Key sequences meant for another window (a
-terminal, an agent's prompt) still answered:
+Measured end to end in Firefox 156, headless, on Linux, with WebDriver keys, under the first
+keyboard rule of 2026-11-14 (an Enter or Space answered on a button focused while armed, and Enter
+or Space on an answer button did not restart the arming second). Key sequences meant for another
+window (a terminal, an agent's prompt) still answered:
 
 1. **Shift+Tab, then Enter, from where the page left focus.** None of the pages focused anything
    while asking. Measured end to end in Firefox 156 with WebDriver keys: on a fresh approval
@@ -75,7 +75,7 @@ Measured end to end in Firefox 156 with WebDriver keys:
 
 ## Firefox's leave dialog on a close or a load (2026-11-14)
 
-We measured it in Firefox 156.0.1, headless, with
+We measured it in Firefox 156.0.1, headless, on Linux, with
 `dom.require_user_interaction_for_beforeunload` set to false, which stands in for the user's
 interaction with the page, and "Open each agent session in its own window" off. One session had a
 site prompt open in its own group tab, selected. Each case opened a page that asks to confirm
@@ -101,8 +101,8 @@ dialog holds the load, and the load of the page's address that follows a history
 
 ## Firefox's menu bar after a lone Alt (2026-11-14)
 
-Measured in Firefox 156.0.1, not headless, under Xvfb on X11 without a window manager, with real X
-key events, on an approval prompt opened by `tab_open` and armed:
+Measured in Firefox 156.0.1 on Linux, not headless, under Xvfb on X11 without a window manager,
+with real X key events, on an approval prompt opened by `tab_open` and armed:
 
 - **Alt, q, w, z, Escape, then Tab, Tab, Enter** 100 to 320 ms after the Escape answered "Allow
   this session". After the Alt the menu bar was active. The page's capture log:
@@ -122,14 +122,14 @@ cannot show the menu bar: WebDriver keys are dispatched in the page whatever has
 
 ## Firefox's other menus, before and with the hold at every menu input (2026-11-14)
 
-Measured in Firefox 156.0.1, not headless, under Xvfb on X11 without a window manager, with real X
-key and pointer events, on an approval prompt opened by `tab_open` and armed. Each trial opens a
-menu, types keys into it for 1.3 s (arrow keys into a popup, q, w, z into the bare menu bar),
-closes it, and 80 to 150 ms later presses Tab, Tab, Enter. "Answered" means the prompt answered
-Allow this session; "refused" means it was not answered within 3 s. Times in the page's capture
-logs are milliseconds from the trial's start. No key typed into any menu reached the page. The
-controls held in every run: armed, Tab, Tab, Enter answered; with no menu, q, w, z, Escape, Tab,
-Tab, Enter was refused. Before the hold at every menu input (only a lone Alt held):
+Measured in Firefox 156.0.1 on Linux, not headless, under Xvfb on X11 without a window manager,
+with real X key and pointer events, on an approval prompt opened by `tab_open` and armed. Each
+trial opens a menu, types keys into it for 1.3 s (arrow keys into a popup, q, w, z into the bare
+menu bar), closes it, and 80 to 150 ms later presses Tab, Tab, Enter. "Answered" means the prompt
+answered Allow this session; "refused" means it was not answered within 3 s. Times in the page's
+capture logs are milliseconds from the trial's start. No key typed into any menu reached the page.
+The controls held in every run: armed, Tab, Tab, Enter answered; with no menu, q, w, z, Escape,
+Tab, Tab, Enter was refused. Before the hold at every menu input (only a lone Alt held):
 
 - **F10** opens the menu bar and its File menu. The page saw F10's keydown and restarted the
   second there. Closed with Escape, Escape, or with F10 again, the closing key's keyup reached the
@@ -227,8 +227,8 @@ show Firefox's menus: WebDriver keys are dispatched in the page whatever has foc
 
 ## Firefox's sign-in dialog on a load (2026-11-18)
 
-Measured in Firefox 160.0.1 (release pin) and 153.7.0esr (ESR pin), headless, with listeners
-registered from an extension page of the installed add-on, which holds `webRequest`,
+Measured in Firefox 160.0.1 (release pin) and 153.7.0esr (ESR pin), headless, on Linux, with
+listeners registered from an extension page of the installed add-on, which holds `webRequest`,
 `webRequestBlocking` and `<all_urls>`. A top-level load of a page that answers `401` with a Basic
 challenge, started three ways (Foxleash's `tab_open`, `tabs.create` from the extension page, and
 a tab opened over WebDriver BiDi), behaved the same in both versions:
@@ -256,7 +256,7 @@ without a `401` or `407` response, so the detection ADR 0057 describes would not
 
 ## A resize under the answer buttons (2026-11-18)
 
-Measured in Firefox 156.0.1 headless: 16 resizes down to the 500 px minimum moved a site
+Measured in Firefox 156.0.1 headless on Linux: 16 resizes down to the 500 px minimum moved a site
 prompt's buttons 72 px down (their top from 331 to 403), and they stayed armed (0 unarmed);
 no button's centre landed inside another button. With a 24 px root font size (a stand-in for
 Firefox's font size setting or a zoom of about 150 %, neither measured) the button row wraps, and
@@ -266,13 +266,46 @@ that point right after the resize answered Always allow.
 
 ## A question's window behind a terminal on GNOME (2026-11-19)
 
-Measured with Firefox Developer Edition 160.0b5 on Ubuntu 26.04.1, GNOME Shell 50.1 on Wayland,
-with "Open each agent session in its own window" on and Firefox behind a terminal: the question
-opened in the session's window, the window did not come to the front, and GNOME showed no notice
-that Firefox wanted attention. Nothing told the user that Foxleash was waiting, and the call
+Measured on Linux with Firefox Developer Edition 160.0b5 on Ubuntu 26.04.1, GNOME Shell 50.1 on
+Wayland, with "Open each agent session in its own window" on and Firefox behind a terminal: the
+question opened in the session's window, the window did not come to the front, and GNOME showed no
+notice that Firefox wanted attention. Nothing told the user that Foxleash was waiting, and the call
 returned after 30 s. With the setting off, the question gets only `drawAttention`, which users did
 not notice either.
 
 Whether Firefox then reports the refused window as not focused has not yet been measured on that
 desktop. In Firefox, `windows.Window.focused` and a page's `document.hasFocus()` come from the
 same top-level window activation.
+
+## macOS and Windows (2026-12-01)
+
+Every measurement above was taken on Linux: by hand on Ubuntu (the session's own window, and a
+question's window behind a terminal), in a Firefox that is not headless, under Xvfb on X11 with
+real X key and pointer events (Firefox's menus), and headless through the end-to-end harness (the
+rest).
+
+The end-to-end tests that pin ADR 0057's rules (`e2e/approval.test.ts`, `e2e/recipes.test.ts`,
+`e2e/tab-close.test.ts` and `e2e/session-window.test.ts`) also run, headless and in the release
+Firefox only, on macOS in CI since 2026-11-30 and on Windows since 2026-12-01. They have no
+platform skip. Headless WebDriver keys are dispatched in the page whatever has focus, so those runs
+show neither Firefox's menus nor how a desktop moves window focus.
+
+Not measured on macOS or Windows:
+
+- **Ctrl+F2 on macOS**, the system shortcut that moves keyboard focus to the menu bar. It is none
+  of the page's hold triggers (F10, the Menu key, a lone Alt, an Alt chord, a right-click), so it
+  starts no hold. If the page sees a blur when focus moves to the menu bar, it disarms; whether it
+  does is not measured.
+- **Option on macOS, alone or with a letter**: a lone Option is expected to reach the page as `key`
+  "Alt", and Option+a on a US layout as `key` "å", `code` "KeyA" and `altKey` true, so each starts
+  a hold as a lone Alt or an Alt chord does. The next key or click ends the hold, which costs one
+  refused press. Firefox's default on macOS has no menu access keys (`ui.key.menuAccessKey` is 0),
+  so such a hold only disarms the page and no menu opens; that default is not measured here.
+- **The menu bar keys on Windows** (Alt, F10, Shift+F10, the Menu key) are assumed to behave as on
+  Linux, so the Linux measurements above are the best guess.
+- **Screen readers** on the question pages: VoiceOver on macOS and Narrator and NVDA on Windows.
+  They take their own navigation keys, and whether activating a button through them answers a
+  question has not been tried. No screen reader was measured on any system, Orca on Linux included.
+- **The session's window on a macOS or Windows desktop**: whether Firefox focuses it when it opens
+  it, what `drawAttention` does, and whether Firefox reports a window the desktop kept behind as not
+  in front, which the 2-second early end (`approval_timeout`) needs.

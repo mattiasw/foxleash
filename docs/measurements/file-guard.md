@@ -469,9 +469,9 @@ refused file can stay longer than these figures, which were not measured then.
 ## Where Firefox puts a tab an extension page creates beside a tab group (2026-11-28)
 
 For the page that names removed downloads (ADR 0081, amended 2026-11-28; ADR 0057, "The bound").
-Measured in Firefox 160.0.1, headless, by `browser.tabs.create` from an extension page, with a
-two-tab group in the window and one of its tabs selected: the group's first tab, its last, and the
-window's last tab. First with Firefox's default, then with a second add-on that set
+Measured in Firefox 160.0.1, headless, on Linux, by `browser.tabs.create` from an extension page,
+with a two-tab group in the window and one of its tabs selected: the group's first tab, its last,
+and the window's last tab. First with Firefox's default, then with a second add-on that set
 `browser.browserSettings.newTabPosition` to `"afterCurrent"` (Firefox's
 `browser.tabs.insertAfterCurrent`, "open new tabs next to the current one"). `groupId` is read on
 the tab `tabs.create` returns.
