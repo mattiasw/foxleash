@@ -354,14 +354,25 @@ export function createHarness(): Harness {
     return context;
   }
 
-  function pageContext(page: string, except: readonly string[] = []): Promise<string> {
+  async function pageContext(page: string, except: readonly string[] = []): Promise<string> {
     assertOpen();
     const firefox = currentFirefox();
     const prefix = firefox.extensionUrl(page);
-    return firefox.waitForContext(
+    const context = await firefox.waitForContext(
       (tab) => tab.url.startsWith(prefix) && !except.includes(tab.context),
       PAGE_TIMEOUT_MS,
     );
+    // The tab shows the page's URL for a moment before its document is the page.
+    await pollUntil(
+      async () => {
+        const state = await firefox.evaluate(context, 'typeof browser + " " + location.href');
+        if (typeof state === "string" && state.startsWith(`object ${prefix}`)) return true;
+        throw new Error(`the tab's document is at ${JSON.stringify(state)}`);
+      },
+      PAGE_TIMEOUT_MS,
+      `${page} to load`,
+    );
+    return context;
   }
 
   async function waitForHost(): Promise<number> {
