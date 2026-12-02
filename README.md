@@ -9,9 +9,36 @@ Firefox extension works together with the Foxleash program, which you install se
 and which needs Node.js 24 or later, and with an AI agent, all on the same computer. It
 works with any MCP client.
 
+![Claude Code asks to use openstreetmap.org, one click in Firefox allows it, and the agent fills in OpenStreetMap's directions form and reads off the walking route](docs/demo.gif)
+
+A real Claude Code session, in real time: the agent asks for a site, one click in Firefox allows
+it, and the agent fills in a form and reads the result. The bar above Firefox names the tools it
+calls.
+
 **Status:** early releases (0.x): the tool names agents use may still change between versions.
 Linux, macOS and Windows. macOS and Windows are less tested than Linux. If something does not
 work there, please [open an issue](https://github.com/mattiasw/foxleash/issues); help with testing is welcome.
+
+## How it differs
+
+Many browser tools for agents start a browser of their own and drive it with browser automation.
+Mozilla's [Firefox MCP](https://github.com/mozilla/firefox-mcp) and Microsoft's [Playwright
+MCP](https://github.com/microsoft/playwright-mcp) work this way, and Mozilla's README advises
+never to run it against your regular profile, because the agent can reach whatever that browser
+can. Both have a tool that runs JavaScript in pages. Playwright MCP can also connect to your own
+Chrome or Edge through an extension, and Anthropic's [Claude in
+Chrome](https://code.claude.com/docs/en/chrome) works in your own Chrome, for Claude's own apps
+on a paid plan.
+
+Foxleash is built for your everyday Firefox, with your logins, and works with any MCP client:
+
+- The agent acts on a site only after you allow it in Firefox. Nothing the agent sends can allow
+  a site.
+- No tool runs JavaScript that the agent writes, and Firefox is not put under remote control.
+- Tabs on sites you have not allowed reach the agent as the site's address only, and a list of
+  common financial and health sites is blocked by default.
+- It is free software, and nothing leaves your computer except what your agent sends to its model
+  provider.
 
 ## How it works
 
