@@ -11,9 +11,9 @@ works with any MCP client.
 
 ![Claude Code asks to use openstreetmap.org, one click in Firefox allows it, and the agent fills in OpenStreetMap's directions form and reads off the walking route](docs/demo.gif)
 
-A real Claude Code session, in real time: the agent asks for a site, one click in Firefox allows
-it, and the agent fills in a form and reads the result. The bar above Firefox names the tools it
-calls.
+A real Claude Code session at its real speed, with pauses added for reading: the agent asks for a
+site, one click in Firefox allows it, and the agent fills in a form and reads the result. The bar
+above Firefox names the tools it calls.
 
 **Status:** early releases (0.x): the tool names agents use may still change between versions.
 Linux, macOS and Windows. macOS and Windows are less tested than Linux. If something does not
