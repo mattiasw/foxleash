@@ -321,7 +321,7 @@ describe("manifest.json", () => {
 describe("the extension's source", () => {
   // Technical data, which none of the data categories the manifest declares covers.
   const BROWSER_DETAILS =
-    /\bnavigator\.|\bscreen\.[a-zA-Z]|\bdevicePixelRatio\b|\bgetUILanguage\b|\bresolvedOptions\(|\bget(Browser|Platform)Info\b/;
+    /\bnavigator\.|\bscreen\.[a-zA-Z]|\bdevicePixelRatio\b|\bgetUILanguage\b|\bresolvedOptions\(|\bgetTimezoneOffset\b|\bget(Browser|Platform)Info\b/;
   // docs/amo/listing.md says which network connections Foxleash makes itself: another one
   // changes that sentence too.
   const CONNECTION = /\bfetch\(|\b(XMLHttpRequest|WebSocket|EventSource)\(|\bsendBeacon\b/;
