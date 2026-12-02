@@ -35,6 +35,10 @@ user's own download among those paths, and the last one says that an agent conne
 host itself can read them. The listing's data section said the program passes them to no agent,
 which holds for its tools only.
 
+Amended 2026-12-02: the last rejected alternative also names a question closed without an answer
+and a page's question whether to leave it when the agent closes its tab, which the agent learned of
+all along, and the listing's data section now says both.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
@@ -116,8 +120,10 @@ response text and console messages.
   extension's version, protocol numbers and whether it may access all websites, sent at each
   connect; the user's answers about sites and whether a site is on the blocklist, in the results
   and errors of the calls that asked; where a question that waits for the user is and whether its
-  window is in front; that the user stopped the session; that a page waits for Firefox's sign-in
-  dialog; the window's size after `resize_window`; a downloaded file's path; the paths of the
+  window is in front; that such a question closed without an answer; that the user stopped the
+  session; that a page waits for Firefox's sign-in dialog; that a page asked the user to confirm
+  leaving it when `tab_close` closed its tab, and that the user chose to stay; the window's size
+  after `resize_window`; a downloaded file's path; the paths of the
   downloads Foxleash refused and could not remove, sent to the program when the agent uploads
   files and used only to refuse them (no tool shows them; an agent connected to the native host
   itself can ask for them); and when a recipe was saved. The page says of this category that
