@@ -173,25 +173,39 @@ describe("the page that names the downloads Foxleash removed, in real Firefox", 
   }
 
   /**
-   * Waits until the page lists `count` removals, and returns its text. When it does not, the error
-   * says what the page lists, what Firefox downloaded since the setup began, and Firefox's output,
-   * where the extension's warnings are.
+   * Waits until the page lists `count` removals, and returns its text. When it does not, or when it
+   * lists a download Foxleash could not remove, the error says what the page lists, what Firefox
+   * downloaded since the setup began, and Firefox's output, where the extension's warnings are.
    */
   async function waitForRows(context: string, count: number): Promise<string> {
     try {
-      return await pollUntil(
+      const { text, removals } = await pollUntil(
         async () => {
           const rows = await firefox.evaluate(
             context,
             'document.querySelectorAll("#removals > li").length',
           );
-          return rows === count
-            ? String(await firefox.evaluate(context, "document.body.innerText"))
-            : undefined;
+          if (rows !== count) return undefined;
+          // The request the page polls its rows with.
+          const removals = String(
+            await firefox.evaluate(
+              context,
+              'browser.runtime.sendMessage({ type: "removed_files" }).then((reply) => JSON.stringify(reply.removals ?? null))',
+            ),
+          );
+          const text = String(await firefox.evaluate(context, "document.body.innerText"));
+          return { text, removals };
         },
         PAGE_TIMEOUT_MS,
         `the notice page to list ${count} removals`,
       );
+      const kept = keptFiles(removals, count);
+      if (kept.length > 0) {
+        throw new Error(
+          `the notice page lists ${kept.length} ${kept.length === 1 ? "download" : "downloads"} Foxleash could not remove: ${JSON.stringify(kept)}`,
+        );
+      }
+      return text;
     } catch (error: unknown) {
       const ms = Math.max(
         0,
@@ -362,4 +376,23 @@ async function tabsFrom(firefox: Firefox, context: string): Promise<ExtensionTab
 
 function lastIndexIn(tabs: ExtensionTab[], windowId: number): number {
   return Math.max(...tabs.filter((each) => each.windowId === windowId).map((each) => each.index));
+}
+
+/**
+ * The names of the removals in the background's reply to the notice page that Foxleash could not
+ * remove. Throws when the reply is not that shape or lists fewer than `count` removals.
+ */
+function keptFiles(json: string, count: number): string[] {
+  const removals: unknown = JSON.parse(json);
+  assert.ok(
+    Array.isArray(removals) && removals.length >= count,
+    `the background's removals: ${json}`,
+  );
+  return removals.flatMap((row: unknown) => {
+    assert.ok(
+      isRecord(row) && typeof row.kept === "boolean" && typeof row.file === "string",
+      JSON.stringify(row),
+    );
+    return row.kept ? [row.file] : [];
+  });
 }
