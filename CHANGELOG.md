@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-02
+
 ### Fixed
 
 - On Windows, a file Foxleash had to remove, because a page in the agent's tabs saved it from a
