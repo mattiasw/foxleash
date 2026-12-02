@@ -784,6 +784,10 @@ a site in those tabs built itself, removing its file;
 [Security](security.md#files-a-page-loads-in-the-agents-tabs) says what that covers and what it
 does not.
 
+A file from such a load that Foxleash could not remove is refused while it stays where Firefox
+saved it, until you delete it, Firefox restarts or the add-on is updated, whatever path the agent
+names it by; [Security](security.md#files-a-page-loads-in-the-agents-tabs) gives the details.
+
 ### `download`
 
 `download` saves a file from the web, given its whole URL (with the page's site in front of a

@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could not delete it at once. Foxleash now tries again 1 and 4 seconds later, and lists a file it
   still could not remove on the page "Downloads Foxleash removed", so you can delete it.
 
+### Security
+
+- `upload_file` refuses a file Foxleash had to remove from the download folder but could not,
+  until you delete it or Firefox restarts, instead of only for its first 5 seconds. A Foxleash
+  program older than the extension can no longer upload files until you update it.
+
 ## [0.9.0] - 2026-12-01
 
 ### Added

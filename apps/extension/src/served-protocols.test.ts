@@ -79,6 +79,51 @@ describe("the protocol 6 step", () => {
   });
 });
 
+describe("the protocol 7 step", () => {
+  const refusal =
+    "This Foxleash program is older than the extension and does not check for downloads Foxleash " +
+    "could not remove, so the extension refuses its uploads: update Foxleash with " +
+    `\`${UPDATE_COMMAND}\` if you have not yet, then restart Firefox and your MCP client.`;
+
+  for (const method of ["upload_chunk", "upload_file"] as const) {
+    it(`refuses ${method} with protocol_mismatch and never calls the handler`, async () => {
+      let calls = 0;
+      await assert.rejects(
+        answerAs(7, request(method, { uploadId: "u1" }), async () => {
+          calls += 1;
+          return null;
+        }),
+        (error) =>
+          error instanceof ToolError &&
+          error.code === "protocol_mismatch" &&
+          error.message === refusal,
+      );
+      assert.equal(calls, 0);
+    });
+  }
+
+  for (const method of ["tabs_list", "unremoved_files", "read_network"] as const) {
+    it(`passes ${method} and its result through unchanged`, async () => {
+      const sent = request(method, {});
+      const result = { files: [], overflow: false };
+      let handled: RequestMessage | undefined;
+      const answered = await answerAs(7, sent, async (received) => {
+        handled = received;
+        return result;
+      });
+      assert.equal(handled, sent);
+      assert.equal(answered, result);
+    });
+  }
+
+  it("leaves a host of protocol 6 its own refusal", async () => {
+    await assert.rejects(
+      answerAs(6, request("upload_file", { uploadId: "u1" }), async () => null),
+      (error) => error instanceof ToolError && error.message.includes("private keys"),
+    );
+  });
+});
+
 describe("answerAs", () => {
   /** Steps that record each rewrite they make, in order, and tag what they return. */
   function recordingSteps(log: string[]): Step[] {

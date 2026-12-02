@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import {
   MAX_PAGE_TEXT_CHARS,
+  MAX_UNREMOVED_FILES,
   type MethodName,
   PAGE_VIEW_MAX_CHARS,
   type Params,
@@ -3601,6 +3602,14 @@ describe("upload_file", () => {
     "The page decides what to do with dropped files; read the page to check that it took them.";
   const PAGE_WIDE_DROP_NOTE =
     "Pages often take drops anywhere on the page only to keep Firefox from opening the files, so read the page to check that it took them. If it did not, do not drop them there again: give upload_file the ref of a file field, or of the button that opens the page's file picker.";
+  /** The call upload_file makes first, before it reads a file. */
+  const ASKED: Call = { method: "unremoved_files", params: {} };
+  const UNREADABLE_UNREMOVED =
+    "Foxleash uploaded nothing: Firefox returned a list of refused downloads Foxleash cannot read.";
+  const UNREMOVED_OVERFLOW =
+    "Foxleash uploaded nothing: it refused more downloads at once than it can keep track of and could not remove them, so it uploads no file until Firefox restarts.";
+  const UNCHECKED_UNREMOVED =
+    "Foxleash uploaded nothing: it could not check a download it refused and could not remove. The user can delete such files from the download folder; the page Downloads Foxleash removed in Firefox lists most of them.";
   let home = "";
   let folder = "";
 
@@ -3655,7 +3664,8 @@ describe("upload_file", () => {
         ],
       },
     });
-    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[0], ASKED);
+    assert.equal(calls.length, 5);
     assert.deepEqual(output, {
       content: [
         {
@@ -3690,7 +3700,7 @@ describe("upload_file", () => {
       name: "upload_file",
       arguments: { tabId: 1, ref: REF, paths: ["full.bin"] },
     });
-    const chunk = calls[0];
+    const chunk = calls[1];
     assert.equal(chunk?.method, "upload_chunk");
     const json = JSON.stringify({
       type: "request",
@@ -3700,7 +3710,7 @@ describe("upload_file", () => {
       params: chunk.params,
     });
     assert.ok(Buffer.byteLength(json) <= NATIVE_MESSAGE_LIMIT, String(Buffer.byteLength(json)));
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
   });
 
   it("sends no chunk for empty files, and says 1 file and 1 byte", LIMIT, async () => {
@@ -3712,12 +3722,13 @@ describe("upload_file", () => {
       arguments: { tabId: 2, ref: REF, paths: ["empty.txt"] },
     });
     assert.deepEqual(calls, [
+      ASKED,
       {
         method: "upload_file",
         params: {
           tabId: 2,
           ref: REF,
-          upload: record(calls[0]?.params).upload,
+          upload: record(calls[1]?.params).upload,
           files: [{ name: "empty.txt", type: "text/plain", size: 0 }],
         },
       },
@@ -3941,7 +3952,7 @@ describe("upload_file", () => {
       ],
       isError: true,
     });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, [ASKED]);
     assert.deepEqual(logs, [
       { message: "upload refused", detail: { path: join(home, "outside.txt"), reason } },
     ]);
@@ -3950,7 +3961,9 @@ describe("upload_file", () => {
   it("refuses a file saved a moment ago, by the clock of the server", LIMIT, async () => {
     await writeFile(join(folder, "fresh.txt"), "fresh");
     const logs: { message: string; detail: unknown }[] = [];
-    const { client, calls } = await start(() => ({ target: "input" }), undefined, {
+    const answer: Answer = (method) =>
+      method === "unremoved_files" ? { files: [], overflow: false } : { target: "input" };
+    const { client, calls } = await start(answer, undefined, {
       folders: [folder],
       cwd: folder,
       home,
@@ -3965,7 +3978,7 @@ describe("upload_file", () => {
       content: [{ type: "text", text: `Foxleash uploaded nothing: "fresh.txt" ${reason}` }],
       isError: true,
     });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, [ASKED]);
     assert.deepEqual(logs, [{ message: "upload refused", detail: { path: "fresh.txt", reason } }]);
   });
 
@@ -3982,7 +3995,7 @@ describe("upload_file", () => {
       text(over),
       `Foxleash uploaded nothing: "six-b.bin" would bring this upload over 10 MB, the most Foxleash uploads in one call.`,
     );
-    assert.equal(calls.length, 0);
+    assert.deepEqual(calls, [ASKED]);
     const exactly = await client.callTool({
       name: "upload_file",
       arguments: { tabId: 1, ref: REF, paths: ["six-a.bin", "four.bin"] },
@@ -4007,6 +4020,7 @@ describe("upload_file", () => {
     assert.deepEqual(
       calls.map((call) => [call.method, record(call.params).index]),
       [
+        ["unremoved_files", undefined],
         ["upload_chunk", 0],
         ["upload_chunk", 1],
       ],
@@ -4101,13 +4115,201 @@ describe("upload_file", () => {
     assert.deepEqual(calls, []);
   });
 
-  /** A server whose upload folder is `work` in a temp home, unless `folders` says otherwise. */
+  it("asks for the downloads Foxleash could not remove before it reads a file", LIMIT, async () => {
+    await writeFile(join(folder, "asked.txt"), "a");
+    const { client, calls } = await startUpload(() => ({ target: "input" }));
+    await client.callTool({
+      name: "upload_file",
+      arguments: { tabId: 1, ref: REF, paths: ["asked.txt"] },
+    });
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["unremoved_files", "upload_chunk", "upload_file"],
+    );
+    assert.deepEqual(calls[0], ASKED);
+  });
+
+  for (const failure of [
+    new BridgeError("The Foxleash native host did not answer in time."),
+    new HostError("protocol_mismatch", "The extension refuses this."),
+  ]) {
+    it(
+      `returns a ${failure.constructor.name} on unremoved_files and sends nothing`,
+      LIMIT,
+      async () => {
+        await writeFile(join(folder, "failed.txt"), "f");
+        const { client, calls, logs } = await startUpload(
+          () => ({ target: "input" }),
+          [folder],
+          () => {
+            throw failure;
+          },
+        );
+        const output = await client.callTool({
+          name: "upload_file",
+          arguments: { tabId: 4, ref: REF, paths: ["failed.txt"] },
+        });
+        assert.equal(output.isError, true);
+        const shown = failure instanceof HostError ? unframed(output) : text(output);
+        assert.equal(shown, failure.message);
+        assert.deepEqual(calls, [ASKED]);
+        assert.deepEqual(logs, [
+          { message: "upload failed", detail: { tabId: 4, ref: REF, step: "unremoved_files" } },
+        ]);
+      },
+    );
+  }
+
+  it("refuses a list of refused downloads it cannot read, and sends nothing", LIMIT, async () => {
+    await writeFile(join(folder, "listed.txt"), "l");
+    const missing = join(folder, "missing.pdf");
+    const tooMany = Array.from({ length: MAX_UNREMOVED_FILES + 1 }, () => missing);
+    for (const answer of [
+      null,
+      "files",
+      [missing],
+      { overflow: false },
+      { files: missing, overflow: false },
+      { files: [missing, 1], overflow: false },
+      { files: tooMany, overflow: false },
+      { files: [] },
+      { files: [], overflow: "false" },
+      { files: [], overflow: 0 },
+      Object.assign(Object.create({ files: [] }), { overflow: false }),
+      Object.assign(Object.create({ overflow: false }), { files: [] }),
+    ]) {
+      const { client, calls, logs } = await startUpload(
+        () => ({ target: "input" }),
+        [folder],
+        () => answer,
+      );
+      const output = await client.callTool({
+        name: "upload_file",
+        arguments: { tabId: 4, ref: REF, paths: ["listed.txt"] },
+      });
+      assert.deepEqual(
+        output,
+        { content: [{ type: "text", text: UNREADABLE_UNREMOVED }], isError: true },
+        pretty(answer),
+      );
+      assert.deepEqual(calls, [ASKED]);
+      assert.deepEqual(logs, [
+        { message: "upload failed", detail: { tabId: 4, ref: REF, step: "unremoved_files" } },
+      ]);
+    }
+  });
+
+  it("uploads past a full list of refused downloads that are gone", LIMIT, async () => {
+    await writeFile(join(folder, "full.txt"), "f");
+    const files = Array.from({ length: MAX_UNREMOVED_FILES }, (_, index) =>
+      join(folder, `gone-${index}.pdf`),
+    );
+    const { client, calls } = await startUpload(
+      () => ({ target: "input" }),
+      [folder],
+      () => ({ files, overflow: false }),
+    );
+    const output = await client.callTool({
+      name: "upload_file",
+      arguments: { tabId: 1, ref: REF, paths: ["full.txt"] },
+    });
+    assert.equal(output.isError, undefined, text(output));
+    assert.equal(calls.at(-1)?.method, "upload_file");
+  });
+
+  it(
+    "refuses every upload when the guard forgot a download it could not remove",
+    LIMIT,
+    async () => {
+      await writeFile(join(folder, "over.txt"), "o");
+      const { client, calls, logs } = await startUpload(
+        () => ({ target: "input" }),
+        [folder],
+        () => ({ files: [], overflow: true }),
+      );
+      const output = await client.callTool({
+        name: "upload_file",
+        arguments: { tabId: 4, ref: REF, paths: ["over.txt"] },
+      });
+      assert.deepEqual(output, {
+        content: [{ type: "text", text: UNREMOVED_OVERFLOW }],
+        isError: true,
+      });
+      assert.deepEqual(calls, [ASKED]);
+      assert.deepEqual(logs, [
+        { message: "upload failed", detail: { tabId: 4, ref: REF, step: "unremoved_files" } },
+      ]);
+    },
+  );
+
+  it("refuses when it cannot check a refused download, and sends nothing", LIMIT, async () => {
+    await writeFile(join(folder, "unchecked.txt"), "u");
+    const { client, calls, logs } = await startUpload(
+      () => ({ target: "input" }),
+      [folder],
+      () => ({
+        files: [join(folder, "missing.pdf"), join(folder, "bad\0name.pdf")],
+        overflow: false,
+      }),
+    );
+    const output = await client.callTool({
+      name: "upload_file",
+      arguments: { tabId: 4, ref: REF, paths: ["unchecked.txt"] },
+    });
+    assert.deepEqual(output, {
+      content: [{ type: "text", text: UNCHECKED_UNREMOVED }],
+      isError: true,
+    });
+    assert.deepEqual(calls, [ASKED]);
+    assert.deepEqual(logs, [
+      { message: "upload failed", detail: { tabId: 4, ref: REF, step: "unremoved_files" } },
+    ]);
+  });
+
+  it("refuses a download Foxleash could not remove by any of its names", LIMIT, async () => {
+    await writeFile(join(folder, "kept.pdf"), "k");
+    await writeFile(join(folder, "other.pdf"), "o");
+    const kept = join(home, "kept-elsewhere.pdf");
+    await link(join(folder, "kept.pdf"), kept);
+    const { client, calls, logs } = await startUpload(
+      () => ({ target: "input" }),
+      [folder],
+      () => ({ files: [join(folder, "missing.pdf"), kept], overflow: false }),
+    );
+    const output = await client.callTool({
+      name: "upload_file",
+      arguments: { tabId: 1, ref: REF, paths: ["other.pdf", "kept.pdf"] },
+    });
+    const reason =
+      "is a download Foxleash refused and could not remove; it stays refused until the user deletes it.";
+    assert.deepEqual(output, {
+      content: [{ type: "text", text: `Foxleash uploaded nothing: "kept.pdf" ${reason}` }],
+      isError: true,
+    });
+    assert.deepEqual(calls, [ASKED]);
+    assert.deepEqual(logs, [{ message: "upload refused", detail: { path: "kept.pdf", reason } }]);
+    assert.equal(JSON.stringify([output, logs]).includes("kept-elsewhere"), false);
+    const other = await client.callTool({
+      name: "upload_file",
+      arguments: { tabId: 1, ref: REF, paths: ["other.pdf"] },
+    });
+    assert.equal(other.isError, undefined, text(other));
+    assert.equal(JSON.stringify([other, logs]).includes("kept-elsewhere"), false);
+  });
+
+  /**
+   * A server whose upload folder is `work` in a temp home, unless `folders` says otherwise, and
+   * whose extension answers unremoved_files with `unremoved`, by default none.
+   */
   async function startUpload(
     answer: Answer,
     folders: string[] = [folder],
+    unremoved: () => unknown = () => ({ files: [], overflow: false }),
   ): Promise<Harness & { logs: { message: string; detail: unknown }[] }> {
     const logs: { message: string; detail: unknown }[] = [];
-    const harness = await start(answer, undefined, {
+    const asked: Answer = (method, params) =>
+      method === "unremoved_files" ? unremoved() : answer(method, params);
+    const harness = await start(asked, undefined, {
       folders,
       cwd: folder,
       home,

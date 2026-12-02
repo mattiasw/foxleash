@@ -38,6 +38,7 @@ import {
   MAX_RECIPE_SITES,
   MAX_RECIPE_STEPS,
   MAX_TYPE_CHARS,
+  MAX_UNREMOVED_FILES,
   MAX_WAIT_FOR_MS,
   MAX_WAIT_FOR_TEXT,
   MAX_WINDOW_SIZE,
@@ -75,7 +76,7 @@ import { type BatchTool, MAX_BATCH_STEPS, runBatch } from "./batch.ts";
 import { BridgeError, HostError } from "./bridge.ts";
 import type { Log } from "./log.ts";
 import { type SaveResult, savePathProblem, savePng } from "./save-file.ts";
-import { FRESH_FILE_MS, fileType, readAllowedFile } from "./upload-policy.ts";
+import { FRESH_FILE_MS, fileIdentities, fileType, readAllowedFile } from "./upload-policy.ts";
 
 export interface ToolBridge {
   call<M extends MethodName>(method: M, params: Params<M>): Promise<unknown>;
@@ -194,6 +195,12 @@ const DRAG_START = "drag needs either ref or both x and y for the start, not bot
 const DRAG_END =
   "drag needs either targetRef or both targetX and targetY for the end, not both and not neither.";
 const UNREADABLE_UPLOAD = "Firefox returned an upload result Foxleash cannot read.";
+const UNREADABLE_UNREMOVED =
+  "Foxleash uploaded nothing: Firefox returned a list of refused downloads Foxleash cannot read.";
+const UNREMOVED_OVERFLOW =
+  "Foxleash uploaded nothing: it refused more downloads at once than it can keep track of and could not remove them, so it uploads no file until Firefox restarts.";
+const UNCHECKED_UNREMOVED =
+  "Foxleash uploaded nothing: it could not check a download it refused and could not remove. The user can delete such files from the download folder; the page Downloads Foxleash removed in Firefox lists most of them.";
 const MAX_STEPS = MAX_RECIPE_STEPS.toLocaleString("en-US");
 const PROPOSE_RECIPE =
   "Propose a recipe to the user: written steps for a task across sites, which the user keeps in Foxleash and a later agent session can read and follow. A recipe is text, not a macro: nothing runs it. Propose one when the user asks for it, or after a task you had to work out across sites: offer it in the chat first and propose it only if the user wants it. Proposing the name of a recipe the user saved shows the user the changes to it. sites lists the sites the steps use as origins (scheme, host and port, such as https://example.com); a URL is reduced to its site. In steps, name pages by their address and elements by their visible names, never by element references from read_page, and leave the values that change from run to run, such as a date or an amount, to the user's request. Foxleash opens a page in this session's Foxleash tab group where the user reads the recipe, can edit it, and saves or discards it. The call returns at once and does not say whether the user saved: ask the user, or call list_recipes later, where saving sets the recipe's savedAt to the time of the save. The result names the page's tab id, which tabs_list shows only as moz-extension:; do not close that tab.";
@@ -648,6 +655,19 @@ export function registerTools(
       },
     },
     async ({ tabId, ref, paths, view }) => {
+      // The returned paths are never logged nor shown: a refusal names only the requested path.
+      const asked = await callBridge(bridge, "unremoved_files", {});
+      if (!asked.ok) {
+        upload.log("upload failed", { tabId, ref, step: "unremoved_files" });
+        return asked.error;
+      }
+      const held = unremovedOf(asked.result);
+      const unremoved = held?.overflow === false ? await fileIdentities(held.files) : undefined;
+      if (unremoved === undefined) {
+        upload.log("upload failed", { tabId, ref, step: "unremoved_files" });
+        if (held === undefined) return errorResult(UNREADABLE_UNREMOVED);
+        return errorResult(held.overflow ? UNREMOVED_OVERFLOW : UNCHECKED_UNREMOVED);
+      }
       // All or nothing: every file is read before anything is sent.
       const files: UploadedFile[] = [];
       let remaining = UPLOAD_MAX_BYTES;
@@ -656,6 +676,7 @@ export function registerTools(
           cwd: upload.cwd,
           home: upload.home,
           remaining,
+          unremoved,
           ...(upload.now === undefined ? {} : { now: upload.now }),
         });
         if (!read.ok) {
@@ -1952,6 +1973,18 @@ function proposedTabOf(result: unknown): number | undefined {
   if (typeof result !== "object" || result === null) return undefined;
   const tabId: unknown = Object.hasOwn(result, "tabId") ? Reflect.get(result, "tabId") : undefined;
   return typeof tabId === "number" && Number.isInteger(tabId) && tabId >= 0 ? tabId : undefined;
+}
+
+/** The answer to unremoved_files when it has exactly the expected shape; else undefined. */
+function unremovedOf(result: unknown): { files: string[]; overflow: boolean } | undefined {
+  if (typeof result !== "object" || result === null) return undefined;
+  const files = Object.hasOwn(result, "files") ? Reflect.get(result, "files") : undefined;
+  const overflow = Object.hasOwn(result, "overflow") ? Reflect.get(result, "overflow") : undefined;
+  if (!Array.isArray(files) || files.length > MAX_UNREMOVED_FILES) return undefined;
+  const paths: unknown[] = files;
+  if (!paths.every((file): file is string => typeof file === "string")) return undefined;
+  if (typeof overflow !== "boolean") return undefined;
+  return { files: paths, overflow };
 }
 
 /**

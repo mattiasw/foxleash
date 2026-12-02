@@ -258,9 +258,10 @@ export function tabParts(row: RemovedRow): Part[] {
  */
 export function stepsOf(row: RemovedRow): string[] {
   if (row.kept) {
-    // The download folder is an upload folder by default.
+    // The download folder is an upload folder by default; the guard holds such a file for the
+    // upload check in memory only.
     return [
-      "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. Until you do, the agent may be able to upload it to a web page.",
+      "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. While it stays there, Foxleash refuses to upload it until Firefox restarts or Foxleash is updated, but other programs on your computer can open it.",
     ];
   }
   const open = !("gone" in row.tab);

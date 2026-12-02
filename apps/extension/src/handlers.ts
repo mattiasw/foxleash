@@ -138,8 +138,11 @@ export interface HandlerDeps<Handle> {
   network: Pick<NetworkLog, "read">;
   /** Saves files into the download folder; it imports this file too. */
   downloads: Pick<Downloads, "save">;
-  /** Tells a load's wait that its response was refused as a file. */
-  files: Pick<FileGuard, "onRefused">;
+  /**
+   * Tells a load's wait that its response was refused as a file, and upload_file which refused
+   * downloads the guard could not remove.
+   */
+  files: Pick<FileGuard, "onRefused" | "unremovedFiles">;
   /** Cancels a redirect hop to a blocklisted site in a load the agent started (ADR 0101). */
   hops: Pick<LoadHops, "watch">;
   /** The session's recipe pages; `import type`, since it imports this file. */
@@ -320,6 +323,7 @@ export function createHandlers<Handle>({
     read_page: readPage,
     get_page_text: getPageText,
     screenshot,
+    unremoved_files: unremovedFiles,
     upload_chunk: uploadChunk,
     upload_file: uploadFile,
     click: (session, params, generation) =>
@@ -1476,6 +1480,11 @@ export function createHandlers<Handle>({
         void insert.then(remove, remove).catch(() => undefined);
       }
     }
+  }
+
+  /** The same answer for every session: a file the guard could not remove is refused for all. */
+  function unremovedFiles(): Promise<Result<"unremoved_files">> {
+    return files.unremovedFiles();
   }
 
   async function uploadChunk(session: string, params: Params): Promise<Result<"upload_chunk">> {

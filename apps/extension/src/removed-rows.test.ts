@@ -29,7 +29,7 @@ const OWN_TAB =
 const ALLOW =
   "If you trust this site and want the agent to use it, ask the agent to open it, and allow it when Foxleash asks you.";
 const DELETE =
-  "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. Until you do, the agent may be able to upload it to a web page.";
+  "The file is still where Firefox saved it, usually your download folder. If you did not want it, delete it there. While it stays there, Foxleash refuses to upload it until Firefox restarts or Foxleash is updated, but other programs on your computer can open it.";
 
 describe("watchRemoved", { timeout: 10000 }, () => {
   it("asks at once and every POLL_MS, also while the page is hidden", (t) => {

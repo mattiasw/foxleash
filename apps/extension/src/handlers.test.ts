@@ -10254,6 +10254,29 @@ describe("loads and read_network while Firefox withholds access to all websites"
   });
 });
 
+describe("unremoved_files", { timeout: 10000 }, () => {
+  it("answers none while the guard holds no file", async () => {
+    const { call } = setup();
+    assert.deepEqual(await call("s1", "unremoved_files"), { files: [], overflow: false });
+  });
+
+  it("answers the guard's list to every session, with no tab", async () => {
+    const { call, files, fake } = setup();
+    const held = { files: ["/home/u/Downloads/report.pdf"], overflow: true };
+    files.unremovedFiles = async () => held;
+    assert.deepEqual(await call("s1", "unremoved_files"), held);
+    assert.deepEqual(await call("s2", "unremoved_files"), held);
+    assert.deepEqual(await fake.browser.tabs.query({}), []);
+  });
+
+  it("refuses a session the user stopped without asking the guard", async () => {
+    const { call, files, access } = setup();
+    access.stop("s1");
+    files.unremovedFiles = async () => assert.fail("asked the guard");
+    await assert.rejects(call("s1", "unremoved_files"), { code: "session_stopped" });
+  });
+});
+
 describe("upload_chunk", { timeout: 10000 }, () => {
   it("stages the chunk and returns the bytes staged for the upload", async () => {
     const { call, uploads } = setup();
@@ -12175,6 +12198,7 @@ function setup({
     recipes,
     probe,
     uploads,
+    files,
     views,
     pageCalls,
     prepareErrors,

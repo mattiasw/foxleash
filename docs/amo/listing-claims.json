@@ -162,7 +162,17 @@
         {
           "file": "apps/server/src/upload-policy.ts",
           "contains": "Math.max(mtimeMs, info.ctimeMs, info.birthtimeMs) < FRESH_FILE_MS"
-        }
+        },
+        {
+          "file": "apps/server/src/upload-policy.ts",
+          "contains": "file.dev === dev && file.ino === ino"
+        },
+        {
+          "file": "apps/server/src/tools.ts",
+          "contains": "callBridge(bridge, \"unremoved_files\""
+        },
+        { "file": "apps/extension/src/file-guard.ts", "contains": "holdUnremoved(id, filename)" },
+        { "file": "apps/extension/src/served-protocols.ts", "contains": "OLD_UNREMOVED_CHECK" }
       ]
     },
     {

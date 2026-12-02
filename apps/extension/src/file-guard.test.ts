@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { MAX_UNREMOVED_FILES } from "@foxleash/protocol";
 import { FRESH_FILE_MS } from "../../server/src/upload-policy.ts";
 import type {
   BrowserApi,
@@ -4349,6 +4350,185 @@ describe("a refused complete download whose removal Firefox refuses", { timeout:
       );
       assert.deepEqual(guard.refusedSince(tab.id, 0), [], cause);
     }
+  });
+});
+
+describe("unremovedFiles", { timeout: 10000 }, () => {
+  const UNEXPECTED = new Error("An unexpected error occurred");
+  const FILE = "/home/user/Downloads/file-1";
+  const NONE = { files: [], overflow: false };
+  const HELD = { files: [FILE], overflow: false };
+
+  it("holds the file while the retries run, and drops it once one removes it or finds none", async (t) => {
+    warnings(t);
+    for (const second of [undefined, absentError(1)]) {
+      const how = String(second);
+      const { guardTimers, guard } = await refusedFailing((fake) => {
+        fake.failNextRemoveFile(UNEXPECTED);
+        if (second !== undefined) fake.failNextRemoveFile(second);
+      });
+      assert.deepEqual(await guard.unremovedFiles(), HELD, how);
+      guardTimers.advance(REMOVE_AGAIN_MS[0]);
+      await idle(guard, false);
+      assert.deepEqual(await guard.unremovedFiles(), NONE, how);
+      guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+      await idle(guard);
+      assert.deepEqual(await guard.unremovedFiles(), NONE, how);
+    }
+  });
+
+  it("holds the file once the guard gave up, also when the download left the list or stopped being complete", async (t) => {
+    warnings(t);
+    for (const how of ["every retry fails", "erased", "interrupted"] as const) {
+      const { fake, guardTimers, guard, removed } = await refusedFailing((fake) =>
+        fake.failRemoveFile(UNEXPECTED),
+      );
+      if (how === "erased") fake.downloads.delete(1);
+      const item = fake.downloads.get(1);
+      if (how === "interrupted" && item !== undefined) item.state = "interrupted";
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      assert.deepEqual(
+        removed.map(({ kept }) => kept),
+        [true],
+        how,
+      );
+      assert.deepEqual(await guard.unremovedFiles(), HELD, how);
+    }
+  });
+
+  it("drops the file for a later download at exactly its path that can have a file, and only for one", async (t) => {
+    warnings(t);
+    for (const [other, dropped] of [
+      [{ id: 2, filename: FILE, state: "complete" }, true],
+      [{ id: 2, filename: FILE, state: "in_progress" }, true],
+      [{ id: 2, filename: FILE, state: "interrupted", exists: true }, true],
+      [{ id: 2, filename: FILE, state: "interrupted", exists: false }, false],
+      [{ id: 2, filename: "/home/user/Downloads/FILE-1", state: "complete" }, false],
+      [{ id: 0, filename: FILE, state: "complete" }, false],
+    ] as const) {
+      const how = JSON.stringify(other);
+      const { fake, guardTimers, guard } = await refusedFailing((fake) =>
+        fake.failRemoveFile(UNEXPECTED),
+      );
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      fake.downloads.set(other.id, {
+        url: `${C}/${other.id}`,
+        startTime: new Date(1020).toISOString(),
+        ...other,
+      });
+      assert.deepEqual(await guard.unremovedFiles(), dropped ? NONE : HELD, how);
+      // Dropped for good, also once the later download is gone.
+      fake.downloads.delete(other.id);
+      assert.deepEqual(await guard.unremovedFiles(), dropped ? NONE : HELD, how);
+    }
+  });
+
+  it("holds the file when a retry stopped for a later download in another letter case", async (t) => {
+    warnings(t);
+    for (const [filename, held] of [
+      ["/home/user/Downloads/FILE-1", true],
+      [FILE, false],
+    ] as const) {
+      const { fake, guardTimers, guard } = await refusedFailing((fake) =>
+        fake.failRemoveFile(UNEXPECTED),
+      );
+      fake.downloads.set(2, {
+        id: 2,
+        url: `${C}/2`,
+        filename,
+        state: "complete",
+        startTime: new Date(1020).toISOString(),
+      });
+      guardTimers.advance(REMOVE_AGAIN_MS[1]);
+      await idle(guard);
+      assert.deepEqual(fake.removedFiles, [1], filename);
+      assert.deepEqual(await guard.unremovedFiles(), held ? HELD : NONE, filename);
+    }
+  });
+
+  it("keeps the file when the search for a later download fails", async (t) => {
+    warnings(t);
+    const { fake, guardTimers, guard } = await refusedFailing((fake) =>
+      fake.failRemoveFile(UNEXPECTED),
+    );
+    guardTimers.advance(REMOVE_AGAIN_MS[1]);
+    await idle(guard);
+    fake.downloads.set(2, {
+      id: 2,
+      url: `${C}/2`,
+      filename: FILE,
+      state: "complete",
+      startTime: new Date(1020).toISOString(),
+    });
+    t.mock.method(fake.browser.downloads, "search", async () => {
+      throw new Error("Cannot search");
+    });
+    assert.deepEqual(await guard.unremovedFiles(), HELD);
+  });
+
+  it("holds a file that came back and could not be removed again, until a later removal or none finds it", async (t) => {
+    warnings(t);
+    for (const next of [undefined, absentError(1)]) {
+      const how = String(next);
+      const { fake, guardTimers, guard } = await refusedComplete();
+      assert.deepEqual(await guard.unremovedFiles(), NONE, how);
+      fake.restoreFile(1);
+      fake.failNextRemoveFile(UNEXPECTED);
+      guardTimers.advance(REMOVE_AGAIN_MS[0]);
+      await idle(guard);
+      assert.deepEqual(await guard.unremovedFiles(), HELD, how);
+      if (next !== undefined) fake.failNextRemoveFile(next);
+      guardTimers.advance(REMOVE_AGAIN_MS[1] - REMOVE_AGAIN_MS[0]);
+      await idle(guard);
+      assert.deepEqual(fake.removedFiles, [1, 1, 1], how);
+      assert.deepEqual(await guard.unremovedFiles(), NONE, how);
+    }
+  });
+
+  it("never holds a file Firefox says is not there, nor a download with no path", async (t) => {
+    warnings(t);
+    for (const filename of [FILE, ""]) {
+      const { fake, clock, guard, tabIn } = setup();
+      const tab = await tabIn("s1");
+      fake.failNextRemoveFile(filename === "" ? UNEXPECTED : absentError(1));
+      hop(fake, { tabId: tab.id, timeStamp: 1000 });
+      clock.now = 1010;
+      fake.emitDownloadCreated({
+        id: 1,
+        url: `${B}/export`,
+        filename,
+        state: "complete",
+        startTime: new Date(1004).toISOString(),
+      });
+      await idle(guard, false);
+      assert.deepEqual(fake.removedFiles, [1], filename);
+      assert.deepEqual(await guard.unremovedFiles(), NONE, filename);
+    }
+  });
+
+  it(`holds at most ${MAX_UNREMOVED_FILES} files, forgetting the oldest and then refusing for good`, async (t) => {
+    warnings(t);
+    const { fake, clock, guardTimers, guard, tabIn } = setup();
+    const tab = await tabIn("s1");
+    hop(fake, { tabId: tab.id, timeStamp: 1000 });
+    clock.now = 1010;
+    const ids = Array.from({ length: MAX_UNREMOVED_FILES + 1 }, (_, index) => index + 1);
+    const paths = ids.map((id) => `/home/user/Downloads/file-${id}`);
+    for (const id of ids.slice(0, -1)) {
+      fake.failNextRemoveFile(UNEXPECTED);
+      download(fake, { id, started: 1004, state: "complete" });
+      await idle(guard, false);
+    }
+    assert.deepEqual(await guard.unremovedFiles(), { files: paths.slice(0, -1), overflow: false });
+    fake.failNextRemoveFile(UNEXPECTED);
+    download(fake, { id: ids.length, started: 1004, state: "complete" });
+    await idle(guard, false);
+    assert.deepEqual(await guard.unremovedFiles(), { files: paths.slice(1), overflow: true });
+    guardTimers.advance(REMOVE_AGAIN_MS[1]);
+    await idle(guard);
+    assert.deepEqual(await guard.unremovedFiles(), { files: [], overflow: true });
   });
 });
 

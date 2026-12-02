@@ -510,6 +510,11 @@ export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 /** The most bytes one upload_chunk carries: its base64 and envelope stay under 1 MB. */
 export const UPLOAD_CHUNK_BYTES = 512 * 1024;
 /**
+ * The most paths unremoved_files answers with; the file guard keeps no more, and the program
+ * refuses a longer answer.
+ */
+export const MAX_UNREMOVED_FILES = 50;
+/**
  * How long upload_file waits after its click for the page to ask for a file picker: Firefox's
  * transient user activation lasts as long, so a page could not open one later after a real click.
  */
@@ -573,6 +578,17 @@ export interface Methods {
   };
   /** `data` is the base64 PNG, without a `data:` prefix. */
   screenshot: { params: { tabId: number; ref?: string }; result: { data: string } };
+  /**
+   * Not an MCP tool: `upload_file` asks for it before it reads a file. `files`: the paths, as
+   * Firefox gave them, of the downloads the file guard refused and is still trying to remove or
+   * could not remove (ADR 0081), at most MAX_UNREMOVED_FILES; the program refuses to upload
+   * those files. `overflow`: the guard forgot such a file because it held more at once, so the
+   * program refuses every upload.
+   */
+  unremoved_files: {
+    params: Record<string, never>;
+    result: { files: string[]; overflow: boolean };
+  };
   /** Not an MCP tool: `upload_file` sends the files' bytes with it first. `data` is base64. */
   upload_chunk: {
     params: { upload: string; index: number; data: string };
@@ -727,6 +743,7 @@ export const METHOD_NAMES = [
   "read_page",
   "get_page_text",
   "screenshot",
+  "unremoved_files",
   "upload_chunk",
   "upload_file",
   "click",

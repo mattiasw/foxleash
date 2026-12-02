@@ -1,3 +1,4 @@
+import { MAX_UNREMOVED_FILES } from "@foxleash/protocol";
 import type {
   BrowserApi,
   Cancel,
@@ -85,6 +86,14 @@ export interface FileGuard {
    * A download still waiting for its load is not waited for.
    */
   settled(): Promise<void>;
+  /**
+   * The paths, as Firefox gave them, of the refused complete downloads whose file the guard is
+   * trying again to remove or could not remove, oldest first, at most MAX_UNREMOVED_FILES, after
+   * dropping each one a later download at exactly that path owns; and whether the guard forgot
+   * such a file because it held more at once. In memory only: a restart of Firefox, or an update
+   * or reload of the add-on, forgets them. Never rejects.
+   */
+  unremovedFiles(): Promise<{ files: string[]; overflow: boolean }>;
 }
 
 export type RefusalListener = (tabId: number, site: string, frameId: number) => void;
@@ -371,6 +380,16 @@ export function createFileGuard<Handle>({
    * later is told.
    */
   const refusedDownloads = new Map<number, Download>();
+  /**
+   * By download id, the path of each refused complete download's file the guard is trying again
+   * to remove or could not remove, oldest first, at most MAX_UNREMOVED_FILES; in memory only.
+   */
+  const unremoved = new Map<number, string>();
+  /**
+   * Set for good, until the background restarts, once a held file was forgotten for the bound:
+   * a file forgotten silently would be uploadable.
+   */
+  let overflow = false;
   const judging = new Set<Promise<void>>();
   /**
    * By ended session, oldest end first, the sites it was allowed for itself only when it ended:
@@ -405,7 +424,7 @@ export function createFileGuard<Handle>({
   });
   void listenForOpenTabs();
 
-  return { refusedSince, onRefused, onRemoved, settled };
+  return { refusedSince, onRefused, onRemoved, settled, unremovedFiles };
 
   function keepEnded(session: string, site: string, cause: WithdrawCause): void {
     if (cause === "end") {
@@ -650,6 +669,27 @@ export function createFileGuard<Handle>({
 
   function settled(): Promise<void> {
     return Promise.all([...judging]).then(() => undefined);
+  }
+
+  async function unremovedFiles(): Promise<{ files: string[]; overflow: boolean }> {
+    await Promise.all(
+      [...unremoved].map(async ([id, filename]) => {
+        let items: DownloadItem[];
+        try {
+          // Every item at the path, compared ignoring case.
+          items = await browser.downloads.search({ filename });
+        } catch {
+          return;
+        }
+        // Exactly that path: on a case-sensitive file system, a later download in another letter
+        // case owns another file.
+        const owned = items.some(
+          (other) => other.filename === filename && ownsPathAfter(other, id),
+        );
+        if (owned && unremoved.get(id) === filename) unremoved.delete(id);
+      }),
+    );
+    return { files: [...unremoved.values()], overflow };
   }
 
   function closeLoads(tabId: number): void {
@@ -1390,6 +1430,7 @@ export function createFileGuard<Handle>({
       followUp(id, filename, offsets);
       return "gone";
     }
+    holdUnremoved(id, filename);
     for (const [index, { after, reached }] of offsets.entries()) {
       warn({ event: "file_guard_remove_failed", id, ...failed });
       await reached;
@@ -1402,12 +1443,15 @@ export function createFileGuard<Handle>({
       if (later.outcome === "removed" || later.outcome === "absent") {
         const absent = later.outcome === "absent" ? { absent: true } : {};
         warn({ event: "file_guard_removed_late", id, after, ...absent });
+        releaseUnremoved(id);
         followUp(id, filename, rest);
         return "gone";
       }
       for (const { clear } of rest) clear();
       if (later.outcome === "later") {
-        // The file at the path is the later download's, judged on its own.
+        // The file at the path is the later download's, judged on its own. Still held: that test
+        // ignores case, and unremovedFiles drops the file only for a later download at exactly
+        // its path.
         warn({ ...kept, after, later: later.later });
         return "untold";
       }
@@ -1436,7 +1480,9 @@ export function createFileGuard<Handle>({
   async function removeAgain(id: number, filename: string, after: number): Promise<void> {
     const later = await removeLater(id, filename);
     if (later.outcome === "removed") warn({ event: "file_guard_file_returned", id, after });
+    if (later.outcome === "removed" || later.outcome === "absent") releaseUnremoved(id);
     if (later.outcome === "failed") {
+      holdUnremoved(id, filename);
       warn({ event: "file_guard_download_kept", id, after, step: later.step, error: later.error });
     }
   }
@@ -1451,9 +1497,7 @@ export function createFileGuard<Handle>({
       const item = items.find((other) => other.id === id);
       if (item === undefined) return { outcome: "not_complete", found: "unlisted" };
       if (item.state !== "complete") return { outcome: "not_complete", found: item.state };
-      // Firefox numbers downloads in the order they began: a later one at the path owns the file
-      // there, unless it ended with none, and is judged on its own.
-      const owner = items.find((other) => other.id > id && !isInterruptedWithoutFile(other));
+      const owner = items.find((other) => ownsPathAfter(other, id));
       if (owner !== undefined) return { outcome: "later", later: owner.id };
       step = "removeFile_again";
       await browser.downloads.removeFile(id);
@@ -1463,6 +1507,22 @@ export function createFileGuard<Handle>({
       return { outcome: "failed", step, error: message };
     }
     return { outcome: "removed" };
+  }
+
+  /** An id already held keeps its place; past the bound the oldest goes, and `overflow` is set. */
+  function holdUnremoved(id: number, filename: string): void {
+    // An empty path names no file to check.
+    if (filename === "") return;
+    unremoved.set(id, filename);
+    for (const held of unremoved.keys()) {
+      if (unremoved.size <= MAX_UNREMOVED_FILES) return;
+      unremoved.delete(held);
+      overflow = true;
+    }
+  }
+
+  function releaseUnremoved(id: number): void {
+    unremoved.delete(id);
   }
 
   /** Forgets what is too old to match. */
@@ -1553,6 +1613,15 @@ function attempt(step: () => void): void {
   } catch {
     // The response is cancelled all the same.
   }
+}
+
+/**
+ * Whether `other` began after download `id` and can have a file: Firefox numbers downloads in the
+ * order they began, so a later one at the path owns the file there, unless it ended with none,
+ * and is judged on its own.
+ */
+function ownsPathAfter(other: DownloadItem, id: number): boolean {
+  return other.id > id && !isInterruptedWithoutFile(other);
 }
 
 /** Whether the download was interrupted and its file is gone. */

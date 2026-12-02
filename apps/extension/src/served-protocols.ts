@@ -15,6 +15,11 @@ const OLD_UPLOAD_CHECK =
   `checks a file, so the extension refuses its uploads: update Foxleash with \`${UPDATE_COMMAND}\` ` +
   "if you have not yet, then restart Firefox and your MCP client.";
 
+const OLD_UNREMOVED_CHECK =
+  "This Foxleash program is older than the extension and does not check for downloads Foxleash " +
+  "could not remove, so the extension refuses its uploads: update Foxleash with " +
+  `\`${UPDATE_COMMAND}\` if you have not yet, then restart Firefox and your MCP client.`;
+
 /** One step per protocol from `OLDEST_SERVED_PROTOCOL` up to the one before `PROTOCOL_VERSION`. */
 export const STEPS: readonly Step[] = [
   // Protocol 7 refuses a binary PGP secret key in the program's upload check (ADR 0074); a
@@ -25,6 +30,18 @@ export const STEPS: readonly Step[] = [
     request: (request) => {
       if (request.method === "upload_chunk" || request.method === "upload_file") {
         throw new ToolError("protocol_mismatch", OLD_UPLOAD_CHECK);
+      }
+      return request;
+    },
+  },
+  // Protocol 8 has the program refuse a download the file guard could not remove (ADR 0081); a
+  // program of 7 never asks which, so its uploads are refused, upload_chunk too so nothing it read
+  // is staged.
+  {
+    from: 7,
+    request: (request) => {
+      if (request.method === "upload_chunk" || request.method === "upload_file") {
+        throw new ToolError("protocol_mismatch", OLD_UNREMOVED_CHECK);
       }
       return request;
     },

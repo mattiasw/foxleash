@@ -82,6 +82,7 @@ describe("parseMessage accepts", () => {
         "read_page",
         "get_page_text",
         "screenshot",
+        "unremoved_files",
         "upload_chunk",
         "upload_file",
         "click",

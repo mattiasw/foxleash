@@ -41,11 +41,22 @@ export interface ReadHandle {
   close(): Promise<void>;
 }
 
+/** A file's identity: its device and inode, or volume and file index on Windows. */
+export interface FileIdentity {
+  dev: bigint;
+  ino: bigint;
+}
+
 export interface ReadContext {
   cwd: string | undefined;
   home: string;
   /** What is left of UPLOAD_MAX_BYTES for this call. */
   remaining: number;
+  /**
+   * The files of downloads the extension's file guard refused and could not remove; refused
+   * whatever path names them. Required, so that no caller skips the check by leaving it out.
+   */
+  unremoved: readonly FileIdentity[];
   open?: (file: string, flags: number) => Promise<ReadHandle>;
   /** Finds the requested path's real path before the open. */
   realpath?: (file: string) => Promise<string>;
@@ -141,6 +152,8 @@ const MISSING = "does not exist.";
 const UNREADABLE = "cannot be read.";
 const CHANGED = "changed while Foxleash read it; try again.";
 const FRESH = "was saved or changed a moment ago; try again in a few seconds.";
+const UNREMOVED =
+  "is a download Foxleash refused and could not remove; it stays refused until the user deletes it.";
 const TOO_LARGE = "would bring this upload over 10 MB, the most Foxleash uploads in one call.";
 const DEVICE_PATH =
   "starts with \\\\?\\, \\\\.\\ or \\??\\, which Windows passes on unchecked; give a plain file path.";
@@ -181,8 +194,9 @@ export async function uploadFolders(ctx: {
 
 /**
  * Reads `requested` when it is a regular file inside one of `folders` with no name below the
- * folder starting with a dot and no key-shaped name, was not saved or changed in the last
- * FRESH_FILE_MS, fits in `ctx.remaining`, and whose bytes hold no private key. The deciding checks run on the real path and the bytes of the descriptor
+ * folder starting with a dot and no key-shaped name, is none of the files in `ctx.unremoved`, was
+ * not saved or changed in the last FRESH_FILE_MS, fits in `ctx.remaining`, and whose bytes hold no
+ * private key. The deciding checks run on the real path and the bytes of the descriptor
  * that is read. Never throws for a file-system error: a refusal is one sentence that follows the
  * quoted path.
  */
@@ -234,6 +248,7 @@ export async function readAllowedFile(
       linux ? undefined : checked.real,
       policy,
       ctx.remaining,
+      ctx.unremoved,
       ctx.now ?? Date.now,
     );
     return "reason" in read
@@ -244,6 +259,29 @@ export async function readAllowedFile(
   } finally {
     await handle.close().catch(ignore);
   }
+}
+
+/**
+ * The identities of the files at `paths`, following links, as Firefox's path can run through a
+ * linked folder. A path with no file there any more (deleted, moved or renamed) is left out; any
+ * other failure gives undefined, and the caller then refuses the upload.
+ */
+export async function fileIdentities(
+  paths: readonly string[],
+): Promise<FileIdentity[] | undefined> {
+  const found = await Promise.all(
+    paths.map(async (file): Promise<FileIdentity | "gone" | "unknown"> => {
+      try {
+        const { dev, ino } = await stat(file, { bigint: true });
+        return { dev, ino };
+      } catch (error: unknown) {
+        const code = codeOf(error);
+        return code === "ENOENT" || code === "ENOTDIR" ? "gone" : "unknown";
+      }
+    }),
+  );
+  if (found.includes("unknown")) return undefined;
+  return found.filter((identity) => typeof identity === "object");
 }
 
 /** The MIME type for a file name's extension, or "" for one not in the map. */
@@ -617,6 +655,7 @@ async function readOpened(
   checked: string | undefined,
   policy: Policy,
   remaining: number,
+  unremoved: readonly FileIdentity[],
   now: () => number,
 ): Promise<{ path: string; bytes: Buffer } | { reason: string }> {
   // The descriptor's own path, so a symlink swapped after the pre-check cannot change what is
@@ -634,6 +673,9 @@ async function readOpened(
   if (!info.isFile()) return { reason: NOT_FILE };
   // Deleted after the open: its link then ends in " (deleted)", so the name checks miss it.
   if (info.nlink === 0) return { reason: CHANGED };
+  // Before the freshness check, so a file the guard could not remove gets its own reason.
+  const { dev, ino } = fstatSync(handle.fd, { bigint: true });
+  if (unremoved.some((file) => file.dev === dev && file.ino === ino)) return { reason: UNREMOVED };
   // ctime becomes now on any change and cannot be set back as mtime can; a file system with no
   // birth time gives 0. An mtime ahead of the clock, as an unpacked archive can have, is left
   // out: the ctime of setting it still counts.

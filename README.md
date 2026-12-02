@@ -283,7 +283,8 @@ defense is complete. Foxleash limits what a fooled agent can do:
   pull request that edits [the built-in list](apps/extension/src/default-blocklist.ts).
 - File uploads only read from [allowed folders](docs/security.md#uploads) (the agent's working
   folder and your desktop's download folder, such as `~/Downloads`, by default), never dotfiles or
-  key files, and no file saved or changed in the last 5 seconds.
+  key files, no file saved or changed in the last 5 seconds, and no file Foxleash refused as a
+  download but could not remove, until you delete it or Firefox restarts.
 - Downloads request and save only from sites you approved, redirects included: a redirect to any
   other site is cancelled before it is requested, apart from the few sites, such as
   addons.mozilla.org, that Firefox hides from add-ons. Files go into your Firefox download folder,

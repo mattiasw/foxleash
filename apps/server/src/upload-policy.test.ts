@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import {
+  chmod,
+  link,
   mkdir,
   mkdtemp,
   open,
@@ -18,7 +20,9 @@ import { after, before, describe, it } from "node:test";
 import type { Run, RunResult } from "./run-command.ts";
 import { TEMP_ROOT } from "./testing/temp-root.ts";
 import {
+  type FileIdentity,
   FRESH_FILE_MS,
+  fileIdentities,
   fileType,
   type ReadContext,
   type ReadHandle,
@@ -1074,8 +1078,116 @@ describe("readAllowedFile by the file's age", { skip: POSIX_FILES }, () => {
   it("reads the time from Date.now when given no clock", LIMIT, async () => {
     const file = join(work, "fresh-now.txt");
     await writeFile(file, "fresh bytes");
-    const result = await readAllowedFile(file, [work], { cwd: work, home, remaining: BUDGET });
+    const result = await readAllowedFile(file, [work], {
+      cwd: work,
+      home,
+      remaining: BUDGET,
+      unremoved: [],
+    });
     assert.equal(reasonOf(result), FRESH);
+  });
+});
+
+describe("readAllowedFile with downloads Foxleash could not remove", () => {
+  const UNREMOVED =
+    "is a download Foxleash refused and could not remove; it stays refused until the user deletes it.";
+
+  it("refuses such a file and reads another in the same folder", LIMIT, async () => {
+    const kept = join(work, "kept.pdf");
+    await writeFile(kept, "kept bytes");
+    const unremoved = await identities([join(work, "missing.pdf"), kept]);
+    assert.equal(reasonOf(await read(kept, [work], { unremoved })), UNREMOVED);
+    const other = await read(join(work, "ok.txt"), [work], { unremoved });
+    assert.deepEqual(other.ok && other.bytes, Buffer.from("ok bytes"));
+  });
+
+  it(
+    "gives its own reason, not the freshness one, for such a file saved a moment ago",
+    LIMIT,
+    async () => {
+      const kept = join(work, "kept-fresh.pdf");
+      await writeFile(kept, "kept bytes");
+      const info = await stat(kept);
+      const written = Math.max(info.mtimeMs, info.ctimeMs, info.birthtimeMs);
+      const unremoved = await identities([kept]);
+      const result = await read(kept, [work], { unremoved, now: () => written });
+      assert.equal(reasonOf(result), UNREMOVED);
+    },
+  );
+
+  it("refuses such a file by a hard link to it", LIMIT, async () => {
+    const kept = join(outside, "kept-linked.pdf");
+    await writeFile(kept, "kept bytes");
+    const hard = join(work, "hard-link.pdf");
+    await link(kept, hard);
+    assert.equal(
+      reasonOf(await read(hard, [work], { unremoved: await identities([kept]) })),
+      UNREMOVED,
+    );
+  });
+
+  it("refuses such a file named through a linked folder, either way", {
+    ...LIMIT,
+    skip: POSIX_FILES,
+  }, async () => {
+    const folder = join(work, "kept-folder");
+    await mkdir(folder);
+    const kept = join(folder, "kept.pdf");
+    await writeFile(kept, "kept bytes");
+    const linked = join(work, "kept-folder-link");
+    await symlink(folder, linked);
+    const direct = await identities([kept]);
+    assert.equal(
+      reasonOf(await read(join(linked, "kept.pdf"), [work], { unremoved: direct })),
+      UNREMOVED,
+    );
+    const through = await identities([join(linked, "kept.pdf")]);
+    assert.equal(reasonOf(await read(kept, [work], { unremoved: through })), UNREMOVED);
+  });
+});
+
+describe("fileIdentities", () => {
+  it("gives each file's device and inode", LIMIT, async () => {
+    const file = join(work, "ok.txt");
+    const { dev, ino } = await stat(file, { bigint: true });
+    assert.deepEqual(await fileIdentities([file, file]), [
+      { dev, ino },
+      { dev, ino },
+    ]);
+  });
+
+  it("leaves out a path with no file and one below a file", LIMIT, async () => {
+    const file = join(work, "ok.txt");
+    const { dev, ino } = await stat(file, { bigint: true });
+    assert.deepEqual(
+      await fileIdentities([join(work, "missing.pdf"), join(file, "below.pdf"), file]),
+      [{ dev, ino }],
+    );
+    assert.deepEqual(await fileIdentities([]), []);
+  });
+
+  it("gives undefined for any other failure", LIMIT, async () => {
+    assert.equal(
+      await fileIdentities([join(work, "ok.txt"), join(work, "bad\0name.pdf")]),
+      undefined,
+    );
+  });
+
+  it("gives undefined for a file in a folder it may not search", {
+    ...LIMIT,
+    skip:
+      (process.platform === "win32" && "posix modes") ||
+      (process.getuid?.() === 0 && "root may search any folder"),
+  }, async () => {
+    const locked = join(root, "locked");
+    await mkdir(locked);
+    await writeFile(join(locked, "kept.pdf"), "kept bytes");
+    await chmod(locked, 0);
+    try {
+      assert.equal(await fileIdentities([join(locked, "kept.pdf")]), undefined);
+    } finally {
+      await chmod(locked, 0o700);
+    }
   });
 });
 
@@ -1656,6 +1768,7 @@ function read(
     cwd: work,
     home,
     remaining: BUDGET,
+    unremoved: [],
     now: () => Date.now() + 2 * FRESH_FILE_MS,
     ...ctx,
   });
@@ -1693,6 +1806,13 @@ async function expectOutcomes(
     outcomes,
     files.map(([name]) => `${name}: ${expected}`),
   );
+}
+
+/** The identities of `paths`, which must all be checkable. */
+async function identities(paths: string[]): Promise<FileIdentity[]> {
+  const found = await fileIdentities(paths);
+  assert.ok(found !== undefined);
+  return found;
 }
 
 function reasonOf(result: ReadResult): string {

@@ -65,6 +65,10 @@ so the notice page lists it for the user to delete. Why: on Windows `removeFile`
 with "An unexpected error occurred", and the file then stayed on disk untold. Why Windows refuses
 is not measured.
 
+Amended 2026-12-02: `upload_file` refuses a download the guard is still trying to remove or could
+not remove, matched by file identity in the program from paths the extension supplies; before, such
+a file was refused only for its first 5 seconds.
+
 ## Context
 
 A page on a site the session is approved for (A) could make Firefox save, into the download
@@ -188,7 +192,12 @@ absent, records the refusal as of the first removal and tells only the `onRefuse
 then, since a load's wait begun later is not for the load that saved the file. `settled()` waits for
 the retries, so an act waits up to about 4 seconds longer, within its deadline. A file still not removed, or whose item left the list or
 stopped being complete, is told to the removal listeners as kept, never recorded and never told to
-the agent; a later download at the path ends the retries with nothing told. Once the file is gone,
+the agent; a later download at the path ends the retries with nothing told. From the first
+rejected removal, and from a follow-up removal that fails, the guard holds the file's path, by
+download id, until an attempt removes it or finds it absent; `unremovedFiles` drops a held path
+that a later download at exactly that path (letter case too) owns, keeping it when that search
+fails. It holds at most `MAX_UNREMOVED_FILES` (50); forgetting one, oldest first, sets `overflow`
+until the background restarts. Once the file is gone,
 the attempts left remove it again if it came back (`file_guard_file_returned`), and nothing more is
 recorded or told. A later download an attempt cannot see, one in a private window where Foxleash may
 not run or one removed from the download list meanwhile, does not stop it, so its file at that path
@@ -218,7 +227,13 @@ still opens.
 
 **Uploads.** `readOpened` in `apps/server/src/upload-policy.ts` refuses a file whose newest of
 `mtimeMs` (unless ahead of the clock), `ctimeMs` and `birthtimeMs` is under `FRESH_FILE_MS` (5,000
-ms) old.
+ms) old. Before reading any file, `upload_file` asks the extension for the held paths
+(`unremoved_files`, protocol 8; the extension refuses uploads from a program of 7), refuses every
+upload on a failed or malformed answer, on `overflow`, or when `stat` of a path fails other than
+with `ENOENT` or `ENOTDIR`, and `readOpened` refuses a descriptor whose `dev` and `ino` match a held
+file, before the freshness check, whatever path names it. The refusal tells the agent that the file
+it named is such a download, never its site; it can be a file of the user's own that the guard
+removed in a flood. The paths are never logged nor put in a result.
 
 ## Alternatives rejected
 
@@ -234,7 +249,11 @@ ms) old.
 - **Cancelling and erasing through `downloads.onCreated` as the only layer.** No tab id, and by
   then the request was made and the file has started.
 - **`upload_file` refusing files Firefox's download records trace to such a site.** The program
-  would ask the extension, and an agent reading files with its own tools is not covered.
+  would ask the extension, and an agent reading files with its own tools is not covered. Still
+  rejected for files in general; taken for the files the guard holds, which nothing else covers.
+- **The extension matching held paths against the upload's path text.** It cannot resolve links
+  or letter case, so a symlinked folder, another letter case on macOS or Windows, or a Windows
+  short name would get past it; the program compares file identities instead.
 - **`upload_file` refusing every file that appeared in the download folder during a session.** It
   stops uploads of files the user just downloaded.
 - **A list of the types Firefox shows.** It depends on the user's settings, and such a tab reaches
@@ -324,7 +343,11 @@ ms) old.
 - The second and built-file layers act after the fact: the file exists for a moment, readable by a
   program that watches the folder, the agent's own tools, or an older Foxleash's `upload_file`.
   `upload_file` refuses once a file written in the last 5 seconds, so a `batch` that downloads and
-  uploads meets that. The cancelled download stays in Firefox's list. A built file's refusal also
+  uploads meets that. A file the guard could not remove is refused only while held: in memory, so
+  a Firefox restart, an add-on update or reload, or a restart of the event page after a dropped
+  native port forgets it; past 50 held, every upload is refused until a restart; a file the user
+  moved or renamed is no longer refused; a file put at a held path by other means than a Firefox
+  download is refused until a restart. The cancelled download stays in Firefox's list. A built file's refusal also
   reads the frames of each tab of the user's own, so it comes later the more tabs are open.
 - False positives: a user's download of an address a session tab began loading in the last
   `HOP_AGE_MS` from a site it may not act on, unanswered; during a load flood, every download from

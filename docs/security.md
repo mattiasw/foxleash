@@ -303,8 +303,15 @@ that says to try again in a few seconds, and a `batch` that downloads a file and
 call meets that refusal. A modified time ahead of the clock, as an unpacked archive can have,
 does not count.
 
+A file that a page got saved from a site the session may not act on and that Foxleash could not
+remove is refused too, whatever path the agent names it by, while Foxleash tries again to remove
+it and, once it gave up, until you delete it. Foxleash keeps these files in memory only, so this
+ends when Firefox restarts, with the limits described under
+[Files a page loads in the agent's tabs](#files-a-page-loads-in-the-agents-tabs).
+
 Once the extension has updated, it refuses uploads from an older Foxleash program, whose checks
-miss some keys, until you update the program.
+miss some keys or do not ask for the files Foxleash could not remove, until you update the
+program.
 
 When the agent names a button or link, `upload_file` clicks it and gives the files to the file
 field whose picker the page asks to open. For that, a small script of Foxleash's own runs in the
@@ -894,7 +901,8 @@ file with (that tab's title and site, or that the tab is closed), why, and what 
 the file. A name or title longer than 200 characters is cut in the middle, so that its end, where
 a file's type is named, stays. The page has no buttons and allows nothing. It also lists a file
 Foxleash could not remove, marked as not removed, so that you can delete it from your download
-folder. It lists 50 such downloads, kept in memory only: the files Foxleash could not remove, and
+folder; until you do, `upload_file` refuses it, within the limits below. It lists 50 such
+downloads, kept in memory only: the files Foxleash could not remove, and
 the newest of the others. Restarting Firefox empties the list. The agent does not see the page: it is in no agent's tab group, so `tabs_list`, the page tools
 and screenshots do not reach it, and no tool result names a removed file. Not listed is a load
 Foxleash stops before Firefox starts a download, which saves no file and leaves nothing in Firefox's
@@ -930,8 +938,16 @@ Exceptions and limits:
   service worker answers with a redirect it builds. Neither is one whose load the worker held for
   more than 10 minutes before answering. When Firefox refuses to remove a file, Foxleash tries
   again 1 and 4 seconds later; a file it still could not remove is logged and listed on the page
-  "Downloads Foxleash removed", for you to delete. A file Foxleash could not remove, or took more
-  than 5 seconds to remove, which is possible while a page saves files many times a second and
+  "Downloads Foxleash removed", for you to delete. `upload_file` refuses such a file while
+  Foxleash tries again to remove it and, once it gave up, until you delete it, whatever path the
+  agent names it by; a file you move or rename is no longer refused, and a file Firefox later
+  downloads to exactly that path is judged on its own. Foxleash keeps these files in memory
+  only, like the list on that page: restarting Firefox, or an update or reload of the add-on,
+  forgets them (Firefox updates the add-on as soon as an update is available), and so can a
+  restart of Foxleash's background after its connection to the Foxleash program dropped. It
+  keeps up to 50; past that, `upload_file` refuses every upload until Foxleash forgets them in
+  one of these ways. A file whose removal started more than 5 seconds after its last write and
+  succeeded at once, which is possible while a page saves files many times a second and
   Firefox's download list holds thousands of entries, is refused by `upload_file` only for its
   first 5 seconds.
 - A download of your own is cancelled and its file removed when a tab of an agent's group began a

@@ -26,6 +26,10 @@ now says the first three. It rested on a policy sentence that governs add-ons wi
 built-in consent; it now rests on the consent page's own sentence. The quote about updates
 follows the page's current wording.
 
+Amended 2026-12-02: the last rejected alternative also names the paths of the downloads Foxleash
+refused and could not remove, which the extension sends the program when the agent uploads files
+so that the program refuses them, and the listing's data section says so.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
@@ -105,8 +109,9 @@ response text and console messages.
   connect; the user's answers about sites and whether a site is on the blocklist, in the results
   and errors of the calls that asked; where a question that waits for the user is and whether its
   window is in front; that the user stopped the session; that a page waits for Firefox's sign-in
-  dialog; the window's size after `resize_window`; a downloaded file's path; and when a recipe
-  was saved. The page says of this category that "This data permission must be optional", so it
+  dialog; the window's size after `resize_window`; a downloaded file's path; the paths of the
+  downloads Foxleash refused and could not remove, sent to the program when the agent uploads
+  files and used only to refuse them; and when a recipe was saved. The page says of this category that "This data permission must be optional", so it
   cannot mean data a function does not work without. Mozilla's Add-on Policies say as much for
   add-ons without Firefox's built-in consent (6.2.2.3): "The add-on functionality must not be
   restricted if the user declines transmission of this data". The sites in those answers are
