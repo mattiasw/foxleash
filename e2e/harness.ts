@@ -1278,8 +1278,8 @@ export function tabOf(value: unknown): TabInfo {
 }
 
 /**
- * The tab tab_open returned, once it shows `title`. tab_open returns at DOM ready, and a tab
- * still loading has an empty title.
+ * The tab tab_open or navigate with a URL returned, once it shows `title`. Both return at DOM
+ * ready, and a tab still loading has an empty title.
  */
 export async function titledTab(
   harness: Harness,

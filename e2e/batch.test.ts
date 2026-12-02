@@ -10,6 +10,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
   untrustedContent,
   withoutAfter,
 } from "./harness.ts";
@@ -256,7 +257,7 @@ describe("batch in real Firefox", () => {
     opened += 1;
     const url = fixtures.url(`${path}?tab=${opened}`);
     const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, title);
     const found = (await firefox.contexts()).find((context) => context.url === url);
     assert.ok(found !== undefined, `no tab shows ${url}`);
     const read = await harness.call(session, "read_page", { tabId: tab.id });

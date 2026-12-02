@@ -11,7 +11,14 @@ import {
   TEXT_TOKENS,
   TITLES,
 } from "./fixture-server.ts";
-import { createHarness, EXTENSION_DIST, type Harness, type Session, tabOf } from "./harness.ts";
+import {
+  createHarness,
+  EXTENSION_DIST,
+  type Harness,
+  type Session,
+  tabOf,
+  titledTab,
+} from "./harness.ts";
 
 const SOURCES: readonly unknown[] = ["main", "role_main", "article", "largest_block", "body"];
 
@@ -310,7 +317,7 @@ describe("get_page_text in real Firefox", () => {
 
   async function open(path: string, title: string): Promise<number> {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url(path) }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, title);
     return tab.id;
   }
 

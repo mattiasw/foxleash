@@ -708,7 +708,7 @@ describe("read_page in real Firefox", () => {
     assert.equal(same, "/a");
     const tab = tabOf(await harness.ok(session, "navigate", { tabId, url: same }));
     assert.equal(tab.url, fixtures.url("/a"));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, session, tab, TITLES.a);
   });
 
   test("a ref read_page did not give out is refused", async () => {

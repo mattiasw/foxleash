@@ -16,6 +16,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
   untrustedContent,
   withoutAfter,
 } from "./harness.ts";
@@ -136,7 +137,7 @@ describe("upload_file in real Firefox", () => {
       session = await harness.connect({ FOXLEASH_UPLOAD_DIRS: allowed });
       await harness.waitUntilReady(session);
       const tab = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/upload") }));
-      assert.equal(tab.title, TITLES.upload);
+      await titledTab(harness, session, tab, TITLES.upload);
       tabId = tab.id;
       const found = (await firefox.contexts()).find(({ url }) => url === fixtures.url("/upload"));
       assert.ok(found !== undefined, "no tab shows the upload page");
@@ -543,7 +544,7 @@ describe("upload_file in real Firefox", () => {
     before(async () => {
       const url = fixtures.url("/upload-page-wide");
       const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-      assert.equal(tab.title, TITLES.uploadPageWide);
+      await titledTab(harness, session, tab, TITLES.uploadPageWide);
       wideTab = tab.id;
       const found = (await firefox.contexts()).find((each) => each.url === url);
       assert.ok(found !== undefined, `no tab shows ${url}`);
@@ -665,7 +666,7 @@ describe("upload_file in real Firefox", () => {
   test("a button in a page where no catcher answers is refused without a click", async () => {
     const url = fixtures.url("/upload-held");
     const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-    assert.equal(tab.title, TITLES.uploadHeld);
+    await titledTab(harness, session, tab, TITLES.uploadHeld);
     const found = (await firefox.contexts()).find((each) => each.url === url);
     assert.ok(found !== undefined, `no tab shows ${url}`);
     const read = await harness.call(session, "read_page", { tabId: tab.id });

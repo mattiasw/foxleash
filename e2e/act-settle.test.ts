@@ -19,6 +19,7 @@ import {
   parseResult,
   type Session,
   tabOf,
+  titledTab,
   untrustedContent,
   viewItemsOf,
 } from "./harness.ts";
@@ -230,7 +231,7 @@ describe("acts wait for the page to settle in real Firefox", () => {
     opened += 1;
     const url = fixtures.url(`${path}?tab=${opened}`);
     const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, title);
     const found = (await firefox.contexts()).find((context) => context.url === url);
     assert.ok(found !== undefined, `no tab shows ${url}`);
     const read = await harness.call(session, "read_page", { tabId: tab.id });

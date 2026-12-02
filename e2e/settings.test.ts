@@ -12,6 +12,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
 } from "./harness.ts";
 
 // Seeded besides the first fixture server's site, which sorts before them (http: before https:).
@@ -80,7 +81,7 @@ describe("sites allowed always, in real Firefox", () => {
   test("a tab the user takes to an unapproved site shows the agent only that site", async () => {
     const opened = tabOf(await harness.ok(session, "tab_open", { url: first.url("/a") }));
     assert.equal(opened.url, first.url("/a"));
-    assert.equal(opened.title, TITLES.a);
+    await titledTab(harness, session, opened, TITLES.a);
     tabId = opened.id;
     context = await firefox.waitForContext((tab) => tab.url === first.url("/a"), 10_000);
 

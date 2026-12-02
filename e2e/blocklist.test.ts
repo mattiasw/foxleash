@@ -9,6 +9,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
 } from "./harness.ts";
 
 const BLOCKLIST_TEXT = "Foxleash's blocklist";
@@ -35,7 +36,7 @@ describe("the blocklist, in real Firefox", () => {
       await harness.waitUntilReady(session);
       const page = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/b") }));
       assert.equal(page.url, fixtures.url("/b"));
-      assert.equal(page.title, TITLES.b);
+      await titledTab(harness, session, page, TITLES.b);
       pageTab = page.id;
       blankTab = tabOf(await harness.ok(session, "tab_open")).id;
       hitsB = fixtures.hits("/b");

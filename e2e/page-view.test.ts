@@ -16,6 +16,7 @@ import {
   type Session,
   type ToolResult,
   tabOf,
+  titledTab,
   untrustedContent,
   viewItemsOf,
 } from "./harness.ts";
@@ -126,7 +127,7 @@ describe("the view of the page that results end with, in real Firefox", () => {
     const url = fixtures.url(`/view-large?tab=${opened}`);
     const result = await harness.call(session, "tab_open", { url });
     assert.equal(result.isError, false, result.text);
-    assert.equal(tabOf(parseResult(result.text)).title, TITLES.viewLarge);
+    await titledTab(harness, session, tabOf(parseResult(result.text)), TITLES.viewLarge);
     const view = viewItemsOf(result);
     const tree = view.framed[0] ?? "";
     diagnose(t, "a page past the budget", tree);
@@ -191,7 +192,7 @@ describe("the view of the page that results end with, in real Firefox", () => {
     const result = await harness.call(session, "tab_open", { url });
     assert.equal(result.isError, false, result.text);
     const tab = tabOf(parseResult(result.text));
-    assert.equal(tab.title, TITLES.viewShop, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, TITLES.viewShop);
     return { tabId: tab.id, tree: viewItemsOf(result).framed[0] ?? "", result };
   }
 });

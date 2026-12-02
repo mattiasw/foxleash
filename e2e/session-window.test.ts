@@ -15,6 +15,7 @@ import {
   type Harness,
   type Session,
   tabOf,
+  titledTab,
   untrustedContent,
   withoutAfter,
 } from "./harness.ts";
@@ -149,7 +150,7 @@ describe("each agent session in its own window, in real Firefox", () => {
     const selected = activeTab(await windowById(userWindow));
     session = await connected();
     const first = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/a?own") }));
-    assert.equal(first.title, TITLES.a);
+    await titledTab(harness, session, first, TITLES.a);
     // Its window's own first tab goes once the session's tab is selected.
     const shown = await pollUntil(
       async () => {
@@ -699,7 +700,7 @@ describe("each agent session in its own window, in real Firefox", () => {
       const tab = tabOf(await opening);
       assert.equal(tab.id, promptTab);
       assert.equal(tab.url, other.url("/a"));
-      assert.equal(tab.title, TITLES.a);
+      await titledTab(harness, asking, tab, TITLES.a);
       assert.equal((await windowOf(tab.id)).id, window.id);
     } finally {
       await asking.close();
@@ -878,7 +879,7 @@ describe("each agent session in its own window, in real Firefox", () => {
   ): Promise<OpenedPage> {
     const url = fixtures.url(`${path}?${query}`);
     const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-    assert.equal(tab.title, title);
+    await titledTab(harness, session, tab, title);
     assert.equal((await windowOf(tab.id)).id, sessionWindow);
     const context = await pollUntil(
       async () => (await firefox.contexts()).find((found) => found.url === url)?.context,

@@ -12,6 +12,7 @@ import {
   type Session,
   stillPending,
   tabOf,
+  titledTab,
 } from "./harness.ts";
 
 const PROPOSE_PAGE = "propose.html";
@@ -877,7 +878,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     // The granted site loads with no prompt; the blocked one is still refused.
     const prompts = await contextsOf("approve.html");
     const opened = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/a") }));
-    assert.equal(opened.title, TITLES.a);
+    await titledTab(harness, session, opened, TITLES.a);
     assert.deepEqual(await contextsOf("approve.html"), prompts);
     const refused = await harness.refused(session, "tab_open", { url: `${blocked}/a` });
     assert.ok(refused.includes(`Foxleash does not act on ${blocked}`), refused);
@@ -964,7 +965,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     await firefox.click(prompt, 'button[data-answer="once"]');
     const opened = await opening;
     assert.equal(opened.isError, false, opened.text);
-    assert.equal(tabOf(parseResult(opened.text)).title, TITLES.b);
+    await titledTab(harness, session, tabOf(parseResult(opened.text)), TITLES.b);
   });
 
   test("start_recipe returns at once without a page when every site is already allowed", async (t) => {
@@ -1083,7 +1084,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     // The granted site loads with no prompt; the blocked one is still refused.
     const before = await contextsOf("approve.html");
     const opened = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/a") }));
-    assert.equal(opened.title, TITLES.a);
+    await titledTab(harness, session, opened, TITLES.a);
     assert.deepEqual(await contextsOf("approve.html"), before);
     const refused = await harness.refused(session, "tab_open", { url: `${blocked}/a` });
     assert.ok(refused.includes(`Foxleash does not act on ${blocked}`), refused);
@@ -1110,7 +1111,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     try {
       assert.equal(opened.id, runTabId);
       assert.equal(opened.url, url);
-      assert.equal(opened.title, TITLES.a);
+      await titledTab(harness, session, opened, TITLES.a);
       assert.deepEqual(await firefox.sessionHistory(url), { index: 1, entries: [url] });
       // Firefox does not unload the selected tab.
       other = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/b") })).id;
@@ -1156,7 +1157,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     await firefox.click(prompt, 'button[data-answer="once"]');
     const opened = await opening;
     assert.equal(opened.isError, false, opened.text);
-    assert.equal(tabOf(parseResult(opened.text)).title, TITLES.b);
+    await titledTab(harness, session, tabOf(parseResult(opened.text)), TITLES.b);
   });
 
   test("closing the page without an answer fails request_sites", async (t) => {

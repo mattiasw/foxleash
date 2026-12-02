@@ -3,7 +3,14 @@ import { after, before, describe, test } from "node:test";
 import type { TabInfo } from "@foxleash/protocol";
 import { type Firefox, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
-import { createHarness, EXTENSION_DIST, type Harness, type Session, tabOf } from "./harness.ts";
+import {
+  createHarness,
+  EXTENSION_DIST,
+  type Harness,
+  type Session,
+  tabOf,
+  titledTab,
+} from "./harness.ts";
 
 const STOPPED = "The user stopped this agent session in Firefox.";
 const ONCE = 'button[data-answer="once"]';
@@ -79,7 +86,7 @@ describe("stopping an agent session from the settings page, in real Firefox", ()
     await harness.waitForArmed(allowing);
     await firefox.click(allowing, ONCE);
     tabB = tabOf(await opening);
-    assert.equal(tabB.title, TITLES.a);
+    await titledTab(harness, first, tabB, TITLES.a);
     tabC = tabOf(await harness.ok(first, "tab_open"));
     tabD = tabOf(await harness.ok(second, "tab_open", { url: always.url("/a") }));
 
@@ -182,7 +189,7 @@ describe("stopping an agent session from the settings page, in real Firefox", ()
     assert.equal(read.isError, false, read.text);
     assert.ok(read.text.includes(`heading "${TITLES.a}"`), read.text);
     const opened = tabOf(await harness.ok(second, "tab_open", { url: always.url("/b") }));
-    assert.equal(opened.title, TITLES.b);
+    await titledTab(harness, second, opened, TITLES.b);
   });
 
   test("Stop ends the site-request page a session has open", async (t) => {

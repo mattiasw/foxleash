@@ -18,6 +18,7 @@ import {
   type ToolResult,
   tabOf,
   tabsOf,
+  titledTab,
 } from "./harness.ts";
 
 const REMOVE_ACCESS = 'browser.permissions.remove({ origins: ["<all_urls>"] })';
@@ -120,7 +121,7 @@ describe("loads and page tools while Firefox withholds access to websites", () =
 
   test("tab_open loads the approved site with the access, and the warning shows again once it is removed", async () => {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/a") }));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, session, tab, TITLES.a);
     tabId = tab.id;
     await firefox.evaluate(settings, REMOVE_ACCESS);
     await waitFor('document.getElementById("website-access").hidden', false, "the warning shown");

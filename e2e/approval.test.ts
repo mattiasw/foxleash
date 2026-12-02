@@ -14,6 +14,7 @@ import {
   stillPending,
   tabOf,
   tabsOf,
+  titledTab,
 } from "./harness.ts";
 
 const ANSWER = {
@@ -201,7 +202,7 @@ describe("the approval prompt, in real Firefox", () => {
     await firefox.click(prompt, ANSWER.once);
     const tab = tabOf(await opening);
     assert.equal(tab.url, site.url("/a"));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, allowing, tab, TITLES.a);
     assert.equal(site.hits("/a"), 1);
     allowedTab = tab.id;
     await firefox.closeContext(elsewhere);
@@ -211,7 +212,7 @@ describe("the approval prompt, in real Firefox", () => {
     const tab = tabOf(
       await harness.ok(allowing, "navigate", { tabId: allowedTab, url: site.url("/b") }),
     );
-    assert.equal(tab.title, TITLES.b);
+    await titledTab(harness, allowing, tab, TITLES.b);
     assert.deepEqual(await promptContexts(), []);
   });
 
@@ -261,11 +262,11 @@ describe("the approval prompt, in real Firefox", () => {
     const prompt = await harness.promptContext(existing);
     await harness.waitForArmed(prompt);
     await firefox.click(prompt, ANSWER.always);
-    assert.equal(tabOf(await opening).title, TITLES.a);
+    await titledTab(harness, asking, tabOf(await opening), TITLES.a);
 
     const later = await connected();
     const opened = tabOf(await harness.ok(later, "tab_open", { url: other.url("/b") }));
-    assert.equal(opened.title, TITLES.b);
+    await titledTab(harness, later, opened, TITLES.b);
     assert.deepEqual(await promptContexts(), []);
 
     const settings = await harness.settingsPage();
@@ -309,7 +310,7 @@ describe("the approval prompt, in real Firefox", () => {
 
     const tab = tabOf(await harness.ok(session, "tab_open", { url: site.url("/a") }));
     assert.equal(tab.url, site.url("/a"));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, session, tab, TITLES.a);
     assert.deepEqual(await promptContexts(), []);
     assert.equal(site.hits("/a"), hits + 1);
     await session.close();
@@ -323,7 +324,7 @@ describe("the approval prompt, in real Firefox", () => {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: site.url("/a") }));
     assert.notEqual(tab.id, tabId);
     assert.equal(tab.url, site.url("/a"));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, session, tab, TITLES.a);
     assert.deepEqual(await promptContexts(), [prompt]);
     assert.equal(site.hits("/a"), hits + 1);
     await session.close();
@@ -338,7 +339,7 @@ describe("the approval prompt, in real Firefox", () => {
     const tab = tabOf(await harness.ok(session, "navigate", { tabId, url: site.url("/a") }));
     assert.equal(tab.id, tabId);
     assert.equal(tab.url, site.url("/a"));
-    assert.equal(tab.title, TITLES.a);
+    await titledTab(harness, session, tab, TITLES.a);
     assert.deepEqual(await promptContexts(), []);
     assert.equal(tabsOf(await harness.ok(session, "tabs_list")).length, tabCount);
     assert.equal(site.hits("/a"), hits + 1);

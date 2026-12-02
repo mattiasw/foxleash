@@ -16,6 +16,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
   untrustedContent,
 } from "./harness.ts";
 
@@ -219,7 +220,7 @@ describe("a click or Enter on a GET form with a protected field, in real Firefox
     opened += 1;
     const url = fixtures.url(`${path}?tab=${opened}`);
     const tab = tabOf(await harness.ok(session, "tab_open", { url }));
-    assert.equal(tab.title, TITLES.protectedForm, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, TITLES.protectedForm);
     const found = (await firefox.contexts()).find((context) => context.url === url);
     assert.ok(found !== undefined, `no tab shows ${url}`);
     return { url, tabId: tab.id, context: found.context, tree: await readTree(tab.id) };

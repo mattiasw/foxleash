@@ -17,6 +17,7 @@ import {
   type Harness,
   type Session,
   tabOf,
+  titledTab,
   untrustedContent,
 } from "./harness.ts";
 
@@ -84,7 +85,7 @@ describe("download in real Firefox", () => {
     const tab = tabOf(
       await harness.ok(session, "tab_open", { url: fixtures.url("/download/login") }),
     );
-    assert.equal(tab.title, TITLES.downloadLogin);
+    await titledTab(harness, session, tab, TITLES.downloadLogin);
     const saved = await save("/download/private.txt", "private.txt");
     assert.equal(readFileSync(saved.path, "utf8"), DOWNLOAD_SECRET);
   });

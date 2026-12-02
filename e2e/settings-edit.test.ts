@@ -11,6 +11,7 @@ import {
   type Session,
   tabOf,
   tabsOf,
+  titledTab,
 } from "./harness.ts";
 
 const ANSWER = {
@@ -135,7 +136,7 @@ describe("editing the settings, in real Firefox", () => {
     await harness.waitForArmed(allowing);
     await firefox.click(allowing, ANSWER.once);
     const thirdTab = tabOf(await opening);
-    assert.equal(thirdTab.title, TITLES.a);
+    await titledTab(harness, session, thirdTab, TITLES.a);
 
     existing = await promptContexts();
     const refusing = pending(harness.refused(session, "tab_open", { url: unseeded.url("/a") }));
@@ -488,7 +489,7 @@ describe("editing the settings, in real Firefox", () => {
     await waitForBlocklist(page, { value: builtIn, status: "Saved", ...clean });
     assert.equal(await firefox.evaluate(page, STORED_BLOCKLIST), "{}");
     const opened = tabOf(await harness.ok(session, "tab_open", { url: seeded.url("/a") }));
-    assert.equal(opened.title, TITLES.a);
+    await titledTab(harness, session, opened, TITLES.a);
     assert.equal(seeded.hits("/a"), 1);
   });
 

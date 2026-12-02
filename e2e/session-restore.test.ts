@@ -13,6 +13,7 @@ import {
   type Harness,
   type Session,
   tabOf,
+  titledTab,
   untrustedContent,
 } from "./harness.ts";
 
@@ -212,7 +213,7 @@ describe("a login field Firefox restores after a restart, in real Firefox", () =
 
   async function open(path: string, title: string): Promise<number> {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url(path) }));
-    assert.equal(tab.title, title, `unexpected tab ${JSON.stringify(tab)}`);
+    await titledTab(harness, session, tab, title);
     return tab.id;
   }
 
