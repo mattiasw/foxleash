@@ -166,6 +166,12 @@ the test harness reports (a Firefox start or extension install, or a tool call o
 fails) then shows the last 64 KB of Firefox's output instead of the last 8 KB. CI sets it on
 Windows.
 
+When the first Firefox start of a test harness fails while Firefox launches or installs the
+extension, the harness ends that Firefox and starts Firefox once more on a fresh profile; a later
+start, such as a restart, is not tried again. When the second start fails too, the failure report
+shows both errors and the output of each Firefox. The harness writes a line to stderr for each such second start, which the report
+shows only for a run with a failed test.
+
 To refresh the durations, run the suite with the durations reporter:
 `FOXLEASH_TEST_REPORTER=./bin/e2e-durations-reporter.ts npm run e2e`.
 It writes `bin/e2e-durations.json`, and drops the entries of test files that no longer exist.

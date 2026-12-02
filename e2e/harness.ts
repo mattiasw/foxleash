@@ -78,6 +78,9 @@ const INSTALL_TIMEOUT_MS = 30_000;
 // Above the extension's 30 s load wait and below the 60 s per-test timeout, so a call that hangs
 // fails here, with the diagnostics, rather than as a bare test timeout.
 const CALL_TIMEOUT_MS = 45_000;
+// Windows keeps an ended process's files locked for a moment.
+const REMOVE_RETRIES =
+  process.platform === "win32" ? { maxRetries: 10, retryDelay: 200 } : { maxRetries: 3 };
 
 export interface ToolResult {
   isError: boolean;
@@ -102,6 +105,28 @@ type StartOptions = Pick<
   /** Leaves open the welcome page the extension opens when it is installed. */
   keepWelcome?: boolean;
 };
+
+/** A Firefox started with the extension installed, and the id Firefox gave the extension. */
+interface Launched {
+  firefox: Firefox;
+  id: string;
+}
+
+/** A Firefox start that failed while Firefox launched or installed the extension. */
+interface StartFailure {
+  /** What startFirefox throws when it does not start again: the same error as without a retry. */
+  error: unknown;
+  /** The undecorated error underneath, without any Firefox output: the cause of a combined error. */
+  cause: unknown;
+  /** The first line of its message: `Firefox did not start: ...` or `installing ... failed: ...`. */
+  summary: string;
+  /** The rest of that message without the harness's diagnostics: for a failed launch, its output. */
+  output: string;
+  /** The Firefox whose install failed, which is ended before a second start. */
+  firefox: Firefox | undefined;
+}
+
+type Started = Launched | { failure: StartFailure };
 
 export interface Harness {
   root: string;
@@ -375,6 +400,7 @@ export function createHarness(): Harness {
 
   async function startFirefox(extensionDir: string, options?: StartOptions): Promise<Firefox> {
     const { keepWelcome = false, ...launch } = options ?? {};
+    const firstStart = firefoxes.length === 0;
     assertOpen();
     assert.ok(
       existsSync(join(extensionDir, "manifest.json")),
@@ -390,28 +416,15 @@ export function createHarness(): Harness {
         `${NATIVE_HOST_KEY} names ${named ?? "no manifest"}, not the one install() registered, so Firefox would start another host`,
       );
     }
-    assertOpen();
-    const firefox = await launchFirefox({
-      binary,
-      profileDir: profile,
-      env,
-      downloadDir: downloads,
-      ...launch,
-    });
-    if (closed) {
-      // close() ran while Firefox started and could not reach it.
-      await firefox.close();
-      assertOpen();
+    let started = await launchAndInstall(binary, extensionDir, launch);
+    // Firefox on the Windows runners sometimes stops answering while it starts or installs the
+    // extension, and logs nothing more, so a longer wait does not help. A restart is not started
+    // again: its profile carries the session the tests check.
+    if ("failure" in started && firstStart && !closed) {
+      started = await startAgain(started.failure, binary, extensionDir, launch);
     }
-    firefoxes.push(firefox);
-    let id: string;
-    try {
-      id = await firefox.installExtension(extensionDir);
-    } catch (error: unknown) {
-      throw new Error(`installing ${extensionDir} failed: ${messageOf(error)}${diagnostics()}`, {
-        cause: error,
-      });
-    }
+    if ("failure" in started) throw started.failure.error;
+    const { firefox, id } = started;
     assert.equal(id, EXTENSION_ID, `Firefox installed the extension as ${id}${diagnostics()}`);
     if (!keepWelcome) {
       let welcome: string;
@@ -426,6 +439,83 @@ export function createHarness(): Harness {
       await firefox.closeContext(welcome);
     }
     return firefox;
+  }
+
+  /**
+   * Launches Firefox and installs the extension. A failure of the launch or the install is
+   * returned, so that only those two steps can be started again; any other failure throws.
+   */
+  async function launchAndInstall(
+    binary: string,
+    extensionDir: string,
+    launch: Omit<StartOptions, "keepWelcome">,
+  ): Promise<Started> {
+    assertOpen();
+    let firefox: Firefox;
+    try {
+      firefox = await launchFirefox({
+        binary,
+        profileDir: profile,
+        env,
+        downloadDir: downloads,
+        ...launch,
+      });
+    } catch (error: unknown) {
+      // launchFirefox has ended this Firefox, and its error carries the output.
+      const cause = error instanceof Error && error.cause !== undefined ? error.cause : error;
+      return { failure: { error, cause, ...splitFirstLine(messageOf(error)), firefox: undefined } };
+    }
+    if (closed) {
+      // close() ran while Firefox started and could not reach it.
+      await firefox.close();
+      assertOpen();
+    }
+    firefoxes.push(firefox);
+    try {
+      return { firefox, id: await firefox.installExtension(extensionDir) };
+    } catch (error: unknown) {
+      const { summary, output } = splitFirstLine(
+        `installing ${extensionDir} failed: ${messageOf(error)}`,
+      );
+      const decorated = new Error(`${summary}${output}${diagnostics()}`, { cause: error });
+      return { failure: { error: decorated, cause: error, summary, output, firefox } };
+    }
+  }
+
+  /**
+   * Ends the Firefox of a failed first start, empties the profile and starts once more. The ended
+   * Firefox stays in `firefoxes`, so the diagnostics keep its output and close() still reaches it.
+   */
+  async function startAgain(
+    first: StartFailure,
+    binary: string,
+    extensionDir: string,
+    launch: Omit<StartOptions, "keepWelcome">,
+  ): Promise<Launched> {
+    try {
+      await first.firefox?.close();
+      // No await from this check to the mkdirSync, so close() cannot remove the root in between.
+      if (!closed) {
+        rmSync(profile, { recursive: true, force: true, ...REMOVE_RETRIES });
+        mkdirSync(profile);
+      }
+    } catch (error: unknown) {
+      throw new Error(
+        `${first.summary}; ending that start and emptying the profile failed: ${messageOf(error)}${first.output}${diagnostics()}`,
+        { cause: error },
+      );
+    }
+    if (closed) throw first.error;
+    process.stderr.write(`Starting Firefox once more on a fresh profile after: ${first.summary}\n`);
+    const second = await launchAndInstall(binary, extensionDir, launch);
+    if (!("failure" in second)) return second;
+    const { failure } = second;
+    // No Firefox ran before the first start, so these two outputs are all the diagnostics.
+    throw new Error(
+      `${failure.summary} (a second start, on a fresh profile; the first failed: ${first.summary})` +
+        `\n=== the first start ===${startOutput(first)}\n=== the second start ===${startOutput(failure)}`,
+      { cause: failure.cause },
+    );
   }
 
   return {
@@ -754,10 +844,7 @@ export function createHarness(): Harness {
           process.platform === "win32" ? killWindowsHostIfOurs(pid) : killHostIfOurs(pid, run),
         );
       }
-      // Windows keeps an ended process's files locked for a moment.
-      const retries =
-        process.platform === "win32" ? { maxRetries: 10, retryDelay: 200 } : { maxRetries: 3 };
-      await step(() => rmSync(root, { recursive: true, force: true, ...retries }));
+      await step(() => rmSync(root, { recursive: true, force: true, ...REMOVE_RETRIES }));
       if (errors.length > 0) throw errors[0];
     },
   };
@@ -828,6 +915,19 @@ function childEnv(
 
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Splits a message at its first newline: `summary + output` is the message. */
+function splitFirstLine(message: string): { summary: string; output: string } {
+  const end = message.indexOf("\n");
+  if (end === -1) return { summary: message, output: "" };
+  return { summary: message.slice(0, end), output: message.slice(end) };
+}
+
+/** A failed start's output: the rest of its message, then its Firefox's output if one launched. */
+function startOutput(failure: StartFailure): string {
+  const firefox = failure.firefox === undefined ? "" : describeOutput(failure.firefox.output());
+  return `${failure.output}${firefox}`;
 }
 
 /**
