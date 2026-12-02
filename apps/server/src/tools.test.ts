@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import {
   MAX_PAGE_TEXT_CHARS,
   MAX_UNREMOVED_FILES,
+  METHOD_NAMES,
   type MethodName,
   PAGE_VIEW_MAX_CHARS,
   type Params,
@@ -336,6 +337,26 @@ describe("tools", () => {
     ]) {
       assert.ok(download?.description?.includes(words), words);
     }
+  });
+
+  // An agent that connects to the native host itself can call these and read their answers, which
+  // no tool passes on. docs/amo/listing.md and docs/security.md say what it gets that way: another
+  // such method changes them too.
+  it("keeps the answers of three methods to the program itself", LIMIT, async () => {
+    const { client } = await start(() => ({}));
+    const { tools } = await client.listTools();
+    const named = new Set(tools.map((tool) => tool.name));
+    const toolOf: Partial<Record<MethodName, string>> = {
+      recipe_propose: "propose_recipe",
+      recipe_list: "list_recipes",
+      recipe_get: "get_recipe",
+      recipe_run: "start_recipe",
+      sites_request: "request_sites",
+    };
+    assert.deepEqual(
+      METHOD_NAMES.filter((method) => !named.has(toolOf[method] ?? method)),
+      ["unremoved_files", "upload_chunk", "probe_input"],
+    );
   });
 
   it("describes click, hover, scroll and drag with their schemas", LIMIT, async () => {

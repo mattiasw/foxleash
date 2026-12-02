@@ -30,6 +30,11 @@ Amended 2026-12-02: the last rejected alternative also names the paths of the do
 refused and could not remove, which the extension sends the program when the agent uploads files
 so that the program refuses them, and the listing's data section says so.
 
+Amended 2026-12-02: the alternative of declaring `websiteActivity` also covers the path of a
+user's own download among those paths, and the last one says that an agent connected to the native
+host itself can read them. The listing's data section said the program passes them to no agent,
+which holds for its tools only.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
@@ -94,8 +99,11 @@ response text and console messages.
   guard cannot tell a user's own download from a page's, so an action's result can list, by its
   site, a file the user saved from a site that an agent's tab shows
   ([0081](0081-session-tabs-cancel-files-from-sites-the-session-may-not-act-on.md)); that site is
-  `browsingActivity`. A search the user made reaches the agent only as a tab's address or what its
-  page shows, which `browsingActivity` and `websiteContent` cover.
+  `browsingActivity`. When Firefox would not remove such a file, its path is among those the
+  program gets to refuse uploads with: where a file that Foxleash refused lies, not a record of
+  what the user did, and a download of the user's own is among them only as a false positive of
+  the guard. A search the user made reaches the agent only as a tab's address or what its page
+  shows, which `browsingActivity` and `websiteContent` cover.
 - Declaring `none`. Foxleash does send website content, browsing activity and data that can carry
   sign-in details to the local program.
 - Making a category optional. Nothing Foxleash sends is optional per category, and its tools need
@@ -111,7 +119,9 @@ response text and console messages.
   window is in front; that the user stopped the session; that a page waits for Firefox's sign-in
   dialog; the window's size after `resize_window`; a downloaded file's path; the paths of the
   downloads Foxleash refused and could not remove, sent to the program when the agent uploads
-  files and used only to refuse them; and when a recipe was saved. The page says of this category that "This data permission must be optional", so it
+  files and used only to refuse them (no tool shows them; an agent connected to the native host
+  itself can ask for them); and when a recipe was saved. The page says of this category that
+  "This data permission must be optional", so it
   cannot mean data a function does not work without. Mozilla's Add-on Policies say as much for
   add-ons without Firefox's built-in consent (6.2.2.3): "The add-on functionality must not be
   restricted if the user declines transmission of this data". The sites in those answers are

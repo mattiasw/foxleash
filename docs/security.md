@@ -24,6 +24,9 @@ host itself instead of going through the MCP server and its tools, and then:
 - The checks the MCP server makes do not apply to it: the [upload folders](#uploads) and the
   refusal of dotfiles and key files, the folder for [saved screenshots](#saved-screenshots) and
   the [untrusted marking](#untrusted-page-content) of page content.
+- It can ask for the paths of the downloads Foxleash refused and
+  [could not remove](#files-a-page-loads-in-the-agents-tabs), which the MCP server uses only to
+  refuse those files and shows in no tool result.
 
 It still gets no other session's tabs or answers, and the extension still enforces, on every
 request that reaches it: [site approval](#site-approval) and the refusal of clicks that lead to
