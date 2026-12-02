@@ -30,8 +30,29 @@ const JSON_BYTES = 6_000_000;
 const FETCH_EVERY_MS = 100;
 /** How long a tool call may take while a tab outside the session sends its burst. */
 const OUTSIDE_LIMIT_MS = 2_000;
-/** The same in the tab that sends it, where a body being read can hold the call up. */
+/**
+ * How long a tool call may take while one body alone is read in the session's tab. The bound
+ * during the fetch burst there is never lower.
+ */
 const INSIDE_LIMIT_MS = 3_000;
+/**
+ * The extension's SHAPING_ALLOWANCE_MS (ADR 0085): a call waits for one body and at most this
+ * much more shaping. A copy, since importing network-log.ts here needs the DOM types e2e leaves out.
+ */
+const SHAPING_ALLOWANCE_MS = 250;
+/**
+ * During the fetch burst the page and Firefox handle the other bodies on the same CPUs, which holds
+ * a call up longer than one body alone does: up to 3.05 times as long with all of Firefox on one
+ * CPU, where 4 left at least 1,671 ms to spare (docs/measurements/request-bodies.md).
+ */
+const BURST_SLOWDOWN = 4;
+/**
+ * How long the calls go on after the lone body's fetch settled. Firefox hands a body to the idle
+ * background as it sends it, so its reading has begun by then.
+ */
+const AFTER_ALONE_MS = 1_000;
+/** Close together, so the call that waits for the lone body's reading starts near it. */
+const ALONE_PAUSE_MS = 20;
 /** How long the calls go on after the form burst's last submit. */
 const AFTER_FORMS_MS = 2_000;
 /** A call that takes longer than this fails by its own timeout, well over both limits. */
@@ -160,16 +181,12 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
       assert.ok(typeof bytes === "number" && bytes >= FORM_BYTES, String(bytes));
       assert.equal(await firefox.evaluate(context, `formBurst(${BURST}, ${FORM_EVERY_MS})`), true);
       let small = 0;
-      const listings = await listTabsDuring(
-        t,
-        context,
-        AFTER_FORMS_MS,
-        OUTSIDE_LIMIT_MS,
-        async () => {
+      const { listings } = await listTabsDuring(t, context, AFTER_FORMS_MS, OUTSIDE_LIMIT_MS, {
+        between: async () => {
           assert.equal(await firefox.evaluate(inside.context, "smallBurst(1)"), 1);
           small += 1;
         },
-      );
+      });
       for (const listed of listings) {
         assert.deepEqual(idsOf(listed), own, JSON.stringify(listed));
         assert.equal(
@@ -194,6 +211,7 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
     guard.resetPeak();
     try {
       const pid = await firefox.extensionProcessId();
+      const limit = await insideLimit(t);
       const { tab, context } = await openBurstPage("fetch");
       // Firefox slows the timers of a hidden tab down, to a body a second: each would be read.
       await untilShown(context);
@@ -202,16 +220,28 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
       // The shaping of these bodies holds the background up: the most a backlog can build up.
       // Only a diagnostic, which Windows cannot sample often enough to give.
       const watch = process.platform === "win32" ? undefined : watchProcess(pid);
+      let calls: { slowest: number; slowestFrom: number };
       try {
         assert.equal(
           await firefox.evaluate(context, `fetchBurst(${BURST}, ${FETCH_EVERY_MS})`),
           true,
         );
-        await listTabsDuring(t, context, 0, INSIDE_LIMIT_MS);
+        calls = await listTabsDuring(t, context, 0, limit);
       } finally {
         if (watch !== undefined) reportGrowth(t, watch.stop());
       }
-      const bodies = (await readSink(tab, BURST)).map(({ requestBody }) => requestBody);
+      const requests = await readSink(tab, BURST);
+      // Firefox's startTime and Date.now() share a clock: this shows which read bodies were sent
+      // while the slowest call ran.
+      const first = Math.min(...requests.map(({ startTime }) => startTime));
+      const readAt = requests
+        .filter(({ requestBody }) => requestBody?.kind === "json")
+        .map(({ startTime }) => Math.round(startTime - first))
+        .sort((a, b) => a - b);
+      t.diagnostic(
+        `bodies read, sent at ${readAt.join(", ")} ms; slowest tabs_list call from ${Math.round(calls.slowestFrom - first)} to ${Math.round(calls.slowestFrom + calls.slowest - first)} ms`,
+      );
+      const bodies = requests.map(({ requestBody }) => requestBody);
       const shaped = bodies.filter((body) => body?.kind === "json");
       const unread = bodies.filter((body) => body?.kind !== "json");
       for (const body of shaped) {
@@ -254,6 +284,33 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
       assert.equal(guard.fired(), false, MEMORY_GUARD_FIRED);
     }
   });
+
+  /**
+   * Times tabs_list calls while one body alone is read, from a tab of its own, and gives how long
+   * a call may take during the fetch burst: BURST_SLOWDOWN times the slowest of them plus
+   * SHAPING_ALLOWANCE_MS, never under INSIDE_LIMIT_MS.
+   */
+  async function insideLimit(t: { diagnostic(message: string): void }): Promise<number> {
+    const alone = await openBurstPage("fetch-alone");
+    await untilShown(alone.context);
+    const bytes = await firefox.evaluate(alone.context, `buildJson(${JSON_BYTES})`);
+    assert.ok(typeof bytes === "number" && bytes >= JSON_BYTES, String(bytes));
+    assert.equal(await firefox.evaluate(alone.context, `fetchBurst(1, ${FETCH_EVERY_MS})`), true);
+    const { slowest } = await listTabsDuring(t, alone.context, AFTER_ALONE_MS, INSIDE_LIMIT_MS, {
+      pauseMs: ALONE_PAUSE_MS,
+      label: "one body alone: ",
+    });
+    const [request] = await readSink(alone.tab, 1);
+    // Left unread, the calls timed no reading and would say nothing about this machine.
+    assert.equal(request?.requestBody?.kind, "json", JSON.stringify(request?.requestBody));
+    const limit = Math.ceil(
+      Math.max(INSIDE_LIMIT_MS, BURST_SLOWDOWN * slowest + SHAPING_ALLOWANCE_MS),
+    );
+    t.diagnostic(`the burst's tabs_list calls may take ${limit} ms`);
+    // What the reading owes is paid off once its own time has passed.
+    await sleep(slowest);
+    return limit;
+  }
 
   /** Waits until the page's tab is the one its window shows: Firefox slows a hidden tab's timers. */
   async function untilShown(context: string): Promise<void> {
@@ -340,32 +397,45 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
   }
 
   /**
-   * Calls tabs_list, one call after the other, until the burst of the page in `context` is done
-   * and `afterMs` more have passed. Each call must answer within `limitMs`. Gives what each call
-   * listed, and reports the slowest call. `between` runs after each call.
+   * Calls tabs_list, one call after the other and `pauseMs` apart, until the burst of the page in
+   * `context` is done and `afterMs` more have passed. Each call must answer within `limitMs`.
+   * Gives what each call listed, how long the slowest call took and when it started (`Date.now()`),
+   * and reports the slowest call. `between` runs after each call; `label` begins each message.
    */
   async function listTabsDuring(
     t: { diagnostic(message: string): void },
     context: string,
     afterMs: number,
     limitMs: number,
-    between?: () => Promise<void>,
-  ): Promise<TabInfo[][]> {
+    {
+      between,
+      pauseMs = PAUSE_MS,
+      label = "",
+    }: { between?: () => Promise<void>; pauseMs?: number; label?: string } = {},
+  ): Promise<{ listings: TabInfo[][]; slowest: number; slowestFrom: number }> {
     const listings: TabInfo[][] = [];
     const started = performance.now();
     let slowest = 0;
+    let slowestFrom = 0;
     let doneAt: number | undefined;
     try {
       for (;;) {
         const called = performance.now();
+        const calledAt = Date.now();
         const left = BURST_DEADLINE_MS - (called - started);
-        assert.ok(left > 0, `the burst did not end within ${BURST_DEADLINE_MS} ms`);
+        assert.ok(left > 0, `${label}the burst did not end within ${BURST_DEADLINE_MS} ms`);
         const timeout = Math.ceil(Math.min(CALL_TIMEOUT_MS, left + limitMs));
         const result = await harness.call(session, "tabs_list", {}, timeout);
         const took = performance.now() - called;
-        slowest = Math.max(slowest, took);
+        if (took > slowest) {
+          slowest = took;
+          slowestFrom = calledAt;
+        }
         assert.equal(result.isError, false, result.text);
-        assert.ok(took <= limitMs, `tabs_list took ${Math.round(took)} ms, over ${limitMs} ms`);
+        assert.ok(
+          took <= limitMs,
+          `${label}tabs_list took ${Math.round(took)} ms, over ${limitMs} ms`,
+        );
         listings.push(tabsOf(parseResult(result.text)));
         await between?.();
         if (
@@ -374,11 +444,15 @@ describe("read_network during a burst of request bodies in real Firefox", () => 
         ) {
           doneAt = performance.now();
         }
-        if (doneAt !== undefined && performance.now() - doneAt >= afterMs) return listings;
-        await sleep(PAUSE_MS);
+        if (doneAt !== undefined && performance.now() - doneAt >= afterMs) {
+          return { listings, slowest, slowestFrom };
+        }
+        await sleep(pauseMs);
       }
     } finally {
-      t.diagnostic(`slowest of ${listings.length} tabs_list calls: ${Math.round(slowest)} ms`);
+      t.diagnostic(
+        `${label}slowest of ${listings.length} tabs_list calls: ${Math.round(slowest)} ms`,
+      );
     }
   }
 });

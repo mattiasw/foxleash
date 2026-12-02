@@ -122,3 +122,108 @@ calls during large form posts from a tab outside the session, the slowest 31 ms.
 Not measured: the final build's growth with the many-names form from a session's tab, where it
 delivers bodies as the rest builds do between rests; why the deliveries outrun the background; and
 Firefox 153.7.0esr and 156.0.1 with the per-tab listeners.
+
+## A slow machine and the fetch burst's tool calls (2026-12-02)
+
+The fetch test of `e2e/network-burst.test.ts` sends twenty `fetch` POSTs of 6,000,000 bytes of
+JSON, one every 100 ms, from a session's tab, and calls `tabs_list` meanwhile. It asserted each
+call against a fixed 3,000 ms, and failed that once on a macOS runner in CI.
+
+From the job logs of mattiasw/foxleash, Firefox 160.0.1 ("release") and 153.7.0esr ("ESR"). The
+slowest call is the test's `slowest of N tabs_list calls` line; growth is the extension process's,
+as the test samples it; the peak is that of Firefox's processes together, resident, as `ps` gives
+it on macOS, which does not count memory the compressor holds.
+
+| Job | Run | Runner | Firefox | Fetch test | Slowest `tabs_list` | Read / unread | Extension process growth | Firefox's processes, peak |
+|---|---|---|---|---|---|---|---|---|
+| 143506766580 | 46891592801, attempt 2 | macOS | release | failed: `tabs_list took 3481 ms, over 3000 ms` | 3,481 ms, the third call | not reached | 233 MiB | 3,425 MiB |
+| 143331923926 | 46841665250, attempt 2 | macOS | release | passed | 1,678 ms of 5 | 1 / 19 | 132 MiB | 3,380 MiB |
+| 143517374267 | 46891592801, attempt 3 | macOS | release | passed | 1,696 ms of 4 | 1 / 19 | 129 MiB | 3,213 MiB |
+| 143506768560 | 46891592801, attempt 2 | Linux | release | passed | 401 ms of 11 | 5 / 15 | 215 MiB | 2,685 MiB |
+| 143506839062 | 46891592801, attempt 2 | Linux | ESR | passed | 428 ms of 10 | 4 / 16 | 213 MiB | 2,674 MiB |
+| 143506769193 | 46891592801, attempt 2 | Windows | release | passed | 471 ms of 9 | 3 / 17 | not sampled on Windows | 1,832 MiB |
+
+In the failing job two calls answered before the one that took 3,481 ms: its line read
+`slowest of 2 tabs_list calls`, which counts the calls that passed. GitHub's notice on that run
+said its macOS arm64 runners were capacity-constrained. The form burst from a tab outside the
+session, in the same jobs, held a call 42 to 81 ms at worst on macOS.
+
+So one body held a call about 1.7 s on macOS against about 0.4 s elsewhere, and the failing call
+took about two of those. Either it waited for two readings, which ADR 0085 says cannot happen, or
+one reading on a starved runner took that long.
+
+To tell these apart on Linux, a variant of the fetch test, with the same extension build and the
+same end-to-end harness, opened the burst page in a session tab and built the JSON. It sent one
+lone body while it called `tabs_list` back to back, 20 ms apart, and recorded the slowest call
+("alone"). It waited until what that reading owed was paid off, then sent the same twenty-body
+burst as the test, timed each `tabs_list` call on the wall clock (`Date.now()`, the clock of
+Firefox's request `timeStamp`), and read each request's `startTime` and body kind with
+`read_network`. To bring a body's cost near macOS's, some runs sent bodies of 16,000,000 bytes
+(under Firefox's 16 MiB cut, so they are still parsed) and some ran the whole test, Firefox
+included, on one or two of the machine's 16 CPUs with `taskset`. Headless Firefox; a run is one
+Firefox start.
+
+| Body bytes (sent) | CPUs | Firefox | Runs | Slowest call, one body alone (ms) | Slowest call during the burst (ms) | Burst / alone | Bodies read of 20 | Calls that waited for two readings |
+|---|---|---|---|---|---|---|---|---|
+| 6,000,017 | 16 | 160.0.1 | 6 | 358 to 417 | 296 to 403 | 0.83 to 1.05 | 4 | 0 |
+| 6,000,017 | 1 | 160.0.1 | 3 | 351 to 397 | 874 to 1,073 | 2.43 to 2.70 | 2 | 0 |
+| 16,000,017 | 16 | 160.0.1 | 6 | 1,196 to 1,404 | 1,445 to 1,725 | 1.10 to 1.34 | 1 | 0 |
+| 16,000,017 | 16 | 153.7.0esr | 2 | 1,222 to 1,273 | 1,499 to 1,666 | 1.23 to 1.31 | 1 and 2 | 0 |
+| 16,000,017 | 2 | 160.0.1 | 5 | 1,337 to 1,497 | 1,957 to 2,506 | 1.37 to 1.87 | 1 | 0 |
+| 16,000,017 | 1 | 160.0.1 | 5 | 1,593 to 1,925 | 4,447 to 4,552 | 2.32 to 2.79 | 1 | 0 |
+
+Each run of 16,000,017-byte bodies, alone / during the burst, in ms: on one CPU 1,762 / 4,527,
+1,642 / 4,552, 1,593 / 4,447, 1,925 / 4,463 and 1,642 / 4,479; on two CPUs 1,424 / 1,957,
+1,467 / 2,410, 1,347 / 2,344, 1,497 / 2,333 and 1,337 / 2,506.
+
+No call waited for two readings: the slowest call during each burst overlapped the reading of one
+body. With one CPU, where one body alone held a call 1.6 to 1.9 s, about as long as on macOS, a
+call during the burst took 4,447 to 4,552 ms with one body read, over 3,000 ms: the page and Firefox
+handling the other bodies on the same CPUs held it 2.3 to 2.8 times as long as one body alone in
+these runs. Only the calls were timed, not the readings.
+
+So the test now times calls while one body alone is read, from a tab of its own, before the burst,
+and bounds each call during the burst by the slowest of them. It fails when one body alone holds a
+call over 3,000 ms: such a machine is too slow to judge the burst.
+
+The test itself, with the bound at three times one body alone plus the 250 ms allowance, was then
+run ten times on Linux with headless Firefox 160.0.1, bodies of 16,000,000 bytes and the memory
+guard's limit at 12,288 MiB for these runs only, and the whole test run on one CPU or on two with
+`taskset`, or on all 16. All ten passed:
+
+| CPUs | One body alone (ms) | Slowest call during the burst (ms) | Burst / alone | Bound at three times (ms) | Bodies read of 20 |
+|---|---|---|---|---|---|
+| 1 | 1,573 | 4,554 | 2.90 | 4,970 | 1 |
+| 1 | 1,679 | 4,534 | 2.70 | 5,287 | 1 |
+| 1 | 1,534 | 4,421 | 2.88 | 4,852 | 1 |
+| 1 | 1,493 | 4,551 | 3.05 | 4,729 | 1 |
+| 1 | 1,624 | 4,576 | 2.82 | 5,122 | 1 |
+| 2 | 1,221 | 2,408 | 1.97 | 3,913 | 1 |
+| 2 | 1,333 | 2,362 | 1.77 | 4,251 | 1 |
+| 2 | 1,294 | 2,254 | 1.74 | 4,134 | 1 |
+| 16 | 1,283 | 1,516 | 1.18 | 4,098 | 1 |
+| 16 | 1,295 | 1,346 | 1.04 | 4,134 | 2 |
+
+In the run that read two bodies, the second was sent 1,774 ms after the first, after the slowest
+call had ended at 1,381 ms. The full end-to-end suite, with the test's own 6,000,017-byte bodies
+on all 16 CPUs, passed on both versions: on 160.0.1 one body alone held a call 381 ms and the
+burst's slowest call took 374 ms, on 153.7.0esr 426 and 384 ms, four bodies read in each, and the
+bound was 3,000 ms in both.
+
+With one CPU a call during the burst was held up to 3.05 times as long as by one body alone, over
+three: that run passed only by the 250 ms allowance, with 178 ms to spare. So the test bounds each
+call during the burst by the larger of 3,000 ms and four times one body alone plus the 250 ms
+allowance, which would have left at least 1,671 ms in these runs. On a machine where one body alone
+holds a call at most 687 ms, as with the test's own 6,000,017-byte bodies above, the bound stays
+3,000 ms; since one body alone may hold a call at most 3,000 ms, the bound is never over 12,250 ms,
+under a call's own 30 s timeout.
+
+A body sent soon after a reading can be read when it reaches the background late. In the three
+6,000,017-byte runs on one CPU, the second body read was sent 121, 219 and 58 ms after the call
+that waited for the first reading ended (that call took 772, 874 and 1,073 ms), and in the ESR run
+with two bodies read, 129 ms after (1,499 ms). ADR 0085 counts the time up to when a body reaches
+the background, not when Firefox sent it.
+
+Not measured: one body alone on CI's macOS runners, and whether the failing macOS run read two
+bodies. The test now prints both: the slowest call while one body alone is read, and when each read
+body was sent and when the burst's slowest call ran.
