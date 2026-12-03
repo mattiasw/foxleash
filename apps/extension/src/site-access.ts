@@ -57,8 +57,11 @@ export interface FrontCheck<Handle> {
   timer: Handle | undefined;
 }
 
-/** What a session may do with a site: load it, never, never in this session, or ask the user. */
-export type SiteState = "allowed" | "blocked" | "refused" | "askable";
+/**
+ * What a session may do with a site: load it, load it for reading only, never, never in this
+ * session, or ask the user.
+ */
+export type SiteState = "allowed" | "read_only" | "blocked" | "refused" | "askable";
 
 /**
  * Why a session's approval of a site ended: the user withdrew it, the session ended, or the user
@@ -181,12 +184,16 @@ export interface SiteAccess {
   /**
    * Allows for this session only the given sites that are still askable after a fresh read, and
    * returns them; allows nothing and returns [] when `stillOpen()` is false after the read.
-   * Stores nothing.
+   * The granted sites in `options.readOnly` are allowed for reading only, the others in full. A
+   * site in `options.readOnly` that only a stored grant allows, in full, is also held for reading
+   * only and returned: the session's own answer decides the mode over a stored grant. Any other
+   * site not askable in the fresh read keeps its grant and mode. Stores nothing.
    */
   allowForSession(
     session: string,
     sites: readonly string[],
     stillOpen: () => boolean,
+    options?: { readOnly?: ReadonlySet<string> },
   ): Promise<string[]>;
   /**
    * Refuses once the session's refused and closed prompts reach the budget: from then on Foxleash
@@ -587,14 +594,20 @@ export function createSiteAccess<Handle>({
     session: string,
     sites: readonly string[],
     stillOpen: () => boolean,
+    options?: { readOnly?: ReadonlySet<string> },
   ): Promise<string[]> {
     const states = await siteStates(session, sites);
     // An ended session's memory must not come back: a session reconnecting with its id asks again.
     if (!stillOpen()) return [];
     const granted: string[] = [];
     for (const site of sites) {
+      const siteState = states.get(site);
+      const readOnly = options?.readOnly?.has(site) === true;
+      // Allowed in full by a stored grant alone: the read-only answer still holds it, narrowed.
+      const narrows =
+        readOnly && siteState === "allowed" && sessions.get(session)?.allowed.has(site) !== true;
       if (
-        states.get(site) !== "askable" ||
+        (siteState !== "askable" && !narrows) ||
         siteOf(site) !== site ||
         !hasPlainHost(site) ||
         granted.includes(site)
@@ -602,6 +615,8 @@ export function createSiteAccess<Handle>({
         continue;
       }
       stateOf(session).allowed.add(site);
+      // Only ever narrowed here: the site was not held, so no mode of it is left to clear.
+      if (readOnly) setReadOnly(stateOf(session), site, true);
       granted.push(site);
     }
     for (const site of granted) grantedSite(session, site);
@@ -1021,7 +1036,7 @@ export function createSiteAccess<Handle>({
       if (twin !== undefined && twinState === "askable") twinGrant = { site: twin, readOnly };
       else if (
         twin !== undefined &&
-        twinState === "allowed" &&
+        (twinState === "allowed" || twinState === "read_only") &&
         current?.stored(twin) === false &&
         held?.allowed.has(twin) === true
       ) {
@@ -1147,7 +1162,7 @@ function siteStateIn(
   site: string,
 ): SiteState {
   if (current.blocked(site)) return "blocked";
-  if (current.allowed(site)) return "allowed";
+  if (current.allowed(site)) return current.readOnly(site) ? "read_only" : "allowed";
   if (refused?.has(site) === true) return "refused";
   return "askable";
 }

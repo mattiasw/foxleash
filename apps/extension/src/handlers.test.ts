@@ -4152,6 +4152,18 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     });
   });
 
+  it("says so when navigate's load started on a site allowed for reading only", async () => {
+    const { fake, call, open } = setup();
+    await grantSites(fake.browser, [{ site: "https://a.example", readOnly: true }]);
+    const tab = await open("s1", "https://a.example/");
+    redirectLoads(fake, "https://a.example/go", "https://c.example/landing");
+    const result = await call("s1", "navigate", { tabId: tab.id, url: "https://a.example/go" });
+    assert.deepEqual(result, {
+      tab: { id: tab.id, url: "https://c.example", title: "", active: true },
+      left: { from: "https://a.example/go", site: "https://c.example" },
+    });
+  });
+
   it("says so when tab_open's load of an approved site went to another site", async () => {
     const { fake, call, grant } = setup();
     await grant("http://a.example");
@@ -11754,12 +11766,13 @@ describe("recipe_run", { timeout: 10000 }, () => {
       url: fake.tabs.get(tabId)?.url ?? "",
       tab: { id: tabId },
     });
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     assert.deepEqual(await result, {
       asked: true,
       allowed: ["https://shop.example"],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
     const opened = await call("s1", "tab_open", { url: "https://shop.example/" });
     assert.ok("tab" in opened);
@@ -11827,7 +11840,7 @@ describe("sites_request", { timeout: 10000 }, () => {
     const requested: string[][] = [];
     env.recipes.request = async (_session, sites) => {
       requested.push(sites);
-      return { asked: false, allowed: [], blocked: [], refused: [] };
+      return { asked: false, allowed: [], blocked: [], refused: [], readOnly: [] };
     };
     return requested;
   }
@@ -11862,12 +11875,13 @@ describe("sites_request", { timeout: 10000 }, () => {
       code: "recipe_prompt_open",
       message: keep,
     });
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     assert.deepEqual(await result, {
       asked: true,
       allowed: ["https://shop.example"],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
     const opened = await call("s1", "tab_open", { url: "https://shop.example/" });
     assert.ok("tab" in opened);
@@ -11894,6 +11908,7 @@ describe("sites_request", { timeout: 10000 }, () => {
       allowed: [],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
     assert.deepEqual(requested, [
       [
@@ -12033,7 +12048,7 @@ describe("tab_open after the user answered a run page", { timeout: 10000 }, () =
       url: fake.tabs.get(tabId)?.url ?? "",
       tab: { id: tabId },
     });
-    page.deliver({ type: "answer", answer });
+    page.deliver({ type: "answer", answer, readOnly: [] });
     if (answer === "no") await rejectsWith(result, "sites_refused");
     else {
       assert.deepEqual(await result, {
@@ -12041,6 +12056,7 @@ describe("tab_open after the user answered a run page", { timeout: 10000 }, () =
         allowed: ["https://shop.example"],
         blocked: [],
         refused: [],
+        readOnly: [],
       });
     }
     return tabId;

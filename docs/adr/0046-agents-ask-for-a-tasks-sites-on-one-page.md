@@ -9,6 +9,9 @@ Amended 2026-12-01: an http site on the default port that the page lists also al
 site, which the page names beside it ([0007](0007-per-site-approval-and-tab-redaction.md)); the
 click grants at most the listed sites and those https sites.
 
+Amended 2026-12-03: each asked site has a Read only box, so the click can grant a site for
+reading only; the result lists those sites in `readOnly`.
+
 ## Context
 
 [0007](0007-per-site-approval-and-tab-redaction.md) asks the user once per site, in the tab
@@ -35,14 +38,21 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   server's schema for these bounds (`sitesRequest` in `apps/extension/src/handlers.ts`).
 - The request reuses the recipe run page (`run.html`, `apps/extension/src/recipe-prompts.ts`):
   one page in the session's tab group lists each site in full with its state and a fixed intro
-  from Foxleash; nothing else from the agent reaches the page.
+  from Foxleash, and a Read only box beside each site it asks about; nothing else from the agent
+  reaches the page.
 - Only a trusted click on the page's armed Allow button grants anything: the page sends its
   answer only on an `isTrusted` click after the buttons armed, and the extension takes it only
   from the port `portShowsPage` ties to the page's URL and tab. Allow grants the askable sites
   for this session only, never always; `allowForSession` reads the states again after the click,
-  so the blocklist and the session's refusals still win. Sites already allowed, blocked or
-  refused in the session are not asked; when none is askable the call returns at once without a
-  page.
+  so the blocklist and the session's refusals still win. Each ticked site, and the https site
+  of a ticked http site, is granted for reading only
+  ([0007](0007-per-site-approval-and-tab-redaction.md)); the answer's `readOnly` list must name
+  only sites the page offered a box for, or the whole answer is ignored, so it can only narrow a
+  grant. Sites already allowed, in either mode, blocked or refused in the session are not asked.
+  The page only narrows a mode: a ticked site that a stored grant allows in full by the time of
+  the click is held for reading only in the session, as a session's own answer decides the mode.
+  When none is askable the call returns at once without a page. The result lists in `readOnly`
+  the allowed sites the session may only read.
 - Don't allow fails the call (`sites_refused`) and refuses no site: each still asks on its own
   when opened, as for a recipe. Closing the page fails it (`recipe_prompt_closed`).
 - A request page shares every limit of the recipe pages: one page at a time per session, across

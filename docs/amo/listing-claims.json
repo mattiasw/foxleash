@@ -100,6 +100,7 @@
       "listing": "the agent can read its pages but cannot click, type, fill in forms or upload files there",
       "evidence": [
         { "file": "apps/extension/src/approve.html", "contains": "id=\"read-only\"" },
+        { "file": "apps/extension/src/run.ts", "contains": "Read only: " },
         { "file": "apps/extension/src/site-access.ts", "contains": "\"site_read_only\"" },
         {
           "file": "apps/extension/src/page-messages.ts",

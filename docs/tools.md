@@ -909,22 +909,28 @@ Foxleash opens a page in the session's tab group that lists the recipe's sites a
 does for each, and when you click Allow there, the sites are allowed for that session only,
 never always.
 
-- Sites already allowed, on the blocklist or refused in the session are not asked: the blocklist
-  and your earlier answers still win.
+- Each site the page asks about has a Read only box. Allow grants each ticked site for reading
+  only, where the agent can read pages but not click, type, fill in forms or upload files (see
+  [Read-only sites](security.md#read-only-sites)), and the others in full.
+- Sites already allowed, also those allowed for reading only, on the blocklist or refused in the
+  session are not asked: the blocklist and your earlier answers still win. A site allowed for
+  reading only stays so; the page lists it as already allowed for reading only.
 - The call waits up to 30 seconds for your answer, or returns after about 2 seconds when the page's
   window is not in front, for example when your desktop kept it behind another window, with a
   desktop notification if you turned it on (see [Sites and approval](#sites-and-approval)); the page
   stays open, and the result names its window and quotes its title, "Allow Foxleash on these sites
   for this session?". The agent's next `start_recipe` with the same name waits up to 10 minutes
-  for your answer. It returns the sites now allowed, blocked and refused; when no site needs
-  asking, it returns at once without a page.
+  for your answer. It returns the sites now allowed, blocked and refused, and in `readOnly` those
+  of the allowed sites the agent may only read; when no site needs asking, because every site is
+  allowed in either mode, blocked or refused, it returns at once without a page.
 - The page is a recipe page, so the rules under `propose_recipe` apply to it: one recipe page or
   page asking for sites at a time, and none after three discarded, refused or closed without an
   answer.
 - Like a site prompt, it no longer opens once the session has stopped asking after three refused
   or closed prompts.
 - Allowing an http site of the recipe on the default port also allows its https site, which the
-  page names next to it. Other sites outside the recipe are still asked one by one.
+  page names next to it, with the same Read only choice. Other sites outside the recipe are still
+  asked one by one.
 - After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
   page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 - A saved recipe that lists a site whose host is not a domain name or an IP address, as one saved
@@ -939,22 +945,26 @@ session's tab group that lists those sites and what allowing does for each, with
 from the agent, and when you click Allow there, they are allowed for that session only, never
 always.
 
-- Sites already allowed, on the blocklist or refused in the session are not asked, and when no
-  site needs asking the call returns at once without a page.
+- Each site the page asks about has a Read only box, as on the `start_recipe` page: Allow grants
+  each ticked site for reading only and the others in full.
+- Sites already allowed, also those allowed for reading only, on the blocklist or refused in the
+  session are not asked, and when no site needs asking the call returns at once without a page.
+  `request_sites` cannot ask to act on a site allowed for reading only.
 - The call waits up to 30 seconds for your answer, or returns after about 2 seconds when the page's
   window is not in front, for example when your desktop kept it behind another window, with a
   desktop notification if you turned it on (see [Sites and approval](#sites-and-approval)); the page
   stays open, and the result names its window and quotes its title, "Allow Foxleash on these sites
   for this session?". The agent's next `request_sites` with the same sites waits up to 10 minutes
-  for your answer. It returns the sites now allowed, blocked and refused.
+  for your answer. It returns the sites now allowed, blocked and refused, and in `readOnly` those
+  of the allowed sites the agent may only read.
 - Don't allow, or closing the page, fails the call and refuses nothing: each site still asks on
   its own when the agent opens it.
 - The same limits as for recipe pages apply: one such page or recipe page at a time, none beside
   a site prompt, none after three discarded, refused or closed without an answer, and none once
   the session has stopped asking.
 - Allowing an http site of the list on the default port also allows its https site, which the
-  page names next to it, so the agent need not list both. Other sites outside the list are still
-  asked one by one.
+  page names next to it, with the same Read only choice, so the agent need not list both. Other
+  sites outside the list are still asked one by one.
 - After you answer, the agent's next page on a site it may act on opens in the page's tab, so the
   page does not stay behind as an extra tab ([`tab_open`](#tab_open-and-navigate)).
 

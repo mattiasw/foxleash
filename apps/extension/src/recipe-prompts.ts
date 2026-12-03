@@ -691,7 +691,8 @@ export function createRecipePrompts<Handle>({
               },
         );
       } else if (fields?.type === "answer" && fields.answer === "allow") {
-        void allow(prompt);
+        const ticked = tickedOf(fields.readOnly, prompt.askable);
+        if (ticked !== undefined) void allow(prompt, ticked);
       } else if (fields?.type === "answer" && fields.answer === "no") {
         refuse(prompt);
       }
@@ -801,7 +802,7 @@ export function createRecipePrompts<Handle>({
     }
   }
 
-  async function allow(prompt: RunPrompt<Handle>): Promise<void> {
+  async function allow(prompt: RunPrompt<Handle>, ticked: ReadonlySet<string>): Promise<void> {
     if (prompt.answering) return;
     prompt.answering = true;
     // The answer is in time even when reading the settings is slow.
@@ -809,19 +810,30 @@ export function createRecipePrompts<Handle>({
       timers.clearTimeout(waiter.timer);
       stopFront(waiter);
     }
+    // A twin gets its http site's choice, as the page says.
+    const readOnly = new Set([
+      ...ticked,
+      ...prompt.twins.filter(({ site }) => ticked.has(site)).map(({ twin }) => twin),
+    ]);
     let before: Map<string, SiteState>;
     let granted: string[];
     try {
       // Every read comes before the grant, so a grant is never followed by a failure report.
       before = await access.siteStates(prompt.session, prompt.sites);
-      // A twin follows its http site, as the page says: not granted once that site is not askable.
+      // A twin follows its http site, as the page says: not granted once that site is not askable,
+      // unless it is a ticked one that a stored grant now allows, which allowForSession narrows.
       const shownTwins = prompt.twins
-        .filter(({ site }) => before.get(site) === "askable")
+        .filter(
+          ({ site }) =>
+            before.get(site) === "askable" ||
+            (readOnly.has(site) && before.get(site) === "allowed"),
+        )
         .map(({ twin }) => twin);
       granted = await access.allowForSession(
         prompt.session,
         [...prompt.askable, ...shownTwins],
         () => isLive(prompt),
+        { readOnly },
       );
     } catch {
       if (!isLive(prompt)) return;
@@ -845,7 +857,9 @@ export function createRecipePrompts<Handle>({
     forget(prompt);
     const late = prompt.waiters.length === 0;
     const states = new Map(before);
-    for (const site of granted) if (before.has(site)) states.set(site, "allowed");
+    for (const site of granted) {
+      if (before.has(site)) states.set(site, readOnly.has(site) ? "read_only" : "allowed");
+    }
     const result = resultOf(states, true);
     settleWaiters(prompt, (waiter) => waiter.resolve(result));
     remember(prompt);
@@ -973,16 +987,48 @@ function inOrder(result: Result<"sites_request">, sites: string[]): Result<"site
     allowed: sites.filter((site) => result.allowed.includes(site)),
     blocked: sites.filter((site) => result.blocked.includes(site)),
     refused: sites.filter((site) => result.refused.includes(site)),
+    readOnly: sites.filter((site) => result.readOnly.includes(site)),
   };
 }
 
-/** start_recipe's and request_sites's result: the sites of each state but askable, in their order. */
+/**
+ * start_recipe's and request_sites's result: the sites of each state but askable, in their order;
+ * a site allowed for reading only is in `allowed` and `readOnly`.
+ */
 function resultOf(states: Map<string, SiteState>, asked: boolean): Result<"recipe_run"> {
-  const result: Result<"recipe_run"> = { asked, allowed: [], blocked: [], refused: [] };
+  const result: Result<"recipe_run"> = {
+    asked,
+    allowed: [],
+    blocked: [],
+    refused: [],
+    readOnly: [],
+  };
   for (const [site, state] of states) {
-    if (state !== "askable") result[state].push(site);
+    if (state === "read_only") {
+      result.allowed.push(site);
+      result.readOnly.push(site);
+    } else if (state === "allowed") result.allowed.push(site);
+    else if (state === "blocked") result.blocked.push(site);
+    else if (state === "refused") result.refused.push(site);
   }
   return result;
+}
+
+/**
+ * The sites an Allow answer ticks Read only for, or undefined unless it is a list naming only rows
+ * the page offered a box for.
+ */
+function tickedOf(value: unknown, askable: readonly string[]): Set<string> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const entries: unknown[] = value;
+  const ticked = new Set<string>();
+  // By index: a hole reads as undefined and is refused, where `every` would skip it.
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (typeof entry !== "string" || !askable.includes(entry)) return undefined;
+    ticked.add(entry);
+  }
+  return ticked;
 }
 
 /** The token a page echoes: the name it was sent and the savedAt of the version it shows. */

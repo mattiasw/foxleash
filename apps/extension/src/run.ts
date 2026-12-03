@@ -8,7 +8,7 @@ declare const browser: {
 };
 
 type Answer = "allow" | "no";
-type SiteState = "allowed" | "blocked" | "refused" | "askable";
+type SiteState = "allowed" | "read_only" | "blocked" | "refused" | "askable";
 type State = "waiting" | "asking" | "answering" | "done" | "ended";
 /** A site as the page lists it; `also` is the https site allowing it also allows. */
 type ShownSite = { site: string; state: SiteState; also?: string };
@@ -20,6 +20,7 @@ const UNARMED = "The buttons respond a moment after this window is focused.";
 const WORDS: Record<SiteState, string> = {
   askable: "will be allowed for this session",
   allowed: "already allowed",
+  read_only: "already allowed for reading only",
   blocked: "blocked by your blocklist, stays blocked",
   refused: "refused earlier in this session, stays refused",
 };
@@ -40,6 +41,8 @@ const websiteAccess = element("website-access", PAGE);
 const websiteAccessGive = element("website-access-give", PAGE);
 const websiteAccessStatus = element("website-access-status", PAGE);
 const buttons = [...answers.querySelectorAll<HTMLButtonElement>("button[data-answer]")];
+/** Each asked site's Read only box. */
+const boxes: { site: string; box: HTMLInputElement }[] = [];
 let state: State = "waiting";
 let port: Port | undefined;
 // True while Firefox's prompt for the access is open: keys meant for it must not answer.
@@ -80,14 +83,28 @@ else connect();
 function onAnswer(button: HTMLButtonElement): void {
   const answer = button.dataset.answer;
   if (!isAnswer(answer)) return;
+  const message =
+    answer === "allow"
+      ? {
+          type: "answer",
+          answer,
+          readOnly: boxes.filter(({ box }) => box.checked).map(({ site }) => site),
+        }
+      : { type: "answer", answer };
   state = "answering";
+  disableBoxes();
   renderButtons();
-  send({ type: "answer", answer });
+  send(message);
+}
+
+function disableBoxes(): void {
+  for (const { box } of boxes) box.disabled = true;
 }
 
 function end(): void {
   if (state === "done" || state === "ended") return;
   state = "ended";
+  disableBoxes();
   answers.remove();
   status.focus();
   announce(status, "This request has ended.");
@@ -143,9 +160,10 @@ function ask(intro: string, shown: ShownSite[]): void {
       const text = document.createElement("span");
       text.textContent =
         siteState === "askable" && also !== undefined
-          ? `${site}: ${WORDS[siteState]}. Allowing it also allows ${also}, the secure version of the same site.`
+          ? `${site}: ${WORDS[siteState]}. Allowing it also allows ${also}, the secure version of the same site, with the same Read only choice.`
           : `${site}: ${WORDS[siteState]}`;
       item.append(text);
+      if (siteState === "askable") item.append(readOnlyBox(site));
       return item;
     }),
   );
@@ -154,6 +172,21 @@ function ask(intro: string, shown: ShownSite[]): void {
   heading.focus();
   // From now on, so the second before arming counts from when the sites can be read.
   watch();
+}
+
+/** An asked site's Read only box, in its label, recorded with its site. */
+function readOnlyBox(site: string): HTMLLabelElement {
+  const label = document.createElement("label");
+  label.className = "check";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.setAttribute("aria-label", `Read only: ${site}`);
+  box.setAttribute("aria-describedby", "read-only-hint");
+  // The box changes what Allow grants: a click aimed before the change must not answer.
+  box.addEventListener("change", rearm);
+  label.append(box, " Read only");
+  boxes.push({ site, box });
+  return label;
 }
 
 function done(answer: Answer, late: boolean): void {
@@ -196,5 +229,11 @@ function isAnswer(value: unknown): value is Answer {
 }
 
 function isSiteState(value: unknown): value is SiteState {
-  return value === "allowed" || value === "blocked" || value === "refused" || value === "askable";
+  return (
+    value === "allowed" ||
+    value === "read_only" ||
+    value === "blocked" ||
+    value === "refused" ||
+    value === "askable"
+  );
 }

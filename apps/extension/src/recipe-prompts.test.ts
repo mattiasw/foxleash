@@ -30,7 +30,7 @@ import {
 import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { deleteRecipe, readRecipes } from "./recipes.ts";
 import { createSessionGroups } from "./session-groups.ts";
-import { grantSite, SESSION_GROUPS_KEY } from "./settings.ts";
+import { grantSite, grantSites, SESSION_GROUPS_KEY } from "./settings.ts";
 import {
   APPROVAL_WAIT_MS,
   createSiteAccess,
@@ -1111,12 +1111,14 @@ describe("run", { timeout: 10000 }, () => {
       allowed: ["https://c.example", "https://a.example"],
       blocked: ["https://b.example"],
       refused: ["https://d.example"],
+      readOnly: [],
     });
     assert.deepEqual(await recipes.run("s2", "Nothing"), {
       asked: false,
       allowed: [],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
     assert.deepEqual(created, []);
   });
@@ -1232,9 +1234,9 @@ describe("run", { timeout: 10000 }, () => {
       { windowId: fake.tabs.get(tabId)?.windowId, drawAttention: true },
     ]);
     const page = connect(fake, tabId);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
-    const result = { asked: true, allowed: TRIP.sites, blocked: [], refused: [] };
+    const result = { asked: true, allowed: TRIP.sites, blocked: [], refused: [], readOnly: [] };
     assert.deepEqual(answer.value, result);
     assert.deepEqual(joined.value, result);
   });
@@ -1269,7 +1271,7 @@ describe("run", { timeout: 10000 }, () => {
     // One for the page shown, one for the call that joined it.
     const attention = { windowId: pages[0]?.windowId, drawAttention: true };
     assert.deepEqual(fake.windowUpdates, [attention, attention]);
-    connect(fake, pages[0]?.id ?? 0).deliver({ type: "answer", answer: "allow" });
+    connect(fake, pages[0]?.id ?? 0).deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(first.state, "resolved");
     assert.equal(second.state, "resolved");
@@ -1286,7 +1288,7 @@ describe("run", { timeout: 10000 }, () => {
     release();
     for (let turn = 0; turn < 10; turn += 1) await flush();
     const tabId = recipes.openPrompt("s1")?.tabId ?? 0;
-    connect(fake, tabId).deliver({ type: "answer", answer: "allow" });
+    connect(fake, tabId).deliver({ type: "answer", answer: "allow", readOnly: [] });
     for (let turn = 0; turn < 5; turn += 1) await flush();
     assert.equal(first.state, "resolved");
     assert.equal(second.state, "pending");
@@ -1329,7 +1331,7 @@ describe("run", { timeout: 10000 }, () => {
       question: ALLOWING,
       place: pageIn(tabId, RUN_PAGE_TITLE),
     });
-    connect(fake, tabId).deliver({ type: "answer", answer: "allow" });
+    connect(fake, tabId).deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(answer.state, "resolved");
   });
@@ -1462,6 +1464,7 @@ describe("run", { timeout: 10000 }, () => {
       allowed: [],
       blocked: [],
       refused: ["https://x.example"],
+      readOnly: [],
     });
     sessions.set("s1", { allowed: new Set(), refused, closed: 0 });
     await openRun(fake, recipes);
@@ -1671,7 +1674,7 @@ describe("each session in its own window", { timeout: 10000 }, () => {
     };
     const { answer, tabId } = await openRun(fake, recipes);
     await asked.promise;
-    connect(fake, tabId).deliver({ type: "answer", answer: "allow" });
+    connect(fake, tabId).deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(answer.state, "pending");
     held.resolve();
@@ -1787,7 +1790,7 @@ describe("the run page", { timeout: 10000 }, () => {
       fake.connectPage("recipe", { id: "other@example.org", url, tab: { id: tabId } }),
     ];
     for (const stranger of strangers) {
-      stranger.deliver({ type: "answer", answer: "allow" });
+      stranger.deliver({ type: "answer", answer: "allow", readOnly: [] });
       assert.deepEqual(stranger.posted, [{ type: "ended" }]);
     }
     await flush();
@@ -1798,7 +1801,7 @@ describe("the run page", { timeout: 10000 }, () => {
     const { fake, recipes } = setup();
     await seed(fake, TRIP);
     const proposed = await shown(fake, recipes, "s2");
-    proposed.page.deliver({ type: "answer", answer: "allow" });
+    proposed.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     proposed.page.deliver({ type: "answer", answer: "no" });
     await flush();
     assert.equal(proposed.page.posted.length, 1);
@@ -1816,13 +1819,14 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     const { page, answer, tabId } = await shownRun(fake, recipes);
     const joined = track(recipes.run("s1", "Trip"));
     await flush();
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     const result = {
       asked: true,
       allowed: ["https://a.example", "https://c.example"],
       blocked: ["https://b.example"],
       refused: [],
+      readOnly: [],
     };
     assert.deepEqual(answer.value, result);
     assert.deepEqual(joined.value, result);
@@ -1855,13 +1859,14 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     await fake.browser.storage.local.remove("site:https://b.example");
     access.forget("s1", "https://c.example");
     await fake.browser.storage.local.set({ blocklist: ["d.example"] });
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(answer.value, {
       asked: true,
       allowed: ["https://a.example"],
       blocked: ["https://d.example"],
       refused: [],
+      readOnly: [],
     });
     assert.deepEqual([...(sessions.get("s1")?.allowed ?? [])], ["https://a.example"]);
   });
@@ -1873,7 +1878,7 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     timers.advance(APPROVAL_WAIT_MS);
     await flush();
     assertRejected(answer, "approval_timeout");
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(page.posted.at(-1), { type: "done", answer: "allow", late: true });
     assert.deepEqual(await access.check("s1", "https://a.example/"), { decision: "allowed" });
@@ -1882,6 +1887,7 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
       allowed: TRIP.sites,
       blocked: [],
       refused: [],
+      readOnly: [],
     });
   });
 
@@ -1890,7 +1896,7 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     await seed(fake, TRIP);
     const { page, answer } = await shownRun(fake, recipes);
     const reads = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     timers.advance(APPROVAL_WAIT_MS);
     reads.release();
     await flush();
@@ -1903,9 +1909,9 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     await seed(fake, TRIP);
     const { page, answer } = await shownRun(fake, recipes);
     const reads = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     page.deliver({ type: "answer", answer: "no" });
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     assert.equal(answer.state, "pending");
     reads.release();
     await flush();
@@ -1926,7 +1932,7 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
         const joined = track(recipes.run("s1", "Trip"));
         await flush();
         failRead(fake, failing);
-        page.deliver({ type: "answer", answer: "allow" });
+        page.deliver({ type: "answer", answer: "allow", readOnly: [] });
         for (let turn = 0; turn < 5; turn += 1) await flush();
         assertRejected(answer, "recipe_prompt_closed", UNREADABLE);
         assertRejected(joined, "recipe_prompt_closed", UNREADABLE);
@@ -1943,7 +1949,7 @@ describe("allowing a recipe's sites", { timeout: 10000 }, () => {
     await seed(fake, TRIP);
     const { page, answer, tabId } = await shownRun(fake, recipes);
     const reads = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     fake.removeTab(tabId);
     reads.release();
     for (let turn = 0; turn < 5; turn += 1) await flush();
@@ -1992,7 +1998,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
     const pageUrl = fake.tabs.get(tabId)?.url ?? "";
     assert.match(pageUrl, RUN_URL);
     assert.equal(recipes.take("s1"), undefined);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(recipes.take("s1"), { tabId, pageUrl });
     assert.equal(recipes.take("s1"), undefined);
@@ -2008,7 +2014,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
         await flush();
         assertRejected(answer, "approval_timeout");
       }
-      page.deliver({ type: "answer", answer: late ? "allow" : "no" });
+      page.deliver({ type: "answer", answer: late ? "allow" : "no", readOnly: [] });
       await flush();
       assert.deepEqual(recipes.take("s1"), { tabId, pageUrl: fake.tabs.get(tabId)?.url });
     }
@@ -2017,7 +2023,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
   it("takes the page of a request, for its own session only", async () => {
     const { fake, recipes } = setup();
     const { page, tabId } = await shownRequest(fake, recipes, "s2");
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(recipes.take("s1"), undefined);
     assert.deepEqual(recipes.take("s2"), { tabId, pageUrl: fake.tabs.get(tabId)?.url });
@@ -2027,7 +2033,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
     const { fake, recipes } = setup();
     await seed(fake, TRIP);
     const first = await shownRun(fake, recipes);
-    first.page.deliver({ type: "answer", answer: "allow" });
+    first.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     const second = await shownRequest(fake, recipes, "s1", ["https://c.example"]);
     second.page.deliver({ type: "answer", answer: "no" });
@@ -2049,7 +2055,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
       const { fake, recipes } = env;
       await seed(fake, TRIP);
       const { page, tabId } = await shownRun(fake, recipes);
-      page.deliver({ type: "answer", answer: "allow" });
+      page.deliver({ type: "answer", answer: "allow", readOnly: [] });
       await flush();
       gone(env, tabId);
       await flush();
@@ -2061,10 +2067,10 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
     const { fake, recipes } = setup();
     await seed(fake, TRIP);
     const first = await shownRun(fake, recipes);
-    first.page.deliver({ type: "answer", answer: "allow" });
+    first.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     const other = await shownRequest(fake, recipes, "s2");
-    other.page.deliver({ type: "answer", answer: "allow" });
+    other.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     fake.removeTab(first.tabId);
     await flush();
@@ -2077,7 +2083,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
     await seed(fake, TRIP);
     const { page, tabId } = await shownRun(fake, recipes);
     const pageUrl = fake.tabs.get(tabId)?.url ?? "";
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     fake.emitStatus(tabId, "loading");
     fake.emitStatus(tabId, "complete");
@@ -2096,7 +2102,7 @@ describe("taking an answered run page", { timeout: 10000 }, () => {
     assert.equal(recipes.take("s1"), undefined);
     const { page } = await shownRun(fake, recipes);
     failRead(fake, 1);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     for (let turn = 0; turn < 5; turn += 1) await flush();
     assert.deepEqual(page.posted.at(-1), { type: "ended" });
     assert.equal(recipes.take("s1"), undefined);
@@ -2138,7 +2144,7 @@ describe("waiting for a run page", { timeout: 10000 }, () => {
     );
     const again = track(recipes.run("s1", "Trip"));
     await flush();
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(again.state, "resolved");
     assert.deepEqual(page.posted.at(-1), { type: "done", answer: "allow", late: false });
@@ -2203,7 +2209,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
       place: pageIn(tabId, RUN_PAGE_TITLE),
     });
     assert.equal(timers.pending(), 0);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(page.posted.at(-1), { type: "done", answer: "allow", late: true });
   });
@@ -2296,7 +2302,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     fake.currentWindowId = 2;
     const reads = countWindowReads(fake);
     const settings = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     timers.advance(FRONT_CHECK_MS);
     await flush();
     assert.equal(reads(), 0);
@@ -2315,14 +2321,14 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
       await flush();
       assert.equal(read.calls(), 1);
       const settings = slow ? holdReads(fake) : undefined;
-      page.deliver({ type: "answer", answer: "allow" });
+      page.deliver({ type: "answer", answer: "allow", readOnly: [] });
       read.release();
       await flush();
       settings?.release();
       await flush();
       assert.deepEqual(
         answer.value,
-        { asked: true, allowed: SITES, blocked: [], refused: [] },
+        { asked: true, allowed: SITES, blocked: [], refused: [], readOnly: [] },
         `slow ${slow}`,
       );
     }
@@ -2377,7 +2383,7 @@ describe("a run page whose window is not in front", { timeout: 10000 }, () => {
     fake.currentWindowId = 2;
     const reads = countWindowReads(fake);
     const settings = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     held.resolve();
     await flush();
     assert.equal(timers.pending(), 0);
@@ -2426,7 +2432,7 @@ describe("a desktop notification for a run page whose window is not in front", {
     timers.advance(APPROVAL_WAIT_MS);
     await flush();
     assert.equal(notices.shown.length, 1);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.equal(notices.shown[0]?.open(), false);
     assert.deepEqual(notices.cleared, [tabId]);
@@ -2495,7 +2501,7 @@ describe("a desktop notification for a run page whose window is not in front", {
   it("is cleared when the page is answered or closes", async () => {
     const closes = {
       allowed: (_fake: FakeBrowser, _recipes: Recipes, page: FakePort) =>
-        page.deliver({ type: "answer", answer: "allow" }),
+        page.deliver({ type: "answer", answer: "allow", readOnly: [] }),
       refused: (_fake: FakeBrowser, _recipes: Recipes, page: FakePort) =>
         page.deliver({ type: "answer", answer: "no" }),
       "tab closed": (fake: FakeBrowser, _recipes: Recipes, _page: FakePort, tabId: number) =>
@@ -2618,7 +2624,7 @@ describe("ending a run page", { timeout: 10000 }, () => {
     assert.equal(recipes.openPrompt("s1"), undefined);
     assert.equal(timers.pending(), 0);
     assert.equal(recipes.isBlankPage(url), true);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(await access.sessionAnswers(), []);
     await groups.endSession("s1");
@@ -2630,7 +2636,7 @@ describe("ending a run page", { timeout: 10000 }, () => {
     await seed(fake, TRIP);
     const { page, answer } = await shownRun(fake, recipes);
     const reads = holdReads(fake);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     access.endSession("s1");
     recipes.endSession("s1");
     reads.release();
@@ -2759,6 +2765,7 @@ describe("request", { timeout: 10000 }, () => {
           allowed: ["https://a.example", "https://c.example"],
           blocked: ["https://b.example"],
           refused: ["https://d.example"],
+          readOnly: [],
         },
       );
     }
@@ -2827,13 +2834,14 @@ describe("request", { timeout: 10000 }, () => {
       "https://a.example",
     ];
     const { page, answer } = await shownRequest(fake, recipes, "s1", sites);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     const result = {
       asked: true,
       allowed: ["https://e.example", "https://c.example", "https://a.example"],
       blocked: ["https://b.example"],
       refused: ["https://d.example"],
+      readOnly: [],
     };
     assert.deepEqual(answer.value, result);
     assert.deepEqual(page.posted.at(-1), { type: "done", answer: "allow", late: false });
@@ -2944,11 +2952,29 @@ describe("request", { timeout: 10000 }, () => {
     const third = track(recipes.request("s1", [b, a, d, c]));
     await flush();
     assert.deepEqual(created, []);
-    connect(fake, tabId).deliver({ type: "answer", answer: "allow" });
+    connect(fake, tabId).deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
-    assert.deepEqual(first.value, { asked: true, allowed: [a, b], blocked: [d, c], refused: [] });
-    assert.deepEqual(second.value, { asked: true, allowed: [b, a], blocked: [c, d], refused: [] });
-    assert.deepEqual(third.value, { asked: true, allowed: [b, a], blocked: [d, c], refused: [] });
+    assert.deepEqual(first.value, {
+      asked: true,
+      allowed: [a, b],
+      blocked: [d, c],
+      refused: [],
+      readOnly: [],
+    });
+    assert.deepEqual(second.value, {
+      asked: true,
+      allowed: [b, a],
+      blocked: [c, d],
+      refused: [],
+      readOnly: [],
+    });
+    assert.deepEqual(third.value, {
+      asked: true,
+      allowed: [b, a],
+      blocked: [d, c],
+      refused: [],
+      readOnly: [],
+    });
   });
 
   it("refuses other sites, a recipe and a proposal beside its page, and itself beside theirs", async () => {
@@ -3052,7 +3078,7 @@ describe("request", { timeout: 10000 }, () => {
     const { fake, recipes, sessions } = setup();
     const { page, answer } = await shownRequest(fake, recipes);
     failRead(fake, 1);
-    page.deliver({ type: "answer", answer: "allow" });
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     for (let turn = 0; turn < 5; turn += 1) await flush();
     assertRejected(answer, "recipe_prompt_closed", SITES_UNREADABLE);
     assert.deepEqual(page.posted.at(-1), { type: "ended" });
@@ -3090,7 +3116,7 @@ describe("the https site of an http site on a run page", { timeout: 10000 }, () 
 
   /** Allows on the page and returns the result and the sites the session holds. */
   async function allow(opened: Awaited<ReturnType<typeof open>>) {
-    opened.page.deliver({ type: "answer", answer: "allow" });
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
     await flush();
     assert.deepEqual(await storedSettings(opened.fake), opened.before);
     return {
@@ -3104,7 +3130,7 @@ describe("the https site of an http site on a run page", { timeout: 10000 }, () 
       const opened = await open(kind, [HTTP]);
       assert.deepEqual(opened.shown, [{ site: HTTP, state: "askable", also: HTTPS }], kind);
       assert.deepEqual(await allow(opened), {
-        result: { asked: true, allowed: [HTTP], blocked: [], refused: [] },
+        result: { asked: true, allowed: [HTTP], blocked: [], refused: [], readOnly: [] },
         held: [HTTP, HTTPS],
       });
       assert.equal(opened.before[`site:${HTTPS}`], undefined, kind);
@@ -3166,7 +3192,7 @@ describe("the https site of an http site on a run page", { timeout: 10000 }, () 
         kind,
       );
       assert.deepEqual(await allow(opened), {
-        result: { asked: true, allowed: [HTTPS, HTTP], blocked: [], refused: [] },
+        result: { asked: true, allowed: [HTTPS, HTTP], blocked: [], refused: [], readOnly: [] },
         held: [HTTP, HTTPS],
       });
     }
@@ -3194,6 +3220,324 @@ describe("the https site of an http site on a run page", { timeout: 10000 }, () 
       stored.before = await storedSettings(stored.fake);
       assert.deepEqual((await allow(stored)).held, [HTTP], `${kind} stored`);
     }
+  });
+});
+
+describe("the Read only box on a run page", { timeout: 10000 }, () => {
+  const A = "https://a.example";
+  const B = "https://b.example";
+  const C = "https://c.example";
+  const KINDS = ["request", "run"] as const;
+
+  /** Opens a request page or a recipe's run page for `sites` in session s1 and connects it. */
+  async function open(
+    kind: (typeof KINDS)[number],
+    sites: string[],
+    prepare?: (context: ReturnType<typeof setup>) => Promise<void> | void,
+  ) {
+    const context = setup();
+    await prepare?.(context);
+    const { fake, recipes } = context;
+    let opened: { answer: Tracked<RunResult>; page: FakePort };
+    if (kind === "request") opened = await shownRequest(fake, recipes, "s1", sites);
+    else {
+      await seed(fake, { ...TRIP, sites });
+      opened = await shownRun(fake, recipes);
+    }
+    const before = await storedSettings(fake);
+    return { ...context, ...opened, before };
+  }
+
+  it("allows the ticked sites for reading only and the rest in full, for the session only", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [C, B, A], async ({ fake }) => {
+        await fake.browser.storage.local.set({ blocklist: ["b.example"] });
+      });
+      // In another order than the sites', and once twice.
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A, C, A] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        { asked: true, allowed: [C, A], blocked: [B], refused: [], readOnly: [C, A] },
+        kind,
+      );
+      assert.deepEqual(
+        opened.sessions.get("s1"),
+        { allowed: new Set([C, A]), readOnly: new Set([C, A]), refused: new Set(), closed: 0 },
+        kind,
+      );
+      assert.deepEqual(await storedSettings(opened.fake), opened.before, kind);
+      const view = await opened.access.view("s1");
+      assert.equal(view.readOnly(`${A}/`), true, kind);
+      assert.equal((await opened.access.view("s2")).allowed(`${A}/`), false, kind);
+    }
+  });
+
+  it("allows a site whose box is not ticked in full", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [A, B]);
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [B] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        { asked: true, allowed: [A, B], blocked: [], refused: [], readOnly: [B] },
+        kind,
+      );
+      const view = await opened.access.view("s1");
+      assert.equal(view.allowed(`${A}/`), true, kind);
+      assert.equal(view.readOnly(`${A}/`), false, kind);
+      assert.equal(view.readOnly(`${B}/`), true, kind);
+    }
+  });
+
+  it("ignores an Allow whose readOnly is not a list of the sites it offered a box for", async () => {
+    const HTTP = "http://h.example";
+    const holed: string[] = [];
+    holed[1] = A;
+    const values: unknown[] = [
+      undefined,
+      null,
+      A,
+      { 0: A },
+      [1],
+      [null],
+      [[A]],
+      new Array(1),
+      holed,
+      // The https site of an http site, which follows that site's box.
+      ["https://h.example"],
+      // Allowed, blocked and refused already: no box.
+      [B],
+      ["https://c.example"],
+      ["https://d.example"],
+      ["https://e.example"],
+      [`${A}/`],
+      ["HTTPS://A.EXAMPLE"],
+      [A, "https://e.example"],
+    ];
+    for (const kind of KINDS) {
+      const opened = await open(
+        kind,
+        [A, B, C, "https://d.example", HTTP],
+        async ({ fake, sessions }) => {
+          await grantSite(fake.browser, B);
+          await fake.browser.storage.local.set({ blocklist: ["c.example"] });
+          sessions.set("s1", {
+            allowed: new Set(),
+            refused: new Set(["https://d.example"]),
+            closed: 0,
+          });
+        },
+      );
+      for (const readOnly of values) {
+        opened.page.deliver(
+          readOnly === undefined
+            ? { type: "answer", answer: "allow" }
+            : { type: "answer", answer: "allow", readOnly },
+        );
+      }
+      await flush();
+      assert.equal(opened.page.posted.length, 1, kind);
+      assert.equal(opened.answer.state, "pending", kind);
+      assert.deepEqual(opened.sessions.get("s1")?.allowed, new Set(), kind);
+      assert.deepEqual(await storedSettings(opened.fake), opened.before, kind);
+      assert.notEqual(opened.recipes.openPrompt("s1"), undefined, kind);
+      // The page is still asking, and a valid answer is taken.
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [HTTP] });
+      await flush();
+      assert.deepEqual(opened.answer.value?.readOnly, [HTTP], kind);
+    }
+  });
+
+  it("takes a Don't allow whatever readOnly it carries", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [A]);
+      opened.page.deliver({ type: "answer", answer: "no", readOnly: [A] });
+      await flush();
+      assertRejected(opened.answer, kind === "run" ? "recipe_refused" : "sites_refused");
+      assert.equal(opened.sessions.has("s1"), false, kind);
+    }
+  });
+
+  it("allows the https site of a ticked http site for reading only too, of an unticked one in full", async () => {
+    const HTTP_A = "http://a.example";
+    const HTTP_B = "http://b.example";
+    for (const kind of KINDS) {
+      const opened = await open(kind, [HTTP_A, HTTP_B]);
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [HTTP_A] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        { asked: true, allowed: [HTTP_A, HTTP_B], blocked: [], refused: [], readOnly: [HTTP_A] },
+        kind,
+      );
+      assert.deepEqual(
+        opened.sessions.get("s1"),
+        {
+          allowed: new Set([HTTP_A, HTTP_B, A, B]),
+          readOnly: new Set([HTTP_A, A]),
+          refused: new Set(),
+          closed: 0,
+        },
+        kind,
+      );
+      assert.deepEqual(await storedSettings(opened.fake), opened.before, kind);
+    }
+  });
+
+  it("sends the page read_only for a site allowed for reading only, asks nothing about it, and lists it", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [A, B, C], async ({ fake, sessions }) => {
+        await grantSites(fake.browser, [{ site: A, readOnly: true }]);
+        sessions.set("s1", {
+          allowed: new Set([B]),
+          readOnly: new Set([B]),
+          refused: new Set(),
+          closed: 0,
+        });
+      });
+      assert.deepEqual(
+        fieldsOfMessage(opened.page.posted[0]).sites,
+        [
+          { site: A, state: "read_only" },
+          { site: B, state: "read_only" },
+          { site: C, state: "askable" },
+        ],
+        kind,
+      );
+      // A or B named: no box was offered for them.
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+      await flush();
+      assert.equal(opened.answer.state, "pending", kind);
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        { asked: true, allowed: [A, B, C], blocked: [], refused: [], readOnly: [A, B] },
+        kind,
+      );
+    }
+  });
+
+  it("returns at once without a page when every site is allowed, some for reading only", async () => {
+    const { fake, recipes, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: A, readOnly: true },
+      { site: C, readOnly: false },
+    ]);
+    sessions.set("s1", {
+      allowed: new Set([B]),
+      readOnly: new Set([B]),
+      refused: new Set(),
+      closed: 0,
+    });
+    await seed(fake, { ...TRIP, sites: [C, B, A] });
+    const created = recordCreates(fake);
+    assert.deepEqual(await recipes.run("s1", "Trip"), {
+      asked: false,
+      allowed: [C, B, A],
+      blocked: [],
+      refused: [],
+      readOnly: [B, A],
+    });
+    assert.deepEqual(await recipes.request("s1", [A]), {
+      asked: false,
+      allowed: [A],
+      blocked: [],
+      refused: [],
+      readOnly: [A],
+    });
+    assert.deepEqual(await recipes.request("s1", [A, C, B]), {
+      asked: false,
+      allowed: [A, C, B],
+      blocked: [],
+      refused: [],
+      readOnly: [A, B],
+    });
+    assert.deepEqual(created, []);
+  });
+
+  it("holds a ticked site allowed in full meanwhile for reading only, and leaves the others' grants as they are", async () => {
+    for (const kind of KINDS) {
+      const opened = await open(kind, [A, B, C]);
+      await grantSites(opened.fake.browser, [
+        { site: A, readOnly: false },
+        { site: B, readOnly: true },
+        { site: C, readOnly: false },
+      ]);
+      const stored = await storedSettings(opened.fake);
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A, B] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        { asked: true, allowed: [A, B, C], blocked: [], refused: [], readOnly: [A, B] },
+        kind,
+      );
+      assert.deepEqual(
+        opened.sessions.get("s1"),
+        { allowed: new Set([A]), readOnly: new Set([A]), refused: new Set(), closed: 0 },
+        kind,
+      );
+      assert.deepEqual(await storedSettings(opened.fake), stored, kind);
+      const view = await opened.access.view("s1");
+      assert.equal(view.readOnly(`${A}/`), true, kind);
+      assert.equal(view.readOnly(`${C}/`), false, kind);
+    }
+  });
+
+  it("lets the https site follow a ticked http site allowed in full meanwhile", async () => {
+    const HTTP_A = "http://a.example";
+    const HTTP_B = "http://b.example";
+    const HTTP_C = "http://c.example";
+    for (const kind of KINDS) {
+      const opened = await open(kind, [HTTP_A, HTTP_B, HTTP_C]);
+      // The https site of C stays askable.
+      await grantSites(opened.fake.browser, [
+        { site: HTTP_A, readOnly: false },
+        { site: A, readOnly: false },
+        { site: HTTP_B, readOnly: false },
+        { site: B, readOnly: false },
+        { site: HTTP_C, readOnly: false },
+      ]);
+      const stored = await storedSettings(opened.fake);
+      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [HTTP_A, HTTP_C] });
+      await flush();
+      assert.deepEqual(
+        opened.answer.value,
+        {
+          asked: true,
+          allowed: [HTTP_A, HTTP_B, HTTP_C],
+          blocked: [],
+          refused: [],
+          readOnly: [HTTP_A, HTTP_C],
+        },
+        kind,
+      );
+      assert.deepEqual(
+        opened.sessions.get("s1"),
+        {
+          allowed: new Set([HTTP_A, HTTP_C, A, C]),
+          readOnly: new Set([HTTP_A, HTTP_C, A, C]),
+          refused: new Set(),
+          closed: 0,
+        },
+        kind,
+      );
+      assert.deepEqual(await storedSettings(opened.fake), stored, kind);
+    }
+  });
+
+  it("gives each joined request the read-only sites in its own order", async () => {
+    const { fake, recipes } = setup();
+    const first = track(recipes.request("s1", [A, B, C]));
+    const second = track(recipes.request("s1", [C, B, A]));
+    for (let turn = 0; turn < 10; turn += 1) await flush();
+    const tabId = recipes.openPrompt("s1")?.tabId ?? 0;
+    connect(fake, tabId).deliver({ type: "answer", answer: "allow", readOnly: [C, A] });
+    await flush();
+    assert.deepEqual(first.value?.readOnly, [A, C]);
+    assert.deepEqual(second.value?.readOnly, [C, A]);
+    assert.deepEqual(second.value?.allowed, [C, B, A]);
   });
 });
 

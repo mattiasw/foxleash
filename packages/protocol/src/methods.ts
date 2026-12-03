@@ -12,7 +12,7 @@ export const MAX_TAB_TITLE = 500;
 export const MAX_TAB_URL = 2_000;
 
 /**
- * A load the agent started at `from`, on a site the session may act on, that ended on `site`:
+ * A load the agent started at `from`, on a site the session is allowed on, that ended on `site`:
  * another site, which the session may not act on, is not on the blocklist, and navigate may ask
  * the user about. `site` is the site as tabs_list shows it; each is cut as a TabInfo's url is.
  */
@@ -709,15 +709,33 @@ export interface Methods {
   recipe_list: { params: Record<string, never>; result: { recipes: RecipeSummary[] } };
   /** The saved recipe named exactly `name`, or else named `name` normalized as a saved name is. */
   recipe_get: { params: { name: string }; result: { recipe: Recipe } };
-  /** Asks the user to allow a saved recipe's sites for the session; each list in the recipe's order. */
+  /**
+   * Asks the user to allow a saved recipe's sites for the session; each list in the recipe's
+   * order. `readOnly` lists the sites of `allowed` the session may only read.
+   */
   recipe_run: {
     params: { name: string };
-    result: { asked: boolean; allowed: string[]; blocked: string[]; refused: string[] };
+    result: {
+      asked: boolean;
+      allowed: string[];
+      blocked: string[];
+      refused: string[];
+      readOnly: string[];
+    };
   };
-  /** Asks the user to allow the sites an agent named for the session; each list in the request's order. */
+  /**
+   * Asks the user to allow the sites an agent named for the session; each list in the request's
+   * order. `readOnly` lists the sites of `allowed` the session may only read.
+   */
   sites_request: {
     params: { sites: string[] };
-    result: { asked: boolean; allowed: string[]; blocked: string[]; refused: string[] };
+    result: {
+      asked: boolean;
+      allowed: string[];
+      blocked: string[];
+      refused: string[];
+      readOnly: string[];
+    };
   };
   /** Not an MCP tool: only `foxleash probe` calls it. */
   probe_input: { params: { tabId: number }; result: ProbeResult };

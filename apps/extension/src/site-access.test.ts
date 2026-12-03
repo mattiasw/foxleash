@@ -3277,6 +3277,36 @@ describe("siteStates", () => {
     );
   });
 
+  it("gives an allowed site the session may only read read_only, the session's answer deciding", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://stored-read.example", readOnly: true },
+      { site: "https://stored-full.example", readOnly: false },
+      { site: "https://answered-full.example", readOnly: true },
+    ]);
+    sessions.set("s1", {
+      allowed: new Set(["https://answered-read.example", "https://answered-full.example"]),
+      readOnly: new Set(["https://answered-read.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const sites = [
+      "https://stored-read.example",
+      "https://stored-full.example",
+      "https://answered-read.example",
+      "https://answered-full.example",
+    ];
+    assert.deepEqual(
+      [...(await access.siteStates("s1", sites))],
+      [
+        ["https://stored-read.example", "read_only"],
+        ["https://stored-full.example", "allowed"],
+        ["https://answered-read.example", "read_only"],
+        ["https://answered-full.example", "allowed"],
+      ],
+    );
+  });
+
   it("changes nothing, and creates no entry for a session without answers", async () => {
     const { fake, access, sessions } = setup();
     const stored = await fake.browser.storage.local.get(null);
@@ -3320,6 +3350,103 @@ describe("allowForSession", () => {
     assert.equal((await readSettings(fake.browser)).sites.includes("https://a.example"), false);
     assert.deepEqual(await access.check("s1", "https://a.example/"), { decision: "allowed" });
     assert.deepEqual(await access.check("s2", "https://a.example/"), { decision: "ask" });
+  });
+
+  it("allows the sites in readOnly for reading only and the others in full, storing nothing", async () => {
+    const { fake, access, sessions } = setup();
+    const stored = await fake.browser.storage.local.get(null);
+    const granted = await access.allowForSession(
+      "s1",
+      ["https://read.example", "https://full.example"],
+      () => true,
+      { readOnly: new Set(["https://read.example", "https://other.example"]) },
+    );
+    assert.deepEqual(granted, ["https://read.example", "https://full.example"]);
+    assert.deepEqual(sessions.get("s1"), {
+      ...state(["https://read.example", "https://full.example"]),
+      readOnly: new Set(["https://read.example"]),
+    });
+    assert.deepEqual(await fake.browser.storage.local.get(null), stored);
+    const view = await access.view("s1");
+    assert.equal(view.readOnly("https://read.example/a"), true);
+    assert.equal(view.readOnly("https://full.example/a"), false);
+    assert.deepEqual(
+      [...(await access.siteStates("s1", ["https://read.example", "https://full.example"]))],
+      [
+        ["https://read.example", "read_only"],
+        ["https://full.example", "allowed"],
+      ],
+    );
+  });
+
+  it("holds a site in readOnly that only a stored grant allows in full for reading only, storing nothing", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://stored.example", readOnly: false },
+      { site: "https://other.example", readOnly: false },
+    ]);
+    const stored = await fake.browser.storage.local.get(null);
+    const sites = ["https://stored.example", "https://other.example"];
+    const granted = await access.allowForSession("s1", sites, () => true, {
+      readOnly: new Set(["https://stored.example"]),
+    });
+    assert.deepEqual(granted, ["https://stored.example"]);
+    assert.deepEqual(sessions.get("s1"), {
+      ...state(["https://stored.example"]),
+      readOnly: new Set(["https://stored.example"]),
+    });
+    assert.deepEqual(await fake.browser.storage.local.get(null), stored);
+    assert.deepEqual(
+      [...(await access.siteStates("s1", sites))],
+      [
+        ["https://stored.example", "read_only"],
+        ["https://other.example", "allowed"],
+      ],
+    );
+    assert.equal((await access.view("s2")).readOnly("https://stored.example/a"), false);
+  });
+
+  it("leaves the grant and mode of any other site it does not allow as they are", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://stored-read.example", readOnly: true },
+      { site: "https://blocked.example", readOnly: false },
+      { site: "https://held.example", readOnly: false },
+    ]);
+    await fake.browser.storage.local.set({ blocklist: ["blocked.example"] });
+    sessions.set("s1", {
+      allowed: new Set(["https://held.example", "https://held-read.example"]),
+      readOnly: new Set(["https://held-read.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const stored = await fake.browser.storage.local.get(null);
+    const sites = [
+      "https://stored-read.example",
+      "https://blocked.example",
+      "https://held.example",
+      "https://held-read.example",
+    ];
+    const granted = await access.allowForSession("s1", sites, () => true, {
+      readOnly: new Set(sites),
+    });
+    assert.deepEqual(granted, []);
+    assert.deepEqual(sessions.get("s1"), {
+      allowed: new Set(["https://held.example", "https://held-read.example"]),
+      readOnly: new Set(["https://held-read.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await fake.browser.storage.local.get(null), stored);
+    assert.deepEqual(
+      [...(await access.siteStates("s1", sites))],
+      [
+        ["https://stored-read.example", "read_only"],
+        ["https://blocked.example", "blocked"],
+        ["https://held.example", "allowed"],
+        ["https://held-read.example", "read_only"],
+      ],
+    );
   });
 
   it("never allows a site whose host is not plain", async () => {

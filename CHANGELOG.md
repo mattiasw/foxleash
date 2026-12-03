@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The question whether to allow a site has a box, "Only let the agent read this site: no clicks,
   typing, forms or uploads". With it ticked, the agent can read the site's pages but cannot click,
   type, fill in forms or upload files there. The settings page shows which sites you allowed for
+  reading only. The page that asks you to allow a recipe's sites, or the sites a task needs, has a
+  Read only box for each site it asks about, and the agent learns which sites you allowed for
   reading only.
 
 ## [0.9.1] - 2026-12-02

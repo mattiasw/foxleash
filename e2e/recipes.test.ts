@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_RECIPES, type Recipe } from "@foxleash/protocol";
+import { readOnlyRefusal } from "../apps/extension/src/page-messages.ts";
 import { type Firefox, KEY, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
 import {
@@ -13,6 +14,7 @@ import {
   stillPending,
   tabOf,
   titledTab,
+  untrustedContent,
 } from "./harness.ts";
 
 const PROPOSE_PAGE = "propose.html";
@@ -87,10 +89,32 @@ const RUN_STATE = `JSON.stringify({
   heading: document.getElementById("heading").textContent,
   title: document.title,
   recipe: document.getElementById("recipe").textContent,
-  sites: [...document.querySelectorAll("#sites li")].map((item) => item.textContent),
+  sites: [...document.querySelectorAll("#sites li")].map((item) => item.querySelector(":scope > span").textContent),
   status: document.getElementById("status").textContent,
   after: !document.getElementById("after").hidden,
 })`;
+
+// Each listed site's Read only box: null when the row has none, else its type, whether it is
+// ticked, its label's text and class, and its accessible name.
+const RUN_BOXES = `JSON.stringify([...document.querySelectorAll("#sites li")].map((item) => {
+  const box = item.querySelector('input[type="checkbox"]');
+  if (box === null) return null;
+  const label = box.closest("label");
+  return {
+    type: box.type,
+    checked: box.checked,
+    label: label.textContent.trim(),
+    name: box.getAttribute("aria-label"),
+    check: label.classList.contains("check"),
+  };
+}))`;
+const READ_ONLY_HINT = 'document.getElementById("read-only-hint").textContent';
+const READ_ONLY_TEXT =
+  "Tick Read only for a site the agent should read but not act on: no clicks, typing, forms or uploads.";
+const UNARMED_COUNT =
+  "document.querySelectorAll('button[data-answer][aria-disabled=\"true\"]').length";
+const FOCUSED_NAME = 'document.activeElement?.getAttribute("aria-label") ?? null';
+const REF = "([a-z]{1,7}[1-9][0-9]*)";
 
 // Whether each listed site, and the page, fit their width without scrolling sideways.
 const SITES_FIT = `JSON.stringify({
@@ -871,6 +895,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [fixtures.site, ALWAYS],
       blocked: [blocked],
       refused: [],
+      readOnly: [],
     });
     await waitForStatus(page, "Allowed for this session. The agent is continuing.");
     assert.equal(await firefox.evaluate(page, `!document.getElementById("after").hidden`), true);
@@ -901,7 +926,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     );
   });
 
-  test("a run page rests focus on its question; Shift+Tab then Enter grants nothing, and Tab, Tab, Enter grants", async (t) => {
+  test("a run page rests focus on its question; Shift+Tab then Enter grants nothing, and Tab past the box, Tab, Tab, Enter grants", async (t) => {
     await harness.seedSettings({
       "recipe:Keyed trip": { ...storedRecipe("Keyed trip", "Open it."), sites: [fixtures.site] },
     });
@@ -926,7 +951,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     // Focus came back on no element, from which Tab never counts; from the question it does.
     await firefox.click(page, "#heading");
     await harness.waitForArmed(page, 2);
-    await firefox.keys(page, [KEY.tab, KEY.tab, KEY.enter]);
+    await firefox.keys(page, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
     const result = await starting;
     assert.equal(result.isError, false, result.text);
     assert.deepEqual(parseResult(result.text), {
@@ -934,6 +959,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [fixtures.site],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
   });
 
@@ -981,6 +1007,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [ALWAYS],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
     await sleep(PENDING_MS);
     assert.deepEqual(await runContexts(), before);
@@ -1010,6 +1037,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
         allowed: [fixtures.site],
         blocked: [],
         refused: [],
+        readOnly: [],
       });
     }
   });
@@ -1058,6 +1086,11 @@ describe("recipes the agent proposes, in real Firefox", () => {
         after: false,
       }),
     );
+    // Only the rows asked about have a box.
+    assert.equal(
+      await firefox.evaluate(page, RUN_BOXES),
+      JSON.stringify([boxOf(fixtures.site), null, null, null, boxOf(LONG_SITE)]),
+    );
     // The long site wraps instead of widening the page.
     assert.deepEqual(JSON.parse(String(await firefox.evaluate(page, SITES_FIT))), {
       items: [true, true, true, true, true],
@@ -1078,6 +1111,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [fixtures.site, ALWAYS, LONG_SITE],
       blocked: [blocked],
       refused: [REFUSED_SITE],
+      readOnly: [],
     });
     await waitForStatus(page, "Allowed for this session. The agent is continuing.");
 
@@ -1190,7 +1224,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
         title: "Allow Foxleash on these sites for this session?",
         recipe: SITES_INTRO,
         sites: [
-          `${HTTP_SITE}: will be allowed for this session. Allowing it also allows https://www.example.test, the secure version of the same site.`,
+          `${HTTP_SITE}: will be allowed for this session. Allowing it also allows https://www.example.test, the secure version of the same site, with the same Read only choice.`,
           `${LONG_SITE}: will be allowed for this session`,
         ],
         status: "",
@@ -1217,6 +1251,176 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [ALWAYS],
       blocked: [blocked],
       refused: [],
+      readOnly: [],
+    });
+    await sleep(PENDING_MS);
+    assert.deepEqual(await runContexts(), before);
+  });
+
+  test("each asked row has an unticked Read only box, and toggling one restarts the arming second", async (t) => {
+    const blocked = `http://localhost:${fixtures.port}`;
+    await harness.seedSettings({
+      blocklist: ["localhost"],
+      [`site:${ALWAYS}`]: { grantedAt: new Date().toISOString() },
+    });
+    t.after(() => removeStored(["blocklist", `site:${ALWAYS}`]));
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", { sites: [fixtures.site, ALWAYS, `${blocked}/x`] }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, RUN_BOXES, JSON.stringify([boxOf(fixtures.site), null, null]));
+    assert.equal(await firefox.evaluate(page, READ_ONLY_HINT), READ_ONLY_TEXT);
+
+    // Ticking it unarms the buttons, and a click right after does not answer.
+    const box = boxSelector(fixtures.site);
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, box);
+    assert.equal(await firefox.evaluate(page, UNARMED_COUNT), 2);
+    assert.equal(await firefox.evaluate(page, boxChecked(fixtures.site)), true);
+    await firefox.click(page, ALLOW);
+    await waitForStatus(page, UNARMED);
+    await stillPending(requesting, PENDING_MS);
+
+    // So does clearing it.
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, box);
+    assert.equal(await firefox.evaluate(page, UNARMED_COUNT), 2);
+    assert.equal(await firefox.evaluate(page, boxChecked(fixtures.site)), false);
+
+    // Cleared, Allow grants the site in full.
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site, ALWAYS],
+      blocked: [blocked],
+      refused: [],
+      readOnly: [],
+    });
+    assert.equal(
+      await firefox.evaluate(page, `document.querySelector(${JSON.stringify(box)}).disabled`),
+      true,
+    );
+  });
+
+  test("request_sites with one site's Read only box ticked lets the agent read but not act there, and act on the other", async (t) => {
+    const fresh = await startFixtureServer();
+    t.after(() => fresh.close());
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", { sites: [fixtures.site, fresh.site] }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, RUN_BOXES, JSON.stringify([boxOf(fixtures.site), boxOf(fresh.site)]));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, boxSelector(fresh.site));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site, fresh.site],
+      blocked: [],
+      refused: [],
+      readOnly: [fresh.site],
+    });
+
+    const full = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/act") }));
+    await titledTab(harness, session, full, TITLES.act);
+    const fullRef = refOf(await pageTree(session, full.id), 'button "Toggle"');
+    await harness.ok(session, "click", { tabId: full.id, ref: fullRef });
+
+    const read = tabOf(await harness.ok(session, "tab_open", { url: fresh.url("/act") }));
+    await titledTab(harness, session, read, TITLES.act);
+    const readRef = refOf(await pageTree(session, read.id), 'button "Toggle"');
+    const text = await harness.refused(session, "click", { tabId: read.id, ref: readRef });
+    assert.equal(untrustedContent(text), readOnlyRefusal(fresh.site, "click"), text);
+  });
+
+  test("the Read only box is reached and ticked by keyboard, and Tab, Tab, Enter on Allow answers", async (t) => {
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(harness.call(session, "request_sites", { sites: [fixtures.site] }));
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, FOCUSED_ID, "heading");
+
+    await harness.waitForArmed(page, 2);
+    await firefox.keys(page, [KEY.tab]);
+    assert.equal(await firefox.evaluate(page, FOCUSED_NAME), `Read only: ${fixtures.site}`);
+    await firefox.keys(page, [" "]);
+    assert.equal(await firefox.evaluate(page, boxChecked(fixtures.site)), true);
+    // Space and the box's change both start the arming second again.
+    await harness.waitForArmed(page, 2);
+    await firefox.keys(page, [KEY.tab, KEY.tab, KEY.enter]);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site],
+      blocked: [],
+      refused: [],
+      readOnly: [fixtures.site],
+    });
+  });
+
+  test("a site allowed for reading only is listed as such and not asked; with every site allowed no page opens", async (t) => {
+    const full = "https://b.example";
+    const now = new Date().toISOString();
+    await harness.seedSettings({
+      [`site:${ALWAYS}`]: { grantedAt: now, readOnly: true },
+      [`site:${full}`]: { grantedAt: now },
+    });
+    t.after(() => removeStored([`site:${ALWAYS}`, `site:${full}`]));
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", { sites: [fixtures.site, ALWAYS] }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(
+      page,
+      RUN_STATE,
+      JSON.stringify({
+        heading: "Allow Foxleash on these sites for this session?",
+        title: "Allow Foxleash on these sites for this session?",
+        recipe: SITES_INTRO,
+        sites: [
+          `${fixtures.site}: will be allowed for this session`,
+          `${ALWAYS}: already allowed for reading only`,
+        ],
+        status: "",
+        after: false,
+      }),
+    );
+    assert.equal(
+      await firefox.evaluate(page, RUN_BOXES),
+      JSON.stringify([boxOf(fixtures.site), null]),
+    );
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site, ALWAYS],
+      blocked: [],
+      refused: [],
+      readOnly: [ALWAYS],
+    });
+
+    const before = await runContexts();
+    assert.deepEqual(await harness.ok(session, "request_sites", { sites: [full, ALWAYS] }), {
+      asked: false,
+      allowed: [full, ALWAYS],
+      blocked: [],
+      refused: [],
+      readOnly: [ALWAYS],
     });
     await sleep(PENDING_MS);
     assert.deepEqual(await runContexts(), before);
@@ -1234,6 +1438,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [fixtures.site],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
   });
 
@@ -1253,6 +1458,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       allowed: [fixtures.site],
       blocked: [],
       refused: [],
+      readOnly: [],
     });
   });
 
@@ -1289,6 +1495,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
         allowed: [fixtures.site],
         blocked: [],
         refused: [],
+        readOnly: [],
       });
     }
   });
@@ -1584,6 +1791,13 @@ describe("recipes the agent proposes, in real Firefox", () => {
     );
   }
 
+  /** The tree read_page gives for the tab. */
+  async function pageTree(session: Session, tabId: number): Promise<string> {
+    const read = await harness.call(session, "read_page", { tabId });
+    assert.equal(read.isError, false, read.text);
+    return untrustedContent(read.text) ?? "";
+  }
+
   /** Proposes `steps` with a long run of spacing in one line, then narrows the page. */
   async function showsRunInFull(t: TestContext, name: string, steps: string): Promise<void> {
     const session = await connected(t);
@@ -1691,4 +1905,29 @@ function storedRecipe(name: string, steps: string): Recipe {
 function pending<T>(call: Promise<T>): Promise<T> {
   call.catch(() => undefined);
   return call;
+}
+
+/** An asked row's box as RUN_BOXES reads it, unticked. */
+function boxOf(site: string): unknown {
+  return {
+    type: "checkbox",
+    checked: false,
+    label: "Read only",
+    name: `Read only: ${site}`,
+    check: true,
+  };
+}
+
+function boxSelector(site: string): string {
+  return `input[aria-label=${JSON.stringify(`Read only: ${site}`)}]`;
+}
+
+function boxChecked(site: string): string {
+  return `document.querySelector(${JSON.stringify(boxSelector(site))}).checked`;
+}
+
+function refOf(tree: string, line: string): string {
+  const ref = new RegExp(`${line} \\[${REF}\\]`).exec(tree)?.[1];
+  assert.ok(ref !== undefined, `no ref for ${line} in:\n${tree}`);
+  return ref;
 }

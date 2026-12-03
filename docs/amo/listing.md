@@ -87,7 +87,7 @@ What protects you:
 - Foxleash acts only on tabs in the agent's own orange tab group, and the Foxleash button in the toolbar shows ON on the tabs an agent session can use,
 - a built-in list of common financial and health sites is blocked by default,
 - the pages the agent reads and the screenshots it takes do not show it the values of password fields, or of the text fields that Firefox fills in from your saved logins, addresses and cards,
-- when you tick the box on the question to allow a site for reading only, the agent can read its pages but cannot click, type, fill in forms or upload files there,
+- when you tick the box to allow a site for reading only, on the question for that site or on the page that asks you to allow a task's sites, the agent can read its pages but cannot click, type, fill in forms or upload files there,
 - you can stop an agent session at any time in the extension's settings.
 
 Each of these has limits, described in the project's security document: https://github.com/mattiasw/foxleash/blob/main/docs/security.md

@@ -211,8 +211,9 @@ allow a site for reading only: the agent can read its pages but not click, type,
 upload files there. See [Read-only sites](docs/security.md#read-only-sites).
 
 At the start of a task, the agent can also ask you on one page to allow the sites the task
-needs, for that session only. After three such pages or recipe pages that you discarded,
-refused or closed, Foxleash opens no more in that session.
+needs, for that session only; each site the page asks about has a Read only box. After three
+such pages or recipe pages that you discarded, refused or closed, Foxleash opens no more in that
+session.
 
 While Firefox withholds Foxleash's access to all websites, these pages, and the one that asks you
 to allow a recipe's sites, say so above their answers, with a button that asks Firefox for it.

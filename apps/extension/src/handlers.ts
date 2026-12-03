@@ -432,8 +432,8 @@ export function createHandlers<Handle>({
   }
 
   /**
-   * The tab, with `left` when the load the call started at `from`, on a site the session may act
-   * on, ended on another site that navigate may ask the user about. Never rejects.
+   * The tab, with `left` when the load the call started at `from`, on a site the session is
+   * allowed on, ended on another site that navigate may ask the user about. Never rejects.
    */
   async function withLeft(
     session: string,
@@ -449,7 +449,10 @@ export function createHandlers<Handle>({
       // Otherwise the navigate the note asks for would be refused.
       access.refuseIfStoppedAsking(session);
       const states = await access.siteStates(session, [start, end]);
-      if (states.get(start) !== "allowed" || states.get(end) !== "askable") return { tab };
+      const fromState = states.get(start);
+      if ((fromState !== "allowed" && fromState !== "read_only") || states.get(end) !== "askable") {
+        return { tab };
+      }
     } catch {
       return { tab };
     }

@@ -2641,6 +2641,7 @@ describe("start_recipe", () => {
     allowed: ["https://a.example"],
     blocked: ["https://b.example"],
     refused: [],
+    readOnly: ["https://a.example"],
   };
   const INVALID =
     "MCP error -32602: Input validation error: Invalid arguments for tool start_recipe";
@@ -2660,6 +2661,8 @@ describe("start_recipe", () => {
       "(allowed)",
       "(blocked)",
       "(refused)",
+      "those of them the user allowed for reading only, where you can read pages but not click, drag, type, fill in forms or upload files, and only the user can change that (readOnly)",
+      "Sites already allowed, also those allowed for reading only, on Foxleash's blocklist or refused in this session are not asked",
       "returns at once without a page",
       "Call it before opening the recipe's sites",
       "Allowing an http site of the recipe on the default port also allows its https site; other sites outside the recipe still ask one by one.",
@@ -2714,6 +2717,7 @@ describe("request_sites", () => {
     allowed: ["https://a.example"],
     blocked: ["https://b.example"],
     refused: [],
+    readOnly: ["https://a.example"],
   };
   const INVALID =
     "MCP error -32602: Input validation error: Invalid arguments for tool request_sites";
@@ -2736,6 +2740,8 @@ describe("request_sites", () => {
       "(allowed)",
       "(blocked)",
       "(refused)",
+      "those of them the user allowed for reading only, where you can read pages but not click, drag, type, fill in forms or upload files, and only the user can change that (readOnly)",
+      "Sites already allowed, also those allowed for reading only, on Foxleash's blocklist or refused in this session are not asked",
       "returns at once without a page",
       "each site still asks on its own when you open it; do not ask again unless the user asks",
       "Allowing an http site on the default port also allows its https site, so you need not list both; other sites outside the list still ask one by one.",
