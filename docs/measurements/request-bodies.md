@@ -227,3 +227,46 @@ the background, not when Firefox sent it.
 Not measured: one body alone on CI's macOS runners, and whether the failing macOS run read two
 bodies. The test now prints both: the slowest call while one body alone is read, and when each read
 body was sent and when the burst's slowest call ran.
+
+## The fetch burst on CI's macOS runners (2026-12-03)
+
+The previous section left one body alone on CI's macOS runners unmeasured. The fetch test now
+prints it, and the two macOS jobs below are the first to run the test with the bound taken from it.
+
+From the job logs of mattiasw/foxleash, read with the GitHub API. Both jobs are `e2e (release, 2/3,
+macOS)` on the runner image `macos-26-arm64` (image release 20261123.0526), with Firefox 160.0.1
+and the test's bodies of 6,000,017 bytes. The extension and the test are those of 324659f: 558e5a4
+is a child of 324659f that changes only the versions of `@biomejs/biome`, `lint-staged` and
+`@types/node`. Growth and the peak are taken as in the previous section; the bound is the one the
+test printed.
+
+| Job | Run | Commit | One body alone (ms) | Bound (ms) | Slowest call during the burst (ms) | Burst / alone | Bodies read of 20, sent at (ms) | Extension process growth | Firefox's processes, peak |
+|---|---|---|---|---|---|---|---|---|---|
+| 143865794794 | 46990579015 | 324659f | 1,357, of 37 calls | 5,678 | 2,962, of 5 | 2.18 | 1, at 0 | 140 MiB | 3,357 MiB |
+| 144008906829 | 47035010902 | 558e5a4 | 349, of 44 calls | 3,000 | 555, of 9 | 1.59 | 2, at 0 and 1,012 | 105 MiB | 3,199 MiB |
+
+Counted from when the first body was sent, the slowest call during the burst ran from 359 to
+3,321 ms in the first job and from 121 to 676 ms in the second. The first job carries no
+annotation. The second carries GitHub's notice "Due to capacity constraints, jobs targeting macOS
+arm64 runners may experience longer queue times."
+
+One more macOS run of the test with its fixed 3,000 ms bound, job 143786258633 (run 46971212655,
+commit a5ad6f5), passed it with the slowest of 8 calls at 1,119 ms, 1 body read and 19 unread, the
+extension process's growth at 221 MiB and Firefox's processes peaking at 3,166 MiB. That job failed
+on another test.
+
+- On the same image, Firefox and code, one body alone held a call 349 ms in one job and 1,357 ms
+  in the other, 3.9 times as long, and the burst's slowest call took 555 and 2,962 ms. A macOS
+  runner's speed can differ that much between jobs. The 1,678 and 1,696 ms of the passing runs in
+  the previous section, each with one body read, lie between those two burst figures.
+- Burst / alone was 1.59 and 2.18: inside the 1.04 to 3.05 the test gave on Linux with
+  16,000,000-byte bodies on 16, 2 and 1 CPUs (the previous section's last table), and under the
+  test's factor of four. The slow job had 2,716 ms to spare. The bound stays as it is.
+- No call waited for two readings. The slow job read one body. In the fast job the second body was
+  sent at 1,012 ms, after the slowest call had ended at 676 ms.
+- The capacity notice came with the fast job, not the slow one, so in these two jobs it does not
+  mark the slow runner.
+
+Not measured: why one body alone held a call about four times as long on one macOS runner as on
+another, and whether the failing macOS run of 2026-12-02 read two bodies (its job predates the
+lines that would tell).
