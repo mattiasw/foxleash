@@ -15,14 +15,16 @@ import {
   titledTab,
 } from "./harness.ts";
 
-// Seeded besides the first fixture server's site, which sorts before them (http: before https:).
+// Seeded besides the first fixture server's site, which sorts before them (http: before https:);
+// SITE_A read-only.
 const SITE_A = "https://a.example";
 const SITE_B = "https://b.example";
 
-// What the settings page shows: its sites, whether the list and the empty state are visible,
-// the live region's text, and the site of the focused button, or "heading".
+// What the settings page shows: its sites, each row's text, whether the list and the empty state
+// are visible, the live region's text, and the site of the focused button, or "heading".
 const PAGE_STATE = `JSON.stringify({
   sites: [...document.querySelectorAll("#sites button")].map((button) => button.dataset.site),
+  texts: [...document.querySelectorAll("#sites > li > span")].map((span) => span.textContent),
   list: !document.getElementById("sites").hidden,
   empty: !document.getElementById("sites-empty").hidden,
   status: document.getElementById("status").textContent,
@@ -34,6 +36,7 @@ const PAGE_STATE = `JSON.stringify({
 
 interface PageState {
   sites: string[];
+  texts: string[];
   list: boolean;
   empty: boolean;
   status: string;
@@ -57,10 +60,12 @@ describe("sites allowed always, in real Firefox", () => {
       first = await startFixtureServer();
       second = await startFixtureServer();
       firefox = await harness.startFirefox(EXTENSION_DIST);
-      const grant = { grantedAt: new Date().toISOString() };
-      await harness.seedSettings(
-        Object.fromEntries([first.site, SITE_A, SITE_B].map((site) => [`site:${site}`, grant])),
-      );
+      const grantedAt = new Date().toISOString();
+      await harness.seedSettings({
+        [`site:${first.site}`]: { grantedAt },
+        [`site:${SITE_A}`]: { grantedAt, readOnly: true },
+        [`site:${SITE_B}`]: { grantedAt },
+      });
       session = await harness.connect();
       await harness.waitUntilReady(session);
     },
@@ -109,7 +114,14 @@ describe("sites allowed always, in real Firefox", () => {
     assert.equal(shown.url, first.url("/a"));
     const page = await harness.settingsPage();
     const sites = [first.site, SITE_A, SITE_B];
-    await waitForPage(page, { sites, list: true, empty: false, status: "", focus: null });
+    await waitForPage(page, {
+      sites,
+      texts: [first.site, `${SITE_A}: read only`, SITE_B],
+      list: true,
+      empty: false,
+      status: "",
+      focus: null,
+    });
 
     // Neither the second click of a double-click nor a held Enter revokes anything; a held Tab
     // still moves on.
@@ -149,6 +161,7 @@ describe("sites allowed always, in real Firefox", () => {
     const listed = sites.length > 0;
     await waitForPage(page, {
       sites,
+      texts: sites,
       list: listed,
       empty: !listed,
       status: `Revoked ${site}`,

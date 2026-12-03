@@ -245,6 +245,8 @@ export interface SessionAnswers {
   /** The session's number while it runs, as `SiteAccess.number` gives it. */
   number?: number;
   allowed: string[];
+  /** The sites of `allowed` this session may only read, sorted. */
+  readOnly: string[];
   refused: string[];
   closed: number;
   /** The user stopped this session; it holds no answers. */
@@ -544,10 +546,12 @@ export function createSiteAccess<Handle>({
       .map((session) => {
         const state = sessions.get(session);
         const number = numberOf(session);
+        const allowed = [...(state?.allowed ?? [])].sort();
         return {
           session,
           ...(number === undefined ? {} : { number }),
-          allowed: [...(state?.allowed ?? [])].sort(),
+          allowed,
+          readOnly: allowed.filter((site) => state?.readOnly?.has(site) === true),
           refused: [...(state?.refused ?? [])].sort(),
           closed: state?.closed ?? 0,
           stopped: stoppedSessions.has(session),

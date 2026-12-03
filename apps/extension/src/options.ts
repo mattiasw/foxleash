@@ -247,7 +247,7 @@ function render(): void {
       confirmUploads.checked = settings.confirmUploads;
       activityLog.checked = settings.activityLog;
       hold.run("sites", () => {
-        if (current === renders) show(settings.sites);
+        if (current === renders) show(settings.sites, settings.readOnlySites);
       });
     },
     () => {
@@ -275,9 +275,10 @@ function render(): void {
   );
 }
 
-function show(sites: string[]): void {
+function show(sites: string[], readOnlySites: string[]): void {
   const focused = focusedRow(list);
-  list.replaceChildren(...sites.map(siteRow));
+  const readOnly = new Set(readOnlySites);
+  list.replaceChildren(...sites.map((site) => siteRow(site, readOnly.has(site))));
   list.hidden = sites.length === 0;
   empty.hidden = sites.length > 0;
   if (announced(status) === READ_FAILED) announce(status, "");
@@ -294,8 +295,8 @@ function focusedRow(rows: HTMLElement): FocusedRow | undefined {
   return { key, action, index: [...rows.children].indexOf(item) };
 }
 
-function siteRow(site: string): HTMLLIElement {
-  const item = row(site, site, site, [
+function siteRow(site: string, readOnly: boolean): HTMLLIElement {
+  const item = row(readOnly ? `${site}: read only` : site, site, site, [
     { label: "Revoke", action: "revoke", run: () => revoke(site) },
   ]);
   const button = item.querySelector("button");
@@ -491,6 +492,7 @@ function isSessionAnswers(value: unknown): value is SessionAnswers {
     typeof value.session === "string" &&
     typeof value.label === "string" &&
     isStrings(value.allowed) &&
+    isStrings(value.readOnly) &&
     isStrings(value.refused) &&
     typeof value.closed === "number" &&
     typeof value.stopped === "boolean" &&
@@ -529,6 +531,7 @@ function answerRows({
   label,
   number,
   allowed,
+  readOnly,
   refused,
   closed,
   stopped,
@@ -568,7 +571,9 @@ function answerRows({
     );
   const rows = [
     sessionRow,
-    ...allowed.map((site) => siteAnswer(site, "allowed")),
+    ...allowed.map((site) =>
+      siteAnswer(site, readOnly.includes(site) ? "allowed for reading only" : "allowed"),
+    ),
     ...refused.map((site) => siteAnswer(site, "refused")),
   ];
   if (closed > 0) {

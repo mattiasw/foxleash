@@ -2706,6 +2706,7 @@ describe("sessionAnswers", () => {
         session: "s2",
         label: "session with 2 tabs",
         allowed: ["https://a.example", "https://c.example"],
+        readOnly: [],
         refused: ["https://b.example", "https://d.example"],
         closed: 2,
         stopped: false,
@@ -2714,6 +2715,7 @@ describe("sessionAnswers", () => {
         session: "s1",
         label: "session with 1 tab",
         allowed: [],
+        readOnly: [],
         refused: [],
         closed: 1,
         stopped: false,
@@ -2722,6 +2724,7 @@ describe("sessionAnswers", () => {
         session: "s3",
         label: "session with no tabs",
         allowed: [],
+        readOnly: [],
         refused: ["https://e.example"],
         closed: 0,
         stopped: false,
@@ -2736,6 +2739,28 @@ describe("sessionAnswers", () => {
     assert.deepEqual(
       (await access.sessionAnswers()).map((entry) => entry.session),
       ["s2"],
+    );
+  });
+
+  it("lists the sites a session may only read, sorted, and only among its allowed sites", async () => {
+    const { access, sessions } = setup();
+    const a = "https://a.example";
+    const b = "https://b.example";
+    const c = "https://c.example";
+    const d = "https://d.example";
+    sessions.set("s1", {
+      allowed: new Set([c, a, b]),
+      readOnly: new Set([c, a, d]),
+      refused: new Set(),
+      closed: 0,
+    });
+    sessions.set("s2", state(["https://e.example"]));
+    assert.deepEqual(
+      (await access.sessionAnswers()).map(({ session, readOnly }) => [session, readOnly]),
+      [
+        ["s1", ["https://a.example", "https://c.example"]],
+        ["s2", []],
+      ],
     );
   });
 
@@ -2761,11 +2786,13 @@ describe("sessionAnswers", () => {
     const listed = access.sessionAnswers();
     held.closed = 3;
     held.allowed.add("https://a.example");
+    held.readOnly = new Set(["https://a.example"]);
     assert.deepEqual(await listed, [
       {
         session: "s1",
         label: "session with no tabs",
         allowed: [],
+        readOnly: [],
         refused: [],
         closed: 1,
         stopped: false,
@@ -3108,6 +3135,7 @@ describe("messages from the settings page", () => {
         session: "s1",
         label: "session with no tabs",
         allowed: ["https://a.example"],
+        readOnly: [],
         refused: ["https://b.example"],
         closed: 0,
         stopped: false,
@@ -3844,6 +3872,7 @@ describe("admit", () => {
         label: "session 1 with no tabs",
         number: 1,
         allowed: [],
+        readOnly: [],
         refused: [],
         closed: 0,
         stopped: false,
@@ -3853,6 +3882,7 @@ describe("admit", () => {
         label: "session 2 with 1 tab",
         number: 2,
         allowed: ["https://b.example"],
+        readOnly: [],
         refused: [],
         closed: 0,
         stopped: false,
@@ -3861,6 +3891,7 @@ describe("admit", () => {
         session: "s3",
         label: "session with no tabs",
         allowed: ["https://a.example"],
+        readOnly: [],
         refused: [],
         closed: 0,
         stopped: false,
@@ -3880,6 +3911,7 @@ describe("admit", () => {
       label: "session 1 with no tabs",
       number: 1,
       allowed: [],
+      readOnly: [],
       refused: [],
       closed: 0,
       stopped: true,
