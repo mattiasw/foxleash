@@ -19,6 +19,7 @@ export const esbuildOptions: BuildOptions = {
     join(root, "src", "content.ts"),
     join(root, "src", "welcome.ts"),
     join(root, "src", "removed.ts"),
+    join(root, "src", "activity.ts"),
   ],
   outdir: dist,
   entryNames: "[name]",

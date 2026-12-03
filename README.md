@@ -237,14 +237,20 @@ The extension's settings page, in the Firefox add-ons manager, has:
 - each running agent session, numbered in the order it started, with a Stop this session
   button, and the sites you allowed or refused for it and the prompts you closed without an
   answer, each with a Forget button, which makes Foxleash ask again (Foxleash keeps these answers
-  only in memory until the session ends),
+  only in memory until the session ends), and a link to that session's activity,
 - the blocklist, one domain per line,
 - your recipes, which you write, edit and delete there,
 - the setting "Open each agent session in its own window", off by default. When it is on, a
   session's tabs open in a new window beside yours, so the tab selected in your window stays as
   it is,
 - the setting "Show a desktop notification when a question's window stays behind other windows",
-  off until you turn it on, when Firefox asks you to confirm. The notification names no site.
+  off until you turn it on, when Firefox asks you to confirm. The notification names no site,
+- a link to the activity log, a page that lists what each agent session did, newest first:
+  each tool call with its tab and that tab's address without its query, whether it was done,
+  refused or failed, and your answers to its questions, but never what was typed or filled in.
+  It stays in Firefox's memory until Firefox quits, and you can save it as a file or clear it,
+- the setting "Keep a log of what agent sessions do", on by default. Turning it off stops the
+  activity log and clears it.
 
 ### Recipes
 

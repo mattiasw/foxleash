@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Foxleash activity</title>
+    <link rel="stylesheet" href="pages.css">
+  </head>
+  <body>
+    <main>
+      <h1 id="heading" tabindex="-1">Activity of agent sessions</h1>
+      <p>This page lists what each agent session did in Firefox, newest first: each tool call with
+        its tab, the address of that tab without its query, and whether it was done, refused or
+        failed, and when sessions started and ended and how you answered their questions. It never
+        lists what was typed, the values filled in, page text other than the name of an element the
+        agent acted on, or file names. The list stays in Firefox's memory, at most the newest 2,000
+        entries, until Firefox quits or Foxleash is updated or reloaded. This page updates by
+        itself.</p>
+      <p id="filter" hidden><span id="filter-text"></span>
+        <a href="activity.html">Show every session</a></p>
+      <div class="actions">
+        <button type="button" id="save">Save as JSON</button>
+        <button type="button" id="clear">Clear</button>
+      </div>
+      <fieldset id="clear-confirm" hidden>
+        <legend>Clear every entry of the activity log? This cannot be undone.</legend>
+        <div class="actions">
+          <button type="button" id="clear-yes">Clear the log</button>
+          <button type="button" id="clear-no">Keep the log</button>
+        </div>
+      </fieldset>
+      <p id="status" role="status" aria-live="polite"></p>
+      <p id="empty">No activity is listed. This page updates by itself. Nothing is recorded while
+        the activity log is off on the settings page.</p>
+      <ul id="entries"></ul>
+    </main>
+    <script src="activity.js"></script>
+  </body>
+</html>

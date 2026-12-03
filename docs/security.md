@@ -450,6 +450,47 @@ Exceptions:
   allowed only for that session, may ask again about sites you refused, and again has three refused
   or closed prompts before it stops asking.
 
+## The activity log
+
+The activity log is a page of the extension, linked from the settings page and from each running
+session there, that lists what each agent session did, newest first. It is a record for you, not
+a safeguard: it restricts nothing an agent can do.
+
+What an entry holds: the time, the session's number as the settings page shows it, and what
+happened. For a tool call, that is the tool, the tab, the tab's address reduced to its site and
+path, whether the call was done, refused (with a fixed sentence saying why) or failed (with its
+error code), and a short description such as `typed 12 characters into textbox "Search"` or
+`filled 3 fields`. Also listed are the start and end of each session, your Stop this session,
+and your answers to its site questions: allowed for this session, allowed always, refused, or
+closed without an answer.
+
+What an entry never holds: what was typed, the values filled into a form, page text other than
+the name of an element the agent acted on, file contents or file names, the text or selector a
+wait looks for, the text or role a page search looks for, a download's file name, a recipe's name,
+an error's message, or the session's id. An address keeps no user name, password, query or
+fragment, at most 500 characters of it are kept, and it is recorded only for a tab in the
+session's own tab group. Some sites put a token in the path itself, such as in a link that resets
+a password, and the log keeps that path. For an address that is not a web page, only its scheme is
+kept, such as `file:`.
+
+An element is named by its role and its name as the page gives them, so a page that repeats in an
+element's name what was typed or filled in elsewhere, or the name of a file uploaded, such as on a
+button that removes the file, can put it there. The entry for typing drops
+the element's name when the name holds the typed text, or 8 of its characters in a row, ignoring
+case, spacing and punctuation, and when the name comes from the element's own text; an entry for
+an upload names no element at all, since a drop area can show the names of the files dropped on
+it.
+
+Where it lives: in Firefox's session storage, which stays in memory, at most the newest 2,000
+entries. It is gone when Firefox quits or Foxleash is updated or reloaded. An agent that makes many
+calls pushes older entries out. The log never goes to the agent or to the Foxleash program: no tool
+reads it or clears it.
+
+What you can do with it: **Save as JSON** writes the entries the page shows to a file, as Firefox
+saves a download: into your download folder, or where you choose when Firefox asks. **Clear**
+deletes every entry, after you confirm. The setting "Keep a log of what agent
+sessions do" on the settings page is on by default; turning it off stops the log and clears it.
+
 ## Untrusted page content
 
 Tool results mark page content as untrusted, and the agent is told not to follow instructions

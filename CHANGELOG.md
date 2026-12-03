@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- An activity log page lists what each agent session did, newest first and as it happens: each
+  tool call with its tab, that tab's address without its query and whether it was done, refused or
+  failed, and when sessions started, stopped and ended and how you answered their questions. It
+  never keeps what was typed or filled in, and stays in Firefox's memory until Firefox quits. Open
+  it from the settings page, or from a running session there to see only that session; save it as
+  a JSON file or clear it there. The new setting "Keep a log of what agent sessions do" turns it
+  off.
+
 ## [0.9.1] - 2026-12-02
 
 ### Fixed

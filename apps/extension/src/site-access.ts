@@ -166,6 +166,11 @@ export interface SiteAccess {
    * running until it ends, and again after an `admit`, which records it before refusing it.
    */
   running(session: string): boolean;
+  /**
+   * The running session's number, as its label on the settings page shows it, given at its first
+   * `admit`; undefined from its `endSession` on.
+   */
+  number(session: string): number | undefined;
   /** Each running session, and any other that holds answers, with its answers, sites sorted. */
   sessionAnswers(): Promise<SessionAnswers[]>;
   /** What the session may do with each site, as stored and granted now. Changes nothing. */
@@ -216,13 +221,26 @@ export interface SiteAccess {
    * reaches every session: storage changes tell the others.
    */
   onGrant(listener: (session: string, site: string) => void): void;
+  /**
+   * Calls `listener` each time the user answers a site question of the session, and once more for
+   * the http site's https twin when the answer allowed it too, or when a question the session's
+   * budget counts is closed without an answer (`"closed"`). An "always" whose question was closed
+   * while the answer was saved is reported too, as the grant stays. Synchronously, in the order
+   * added. It only observes: nothing it does changes what is granted or refused.
+   */
+  onAnswer(listener: (session: string, site: string, answer: SiteAnswer) => void): void;
 }
+
+/** The user's answer to a site question, or `"closed"` for one closed without an answer. */
+export type SiteAnswer = "once" | "always" | "no" | "closed";
 
 /** What the settings page lists for one session. */
 export interface SessionAnswers {
   session: string;
   /** The session as the user can recognize it: by the tabs in its group. */
   label: string;
+  /** The session's number while it runs, as `SiteAccess.number` gives it. */
+  number?: number;
   allowed: string[];
   refused: string[];
   closed: number;
@@ -299,6 +317,7 @@ export function createSiteAccess<Handle>({
   const grants = new Set<(session: string, site: string) => void>();
   const stops = new Set<(session: string) => void>();
   const runningChanges = new Set<(session: string) => void>();
+  const answers = new Set<(session: string, site: string, answer: SiteAnswer) => void>();
   // Sessions the user stopped, for the background page's life: `endSession` keeps them.
   const stoppedSessions = new Set<string>();
   // Each running session's number, given at its first `admit`.
@@ -346,6 +365,7 @@ export function createSiteAccess<Handle>({
     stop,
     stopped: isStopped,
     running: isRunning,
+    number: numberOf,
     sessionAnswers,
     siteStates,
     allowForSession,
@@ -355,6 +375,7 @@ export function createSiteAccess<Handle>({
     onStop,
     onRunningChange,
     onGrant,
+    onAnswer,
   };
 
   async function view(session: string): Promise<SiteView> {
@@ -495,6 +516,10 @@ export function createSiteAccess<Handle>({
     return runningSessions.has(session);
   }
 
+  function numberOf(session: string): number | undefined {
+    return runningSessions.get(session);
+  }
+
   function generationOf(session: string): number {
     return generations.get(session) ?? 0;
   }
@@ -505,8 +530,10 @@ export function createSiteAccess<Handle>({
     const held = [...ids]
       .map((session) => {
         const state = sessions.get(session);
+        const number = numberOf(session);
         return {
           session,
+          ...(number === undefined ? {} : { number }),
           allowed: [...(state?.allowed ?? [])].sort(),
           refused: [...(state?.refused ?? [])].sort(),
           closed: state?.closed ?? 0,
@@ -612,9 +639,20 @@ export function createSiteAccess<Handle>({
     for (const listener of grants) listener(session, site);
   }
 
+  function onAnswer(listener: (session: string, site: string, answer: SiteAnswer) => void): void {
+    answers.add(listener);
+  }
+
+  /** Tells the answer listeners about the prompt's site, then about `twin` when given. */
+  function answerGiven(prompt: Prompt<Handle>, given: SiteAnswer, twin?: string): void {
+    for (const site of twin === undefined ? [prompt.site] : [prompt.site, twin]) {
+      for (const listener of answers) listener(prompt.session, site, given);
+    }
+  }
+
   async function labelOf(session: string): Promise<string> {
     // Read before the awaits: the session may end while its tabs are counted.
-    const number = runningSessions.get(session);
+    const number = numberOf(session);
     const name = number === undefined ? "session" : `session ${number}`;
     const group = await groups.groupOf(session);
     const tabs =
@@ -973,8 +1011,11 @@ export function createSiteAccess<Handle>({
         return;
       }
       // Dropped while saving: the grant stays, as it was the user's click.
-      if (prompts.get(prompt.session) !== prompt) return;
-      settle(prompt, given);
+      if (prompts.get(prompt.session) !== prompt) {
+        answerGiven(prompt, given, storeTwin ? twin : undefined);
+        return;
+      }
+      settle(prompt, given, storeTwin ? twin : undefined);
       grantedSite(prompt.session, prompt.site);
       if (twinState === "askable" && twin !== undefined) grantedSite(prompt.session, twin);
     } else {
@@ -983,13 +1024,14 @@ export function createSiteAccess<Handle>({
       allowed.add(prompt.site);
       const twinGranted = twinState === "askable" && twin !== undefined;
       if (twinGranted) allowed.add(twin);
-      settle(prompt, given);
+      settle(prompt, given, twinGranted ? twin : undefined);
       if (fresh) grantedSite(prompt.session, prompt.site);
       if (twinGranted) grantedSite(prompt.session, twin);
     }
   }
 
-  function settle(prompt: Prompt<Handle>, given: Answer): void {
+  /** Ends the prompt with the user's answer; `twin` is the https site the answer allowed too. */
+  function settle(prompt: Prompt<Handle>, given: Answer, twin?: string): void {
     prompts.delete(prompt.session);
     notices?.clear(prompt.tabId);
     const { session, promptUrl, url } = prompt;
@@ -1013,6 +1055,7 @@ export function createSiteAccess<Handle>({
         late: waiter === undefined,
       });
     }
+    answerGiven(prompt, given, twin);
   }
 
   /**
@@ -1023,7 +1066,8 @@ export function createSiteAccess<Handle>({
     if (prompts.get(prompt.session) !== prompt) return;
     prompts.delete(prompt.session);
     notices?.clear(prompt.tabId);
-    if (counted && prompt.seen && !prompt.answering) stateOf(prompt.session).closed += 1;
+    const charged = counted && prompt.seen && !prompt.answering;
+    if (charged) stateOf(prompt.session).closed += 1;
     stopWaiting(prompt)?.reject(
       error ??
         new ToolError(
@@ -1032,6 +1076,7 @@ export function createSiteAccess<Handle>({
         ),
     );
     if (prompt.port !== undefined) post(prompt.port, { type: "ended" });
+    if (charged) answerGiven(prompt, "closed");
   }
 
   function promptsIn(tabId: number): Prompt<Handle>[] {

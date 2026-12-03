@@ -28,6 +28,7 @@ import {
   readSettings,
   revokeSite,
   type SettingsBrowser,
+  saveActivityLog,
   saveBlocklist,
   saveSessionWindow,
 } from "./settings.ts";
@@ -49,6 +50,7 @@ const READ_FAILED = "Could not read Foxleash's settings.";
 const ANSWERS_FAILED = "Could not read the answers of running sessions.";
 const RECIPES_READ_FAILED = "Could not read the recipes.";
 const RECIPE_FIELDS = ["name", "description", "sites", "steps"] as const;
+const LINK_TEXT = "Show activity";
 
 interface AnswerRow {
   key: string;
@@ -56,6 +58,14 @@ interface AnswerRow {
   /** Follows each button's label in its accessible name. */
   name: string;
   actions: RowAction[];
+  /** A link to the session's activity, after the row's text. */
+  link?: RowLink;
+}
+
+/** A link whose text is LINK_TEXT, which its accessible name starts with, followed by `name`. */
+interface RowLink {
+  href: string;
+  name: string;
 }
 
 /** One button of a row; its accessible name is `label` followed by the row's name. */
@@ -87,6 +97,8 @@ const sessionWindow = input("session-window");
 const sessionWindowStatus = element("session-window-status");
 const notificationSetting = input("notification-setting");
 const notificationSettingStatus = element("notification-setting-status");
+const activityLog = input("activity-log");
+const activityLogStatus = element("activity-log-status");
 const recipeList = element("recipes");
 const recipesEmpty = element("recipes-empty");
 const recipesStatus = element("recipes-status");
@@ -187,6 +199,7 @@ fillBlocklist("");
 element("blocklist-save").addEventListener("click", save);
 element("blocklist-default").addEventListener("click", fillDefault);
 sessionWindow.addEventListener("change", saveWindowSetting);
+activityLog.addEventListener("change", saveActivityLogSetting);
 recipeAdd.addEventListener("click", () => openEditor(undefined));
 element("recipe-save").addEventListener("click", saveEditor);
 element("recipe-cancel").addEventListener("click", cancelEditor);
@@ -227,6 +240,7 @@ function render(): void {
       if (current !== renders) return;
       // Not held: the checkbox moves no button, and a held value would undo a click on it.
       sessionWindow.checked = settings.sessionWindow;
+      activityLog.checked = settings.activityLog;
       hold.run("sites", () => {
         if (current === renders) show(settings.sites);
       });
@@ -284,10 +298,18 @@ function siteRow(site: string): HTMLLIElement {
   return item;
 }
 
-function row(text: string, name: string, key: string, actions: RowAction[]): HTMLLIElement {
+function row(
+  text: string,
+  name: string,
+  key: string,
+  actions: RowAction[],
+  link?: RowLink,
+): HTMLLIElement {
   const item = document.createElement("li");
   const span = document.createElement("span");
   span.textContent = text;
+  item.append(span);
+  if (link !== undefined) item.append(linkOf(link));
   const buttons = document.createElement("div");
   buttons.className = "actions";
   for (const { label, action, run } of actions) {
@@ -306,8 +328,19 @@ function row(text: string, name: string, key: string, actions: RowAction[]): HTM
     ignoreHeldEnter(button);
     buttons.append(button);
   }
-  item.append(span, buttons);
+  item.append(buttons);
   return item;
+}
+
+/** Opens in a tab of its own: shown inline in the add-ons manager, this page would be replaced. */
+function linkOf({ href, name }: RowLink): HTMLAnchorElement {
+  const anchor = document.createElement("a");
+  anchor.target = "_blank";
+  anchor.rel = "noopener";
+  anchor.href = href;
+  anchor.textContent = LINK_TEXT;
+  anchor.setAttribute("aria-label", `${LINK_TEXT} ${name}`);
+  return anchor;
 }
 
 function ignoreHeldEnter(button: HTMLElement): void {
@@ -455,7 +488,9 @@ function isSessionAnswers(value: unknown): value is SessionAnswers {
     isStrings(value.allowed) &&
     isStrings(value.refused) &&
     typeof value.closed === "number" &&
-    typeof value.stopped === "boolean"
+    typeof value.stopped === "boolean" &&
+    (value.number === undefined ||
+      (typeof value.number === "number" && Number.isSafeInteger(value.number) && value.number > 0))
   );
 }
 
@@ -469,7 +504,7 @@ function showAnswers(held: SessionAnswers[]): void {
   if (announced(answersStatus) === ANSWERS_FAILED) announce(answersStatus, "");
   sessionLabels = new Map(held.map(({ session, label }) => [session, label]));
   const rows = held.flatMap(answerRows);
-  const shown = JSON.stringify(rows.map(({ key, text }) => [key, text]));
+  const shown = JSON.stringify(rows.map(({ key, text, link }) => [key, text, link?.href]));
   // Unchanged rows need no update, nor a focus move.
   if (shown === shownAnswers) return;
   shownAnswers = shown;
@@ -487,11 +522,16 @@ function showAnswers(held: SessionAnswers[]): void {
 function answerRows({
   session,
   label,
+  number,
   allowed,
   refused,
   closed,
   stopped,
 }: SessionAnswers): AnswerRow[] {
+  const link: Pick<AnswerRow, "link"> =
+    number === undefined
+      ? {}
+      : { link: { href: `activity.html?session=${number}`, name: `(${label})` } };
   if (stopped) {
     // No site is "stopped", as none is "closed": the key differs from the running session's row.
     return [
@@ -500,6 +540,7 @@ function answerRows({
         text: `Agent ${label}, stopped`,
         name: "",
         actions: [],
+        ...link,
       },
     ];
   }
@@ -508,6 +549,7 @@ function answerRows({
     text: `Agent ${label}`,
     name: `(${label})`,
     actions: [{ label: "Stop this session", action: "stop", run: () => stop(session, label) }],
+    ...link,
   };
   const answerRow = (key: string, text: string, forgetting: () => void): AnswerRow => ({
     key,
@@ -580,10 +622,10 @@ function updateAnswerRows(rows: AnswerRow[]): void {
     else item.remove();
   }
   let next = answers.firstElementChild;
-  for (const { key, text, name, actions } of rows) {
+  for (const { key, text, name, actions, link } of rows) {
     let item = kept.get(key);
     if (item === undefined) {
-      const created = row(text, name, key, actions);
+      const created = row(text, name, key, actions, link);
       created.dataset.key = key;
       item = created;
     } else {
@@ -591,6 +633,18 @@ function updateAnswerRows(rows: AnswerRow[]): void {
       // A kept button's handler acts on the session and site its key names, not on the text.
       const span = item.querySelector("span");
       if (span !== null && span.textContent !== text) span.textContent = text;
+      // A session that ended and came back with its id keeps its row, under a new number.
+      const anchor = item.querySelector("a");
+      if (link === undefined) anchor?.remove();
+      else if (anchor === null) span?.after(linkOf(link));
+      else {
+        // In place, so a focused link keeps focus.
+        if (anchor.getAttribute("href") !== link.href) anchor.setAttribute("href", link.href);
+        const accessible = `${LINK_TEXT} ${link.name}`;
+        if (anchor.getAttribute("aria-label") !== accessible) {
+          anchor.setAttribute("aria-label", accessible);
+        }
+      }
       for (const button of item.querySelectorAll("button")) {
         const accessible = `${button.textContent} ${name}`;
         if (button.getAttribute("aria-label") !== accessible) {
@@ -616,6 +670,23 @@ function saveWindowSetting(): void {
     () => {
       sessionWindow.checked = !on;
       announce(sessionWindowStatus, "Could not save the setting.");
+    },
+  );
+}
+
+function saveActivityLogSetting(): void {
+  const on = activityLog.checked;
+  saveActivityLog(browser, on).then(
+    () =>
+      announce(
+        activityLogStatus,
+        on
+          ? "Saved. Foxleash keeps a log of what agent sessions do."
+          : "Saved. Foxleash keeps no activity log, and cleared it.",
+      ),
+    () => {
+      activityLog.checked = !on;
+      announce(activityLogStatus, "Could not save the setting.");
     },
   );
 }

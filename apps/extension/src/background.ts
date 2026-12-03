@@ -1,4 +1,5 @@
 import { createActSettle } from "./act-settle.ts";
+import { createActivityLog } from "./activity-log.ts";
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { createConnection } from "./connection.ts";
 import { createConsoleRecording } from "./console-recording.ts";
@@ -55,6 +56,7 @@ access.onStop((session) => {
   void indicator.refreshSession(session);
 });
 access.onRunningChange((session) => void indicator.refreshSession(session));
+const activity = createActivityLog({ browser, access, groups, timers, now: () => Date.now() });
 const recordings = createConsoleRecording({
   browser,
   groups,
@@ -111,9 +113,10 @@ const handleRequest = createHandlers({
   views,
   now: () => Date.now(),
 });
+const logged = activity.wrap(handleRequest);
 const connection = createConnection({
   browser,
-  handleRequest: (request, protocol) => answerAs(protocol, request, handleRequest),
+  handleRequest: (request, protocol) => answerAs(protocol, request, logged),
   endSession: (session) => {
     access.endSession(session);
     uploads.endSession(session);

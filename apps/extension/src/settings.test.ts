@@ -3,6 +3,8 @@ import { describe, it, type TestContext } from "node:test";
 import { DEFAULT_BLOCKLIST } from "./default-blocklist.ts";
 import { createFakeBrowser } from "./fake-browser.ts";
 import {
+  ACTIVITY_LOG_KEY,
+  activityLogOn,
   effectiveBlocklist,
   grantSite,
   onSettingsChanged,
@@ -10,6 +12,7 @@ import {
   revokeSite,
   SESSION_GROUPS_KEY,
   SITE_KEY_PREFIX,
+  saveActivityLog,
   saveBlocklist,
   saveSessionWindow,
   TAG_MARK_KEY,
@@ -31,6 +34,7 @@ describe("readSettings", () => {
       sites: ["http://127.0.0.1:4567", "https://a.example", "https://b.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(
       get.mock.calls.map((call) => call.arguments),
@@ -45,6 +49,7 @@ describe("readSettings", () => {
       sites: [],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
   });
 
@@ -74,6 +79,7 @@ describe("readSettings", () => {
       sites: ["https://kept.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(
       warnings(),
@@ -90,6 +96,7 @@ describe("readSettings", () => {
       sites: ["https://__proto__"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(warnings(), [{ event: "ignored_setting", key: "__proto__" }]);
   });
@@ -113,6 +120,7 @@ describe("readSettings", () => {
       sites: ["https://a.example"],
       blocklist: ["paypal.com"],
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(warnings(), []);
   });
@@ -128,7 +136,12 @@ describe("readSettings", () => {
     const settings = await readSettings(fake.browser).finally(() => {
       delete prototype.grantedAt;
     });
-    assert.deepEqual(settings, { sites: [], blocklist: undefined, sessionWindow: false });
+    assert.deepEqual(settings, {
+      sites: [],
+      blocklist: undefined,
+      sessionWindow: false,
+      activityLog: true,
+    });
     assert.deepEqual(warnings(), [{ event: "ignored_setting", key: "site:https://a.example" }]);
   });
 
@@ -142,6 +155,7 @@ describe("readSettings", () => {
       sites: ["https://a.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(TAG_MARK_KEY, "tagMark");
@@ -157,6 +171,7 @@ describe("readSettings", () => {
       sites: ["https://a.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(TEMPORARY_WARNING_KEY, "temporaryWarning");
@@ -172,6 +187,7 @@ describe("readSettings", () => {
       sites: ["https://a.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(SESSION_GROUPS_KEY, "sessionGroups");
@@ -224,6 +240,7 @@ describe("the stored blocklist", () => {
       sites: ["https://a.example"],
       blocklist: ["paypal.com"],
       sessionWindow: false,
+      activityLog: true,
     });
     assert.deepEqual(effectiveBlocklist(settings), ["paypal.com"]);
     assert.deepEqual(warnings(), []);
@@ -341,6 +358,7 @@ describe("grantSite and revokeSite", () => {
       sites: ["https://b.example"],
       blocklist: undefined,
       sessionWindow: false,
+      activityLog: true,
     });
   });
 
@@ -441,7 +459,65 @@ describe("saveSessionWindow", () => {
   });
 });
 
+describe("the activity log setting", () => {
+  it("is on with no key, off with false, and on with a warning for any other value", async (t) => {
+    const { fake, warnings } = setup(t);
+    assert.equal((await readSettings(fake.browser)).activityLog, true);
+    await fake.browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });
+    assert.equal((await readSettings(fake.browser)).activityLog, false);
+    assert.deepEqual(warnings(), []);
+    for (const value of [true, "no", 0, null]) {
+      await fake.browser.storage.local.set({ [ACTIVITY_LOG_KEY]: value });
+      assert.equal((await readSettings(fake.browser)).activityLog, true);
+    }
+    assert.deepEqual(
+      warnings(),
+      [1, 2, 3, 4].map(() => ({ event: "ignored_setting", key: ACTIVITY_LOG_KEY })),
+    );
+  });
+
+  it("reads a value with activityLogOn, warning only for a value that is neither false nor absent", (t) => {
+    const { warnings } = setup(t);
+    assert.equal(activityLogOn(undefined), true);
+    assert.equal(activityLogOn(false), false);
+    assert.deepEqual(warnings(), []);
+    assert.equal(activityLogOn("false"), true);
+    assert.deepEqual(warnings(), [{ event: "ignored_setting", key: ACTIVITY_LOG_KEY }]);
+  });
+
+  it("stores off as false and on as no key", async (t) => {
+    const { fake } = setup(t);
+    await fake.browser.storage.local.set({ "site:https://a.example": GRANT });
+    await saveActivityLog(fake.browser, false);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {
+      "site:https://a.example": GRANT,
+      [ACTIVITY_LOG_KEY]: false,
+    });
+    await saveActivityLog(fake.browser, true);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {
+      "site:https://a.example": GRANT,
+    });
+  });
+});
+
 describe("onSettingsChanged", () => {
+  it("does not call the listener for a change of only the activity log setting", async (t) => {
+    const { fake } = setup(t);
+    let calls = 0;
+    onSettingsChanged(fake.browser, () => {
+      calls += 1;
+    });
+    await saveActivityLog(fake.browser, false);
+    await saveActivityLog(fake.browser, true);
+    await fake.browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false, [TAG_MARK_KEY]: 1 });
+    assert.equal(calls, 0);
+    await fake.browser.storage.local.set({
+      [ACTIVITY_LOG_KEY]: false,
+      "site:https://a.example": GRANT,
+    });
+    assert.equal(calls, 1);
+  });
+
   it("calls the listener for every change to local storage", async (t) => {
     const { fake } = setup(t);
     let calls = 0;

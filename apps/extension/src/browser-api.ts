@@ -109,7 +109,15 @@ export interface BrowserApi {
   };
   storage: {
     local: {
-      get(keys: null): Promise<Record<string, unknown>>;
+      /** `null` reads every key; a key reads only that one, when it is stored. */
+      get(keys: null | string): Promise<Record<string, unknown>>;
+      set(items: Record<string, unknown>): Promise<void>;
+      remove(keys: string): Promise<void>;
+    };
+    /** Kept in memory until Firefox quits or the add-on is reloaded or updated. */
+    session: {
+      /** `null` reads every key; a key reads only that one, when it is stored. */
+      get(keys: null | string): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
       remove(keys: string): Promise<void>;
     };

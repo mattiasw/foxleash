@@ -8,6 +8,10 @@ apps/extension/lint.ts
 apps/extension/manifest.json
 apps/extension/package.json
 apps/extension/src/act-settle.ts
+apps/extension/src/activity-log.ts
+apps/extension/src/activity-rows.ts
+apps/extension/src/activity.html
+apps/extension/src/activity.ts
 apps/extension/src/all-sites.ts
 apps/extension/src/approve.html
 apps/extension/src/approve.ts

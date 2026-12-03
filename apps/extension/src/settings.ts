@@ -21,6 +21,9 @@ export const SESSION_GROUPS_KEY = "sessionGroups";
 /** Set once the release build, loaded as a temporary add-on, opened its welcome page; not a setting. */
 export const TEMPORARY_WARNING_KEY = "temporaryWarning";
 
+/** The activity log setting: only off is stored, as `false`. */
+export const ACTIVITY_LOG_KEY = "activityLog";
+
 const BLOCKLIST_KEY = "blocklist";
 const SESSION_WINDOW_KEY = "sessionWindow";
 
@@ -33,17 +36,20 @@ export interface Settings {
   blocklist: string[] | undefined;
   /** Whether each agent session opens in its own window; false unless `true` is stored. */
   sessionWindow: boolean;
+  /** Whether Foxleash keeps the activity log; true unless `false` is stored. */
+  activityLog: boolean;
 }
 
 /**
- * Reads the site grants, the blocklist and the session window setting, ignoring recipes, and
- * ignoring (and warning about) every other key and every malformed one.
+ * Reads the site grants, the blocklist and the session window and activity log settings,
+ * ignoring recipes, and ignoring (and warning about) every other key and every malformed one.
  */
 export async function readSettings(browser: SettingsBrowser): Promise<Settings> {
   const items = await browser.storage.local.get(null);
   const sites: string[] = [];
   let blocklist: string[] | undefined;
   let sessionWindow = false;
+  let activityLog = true;
   for (const key of Object.keys(items)) {
     if (key === BLOCKLIST_KEY) {
       blocklist = storedBlocklist(items[key]);
@@ -52,6 +58,10 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
     if (key === SESSION_WINDOW_KEY) {
       sessionWindow = items[key] === true;
       if (!sessionWindow) warn({ event: "ignored_setting", key });
+      continue;
+    }
+    if (key === ACTIVITY_LOG_KEY) {
+      activityLog = activityLogOn(items[key]);
       continue;
     }
     if (
@@ -66,7 +76,14 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
     if (site === undefined) warn({ event: "ignored_setting", key });
     else sites.push(site);
   }
-  return { sites: sites.sort(), blocklist, sessionWindow };
+  return { sites: sites.sort(), blocklist, sessionWindow, activityLog };
+}
+
+/** The activity log setting's stored value read: only `false` is off; any other value warns. */
+export function activityLogOn(value: unknown): boolean {
+  if (value === false) return false;
+  if (value !== undefined) warn({ event: "ignored_setting", key: ACTIVITY_LOG_KEY });
+  return true;
 }
 
 /** The user's blocklist when one is stored, else the built-in one. */
@@ -108,14 +125,25 @@ export function saveSessionWindow(browser: SettingsBrowser, on: boolean): Promis
   return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });
 }
 
-/** Calls `listener` whenever the stored settings change. */
+/** Stores the activity log setting; on is stored as no key. */
+export function saveActivityLog(browser: SettingsBrowser, on: boolean): Promise<void> {
+  if (on) return browser.storage.local.remove(ACTIVITY_LOG_KEY);
+  return browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });
+}
+
+/**
+ * Calls `listener` whenever the stored settings change, except for a change of only the tag
+ * mark, the remembered groups or the activity log setting, none of which narrows access.
+ */
 export function onSettingsChanged(browser: SettingsBrowser, listener: () => void): void {
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
     const keys = Object.keys(changes);
     if (
       keys.length > 0 &&
-      keys.every((key) => key === TAG_MARK_KEY || key === SESSION_GROUPS_KEY)
+      keys.every(
+        (key) => key === TAG_MARK_KEY || key === SESSION_GROUPS_KEY || key === ACTIVITY_LOG_KEY,
+      )
     ) {
       return;
     }

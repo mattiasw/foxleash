@@ -180,6 +180,21 @@ h3,
   background: color-mix(in srgb, green 20%, Canvas);
 }
 
+#entries li {
+  display: block;
+}
+
+#entries time {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+#clear-confirm {
+  border: 1px solid CanvasText;
+  padding: 0 1rem 1rem;
+  margin-block: 1rem;
+}
+
 #removals li {
   display: block;
 }

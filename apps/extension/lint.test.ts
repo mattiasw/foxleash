@@ -354,6 +354,7 @@ describe("the extension's source", () => {
 
   test("stores only what the listing says it keeps", async () => {
     assert.deepEqual(await sourceLines(STORAGE_WRITE), [
+      "activity-log.ts: ? browser.storage.session.set({ [ACTIVITY_KEY]: [...entries] })",
       "first-run.ts: await browser.storage.local.set({ [TEMPORARY_WARNING_KEY]: true });",
       "page-scripts.ts: await logged(browser.storage.local.set({ [TAG_MARK_KEY]: next }));",
       "propose.ts: sessionStorage.setItem(id, JSON.stringify({ fields: edits, shown: token }));",
@@ -362,6 +363,7 @@ describe("the extension's source", () => {
       "settings.ts: return browser.storage.local.set(",
       "settings.ts: return browser.storage.local.set({ [BLOCKLIST_KEY]: [...patterns] });",
       "settings.ts: return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });",
+      "settings.ts: return browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });",
     ]);
   });
 

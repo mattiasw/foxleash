@@ -736,37 +736,22 @@ export function createFakeBrowser(): FakeBrowser {
       update: async (groupId, properties) => ({ ...Object.assign(groupOf(groupId), properties) }),
     },
     storage: {
-      local: {
-        get: async () => {
-          if (failGet) {
-            failGet = false;
-            throw new Error("Storage cannot be read");
-          }
-          return Object.fromEntries(
-            [...stored].map(([key, value]) => [key, structuredClone(value)]),
-          );
+      local: storageArea(stored, "local", {
+        failGet: () => {
+          const fail = failGet;
+          failGet = false;
+          return fail;
         },
-        set: async (items) => {
-          if (failSet) {
-            failSet = false;
-            throw new Error("Storage is full");
-          }
-          const changes = new Map<string, StorageChange>();
-          for (const [key, value] of Object.entries(items)) {
-            const change: StorageChange = { newValue: structuredClone(value) };
-            if (stored.has(key)) change.oldValue = stored.get(key);
-            stored.set(key, change.newValue);
-            changes.set(key, change);
-          }
-          emitStorage(Object.fromEntries(changes), "local");
+        failSet: () => {
+          const fail = failSet;
+          failSet = false;
+          return fail;
         },
-        remove: async (key) => {
-          if (!stored.has(key)) return;
-          const oldValue = stored.get(key);
-          stored.delete(key);
-          emitStorage(Object.fromEntries([[key, { oldValue }]]), "local");
-        },
-      },
+      }),
+      session: storageArea(new Map(), "session", {
+        failGet: () => false,
+        failSet: () => false,
+      }),
       onChanged: onStorageChanged,
     },
     management: {
@@ -1257,6 +1242,41 @@ export function createFakeBrowser(): FakeBrowser {
 
   function emitStorage(changes: Record<string, StorageChange>, areaName: string): void {
     for (const listener of [...onStorageChanged.listeners]) listener(changes, areaName);
+  }
+
+  /** One storage area over `items`; `fail` says whether this read or write fails, once. */
+  function storageArea(
+    items: Map<string, unknown>,
+    areaName: string,
+    fail: { failGet: () => boolean; failSet: () => boolean },
+  ): BrowserApi["storage"]["local"] {
+    return {
+      get: async (keys) => {
+        if (fail.failGet()) throw new Error("Storage cannot be read");
+        return Object.fromEntries(
+          [...items]
+            .filter(([key]) => keys === null || key === keys)
+            .map(([key, value]) => [key, structuredClone(value)]),
+        );
+      },
+      set: async (values) => {
+        if (fail.failSet()) throw new Error("Storage is full");
+        const changes = new Map<string, StorageChange>();
+        for (const [key, value] of Object.entries(values)) {
+          const change: StorageChange = { newValue: structuredClone(value) };
+          if (items.has(key)) change.oldValue = items.get(key);
+          items.set(key, change.newValue);
+          changes.set(key, change);
+        }
+        emitStorage(Object.fromEntries(changes), areaName);
+      },
+      remove: async (key) => {
+        if (!items.has(key)) return;
+        const oldValue = items.get(key);
+        items.delete(key);
+        emitStorage(Object.fromEntries([[key, { oldValue }]]), areaName);
+      },
+    };
   }
 
   function connectNative(): Port {

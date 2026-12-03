@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Permissions } from "./browser-api.ts";
+import type { Permissions, StorageChange } from "./browser-api.ts";
 import { createFakeBrowser, type FakeBrowser } from "./fake-browser.ts";
 
 describe("the fake's API permissions", () => {
@@ -54,6 +54,53 @@ describe("the fake's notifications", () => {
     assert.equal(await notifications.clear("b"), false);
     assert.deepEqual(fake.notificationsCreated, [{ id: "a", options }]);
     assert.deepEqual(fake.notificationsCleared, ["a", "a", "b"]);
+  });
+});
+
+describe("the fake's storage", () => {
+  it("keeps session storage apart from local storage, firing onChanged with its area", async () => {
+    const { fake } = setup();
+    const { local, session } = fake.browser.storage;
+    const changes: [string, Record<string, StorageChange>][] = [];
+    fake.browser.storage.onChanged.addListener((changed, areaName) =>
+      changes.push([areaName, changed]),
+    );
+    await session.set({ a: [1], b: "x" });
+    await local.set({ a: "local" });
+    assert.deepEqual(await session.get(null), { a: [1], b: "x" });
+    assert.deepEqual(await session.get("a"), { a: [1] });
+    assert.deepEqual(await session.get("c"), {});
+    assert.deepEqual(await local.get(null), { a: "local" });
+    assert.deepEqual(await local.get("a"), { a: "local" });
+    assert.deepEqual(await local.get("b"), {});
+
+    const read = await session.get("a");
+    const value = read.a;
+    assert.ok(Array.isArray(value));
+    value.push(2);
+    assert.deepEqual(await session.get("a"), { a: [1] });
+
+    await session.set({ a: [3] });
+    await session.remove("b");
+    await session.remove("b");
+    assert.deepEqual(await session.get(null), { a: [3] });
+    assert.deepEqual(changes, [
+      ["session", { a: { newValue: [1] }, b: { newValue: "x" } }],
+      ["local", { a: { newValue: "local" } }],
+      ["session", { a: { oldValue: [1], newValue: [3] } }],
+      ["session", { b: { oldValue: "x" } }],
+    ]);
+  });
+
+  it("fails the next local read and write once", async () => {
+    const { fake } = setup();
+    fake.failNextGet();
+    await assert.rejects(fake.browser.storage.local.get(null), /cannot be read/);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {});
+    fake.failNextSet();
+    await assert.rejects(fake.browser.storage.local.set({ a: 1 }), /full/);
+    await fake.browser.storage.local.set({ a: 1 });
+    assert.deepEqual(await fake.browser.storage.local.get(null), { a: 1 });
   });
 });
 

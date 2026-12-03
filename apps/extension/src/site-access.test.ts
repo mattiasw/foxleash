@@ -3408,6 +3408,169 @@ describe("onGrant", () => {
   });
 });
 
+describe("onAnswer", () => {
+  /** What the answer listeners heard, with whether the prompt was closed then. */
+  function listen(access: SiteAccess): string[] {
+    const heard: string[] = [];
+    access.onAnswer((session, site, given) => {
+      const open = access.openPrompt(session) !== undefined;
+      heard.push(`${session} ${site} ${given} open:${open}`);
+    });
+    return heard;
+  }
+
+  it("tells of each answer once the prompt is settled, in the order added", async () => {
+    for (const given of ["once", "always", "no"] as const) {
+      const { fake, access, tab, ask } = setup();
+      await ask();
+      const heard = listen(access);
+      access.onAnswer((session, site, answer) => heard.push(`second ${session} ${site} ${answer}`));
+      connect(fake, tab.id).deliver({ type: "answer", answer: given });
+      await flush();
+      assert.deepEqual(heard, [
+        `s1 https://a.example ${given} open:false`,
+        `second s1 https://a.example ${given}`,
+      ]);
+    }
+  });
+
+  it("tells of the https twin an answer allowed too, and of no twin a refusal names", async () => {
+    for (const given of ["once", "always", "no"] as const) {
+      const { fake, access, tab, ask } = setup();
+      const heard = listen(access);
+      await ask("s1", "http://a.example/page");
+      const page = connect(fake, tab.id);
+      page.deliver({ type: "ready" });
+      page.deliver({ type: "answer", answer: given });
+      await flush();
+      assert.deepEqual(
+        heard,
+        given === "no"
+          ? ["s1 http://a.example no open:false"]
+          : [`s1 http://a.example ${given} open:false`, `s1 https://a.example ${given} open:false`],
+      );
+    }
+  });
+
+  it("tells of no twin that the answer left as it was", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    const heard = listen(access);
+    await ask("s1", "http://a.example/page");
+    sessions.set("s1", state(["https://a.example"]));
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "ready" });
+    page.deliver({ type: "answer", answer: "once" });
+    await flush();
+    assert.deepEqual(heard, ["s1 http://a.example once open:false"]);
+  });
+
+  it("tells of an always whose prompt closed while it was saved, with its twin", async () => {
+    const { fake, access, tab, ask } = setup();
+    const heard = listen(access);
+    await ask("s1", "http://a.example/page");
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "ready" });
+    const writes = holdWrites(fake);
+    page.deliver({ type: "answer", answer: "always" });
+    await flush();
+    fake.removeTab(tab.id);
+    assert.deepEqual(heard, []);
+    writes.release();
+    await flush();
+    assert.deepEqual(heard, [
+      "s1 http://a.example always open:false",
+      "s1 https://a.example always open:false",
+    ]);
+  });
+
+  it("tells of nothing for an always whose save failed", async () => {
+    const { fake, access, tab, ask } = setup();
+    const heard = listen(access);
+    await ask();
+    fake.failNextSet();
+    connect(fake, tab.id).deliver({ type: "answer", answer: "always" });
+    await flush();
+    assert.deepEqual(heard, []);
+  });
+
+  it("tells of a prompt closed without an answer only when the budget counts it", async () => {
+    const counted = setup();
+    const heard = listen(counted.access);
+    await counted.ask();
+    connect(counted.fake, counted.tab.id);
+    counted.fake.removeTab(counted.tab.id);
+    assert.deepEqual(heard, ["s1 https://a.example closed open:false"]);
+    assert.equal(counted.sessions.get("s1")?.closed, 1);
+
+    const unseen = setup();
+    unseen.access.onAnswer((session, site, given) => heard.push(`${session} ${site} ${given}`));
+    await unseen.ask();
+    unseen.fake.removeTab(unseen.tab.id);
+
+    const answering = setup();
+    answering.access.onAnswer((session, site, given) => heard.push(`${session} ${site} ${given}`));
+    await answering.ask();
+    const page = connect(answering.fake, answering.tab.id);
+    holdWrites(answering.fake);
+    page.deliver({ type: "answer", answer: "always" });
+    answering.fake.removeTab(answering.tab.id);
+
+    const ended = setup();
+    ended.access.onAnswer((session, site, given) => heard.push(`${session} ${site} ${given}`));
+    await ended.ask();
+    connect(ended.fake, ended.tab.id);
+    ended.access.endSession("s1");
+
+    const stopped = setup();
+    stopped.access.onAnswer((session, site, given) => heard.push(`${session} ${site} ${given}`));
+    await stopped.ask();
+    connect(stopped.fake, stopped.tab.id);
+    stopped.access.stop("s1");
+    await flush();
+    assert.deepEqual(heard, ["s1 https://a.example closed open:false"]);
+  });
+});
+
+describe("number", () => {
+  it("is the number the label shows while the session runs, and undefined after it ended", async () => {
+    const { access } = setup();
+    assert.equal(access.number("s1"), undefined);
+    access.admit("s1");
+    access.admit("s2");
+    access.admit("s1");
+    assert.equal(access.number("s1"), 1);
+    assert.equal(access.number("s2"), 2);
+    assert.equal(
+      (await access.sessionAnswers()).find((entry) => entry.session === "s2")?.label,
+      "session 2 with no tabs",
+    );
+    access.endSession("s1");
+    assert.equal(access.number("s1"), undefined);
+    access.admit("s1");
+    assert.equal(access.number("s1"), 3);
+  });
+
+  it("is in the session answers of a running session, and absent once it ended", async () => {
+    const { access, sessions } = setup();
+    access.admit("s1");
+    sessions.set("s1", state(["https://a.example"]));
+    sessions.set("s2", state(["https://b.example"]));
+    const listed = await access.sessionAnswers();
+    assert.deepEqual(
+      listed.map((entry) => [entry.session, entry.number]),
+      [
+        ["s1", 1],
+        ["s2", undefined],
+      ],
+    );
+    assert.equal(Object.hasOwn(listed[1] ?? {}, "number"), false);
+    access.endSession("s1");
+    sessions.set("s1", state(["https://a.example"]));
+    const after = await access.sessionAnswers();
+    assert.equal(Object.hasOwn(after[0] ?? {}, "number"), false);
+  });
+});
+
 const STOPPED =
   "The user stopped this agent session in Firefox. Foxleash refuses every tool call of this session from now on: stop the browser task and tell the user.";
 
@@ -3593,6 +3756,7 @@ describe("admit", () => {
       {
         session: "s1",
         label: "session 1 with no tabs",
+        number: 1,
         allowed: [],
         refused: [],
         closed: 0,
@@ -3601,6 +3765,7 @@ describe("admit", () => {
       {
         session: "s2",
         label: "session 2 with 1 tab",
+        number: 2,
         allowed: ["https://b.example"],
         refused: [],
         closed: 0,
@@ -3627,6 +3792,7 @@ describe("admit", () => {
     assert.deepEqual(listed[0], {
       session: "s1",
       label: "session 1 with no tabs",
+      number: 1,
       allowed: [],
       refused: [],
       closed: 0,
