@@ -376,7 +376,7 @@ describe("editing the settings, in real Firefox", () => {
   test("a site added elsewhere keeps focus on the same Revoke button", async (t) => {
     const page = await harness.settingsPage();
     t.after(() => firefox.closeContext(page));
-    const sites = `[...document.querySelectorAll("#sites button")].map((button) => button.dataset.site)`;
+    const sites = `[...document.querySelectorAll('#sites button[data-action="revoke"]')].map((button) => button.dataset.site)`;
     await waitFor(
       page,
       `JSON.stringify(${sites})`,
@@ -396,8 +396,11 @@ describe("editing the settings, in real Firefox", () => {
     assert.equal(stored, true);
     await waitFor(
       page,
-      `JSON.stringify({ sites: ${sites}, focus: document.activeElement?.dataset?.site ?? null })`,
-      JSON.stringify({ sites: [seeded.site, SITE_B, SITE_A], focus: SITE_A }),
+      `JSON.stringify({
+        sites: ${sites},
+        focus: document.activeElement?.getAttribute("aria-label") ?? null,
+      })`,
+      JSON.stringify({ sites: [seeded.site, SITE_B, SITE_A], focus: `Revoke ${SITE_A}` }),
       "the new site with focus kept",
     );
   });
@@ -405,7 +408,7 @@ describe("editing the settings, in real Firefox", () => {
   test("a Revoke click lands when a site is added above it between press and release", async (t) => {
     const page = await harness.settingsPage();
     t.after(() => firefox.closeContext(page));
-    const sites = `[...document.querySelectorAll("#sites button")].map((button) => button.dataset.site)`;
+    const sites = `[...document.querySelectorAll('#sites button[data-action="revoke"]')].map((button) => button.dataset.site)`;
     await waitFor(
       page,
       `JSON.stringify(${sites})`,
@@ -432,12 +435,12 @@ describe("editing the settings, in real Firefox", () => {
       `JSON.stringify({
         sites: ${sites},
         status: document.getElementById("status").textContent,
-        focus: document.activeElement?.dataset?.site ?? null,
+        focus: document.activeElement?.getAttribute("aria-label") ?? null,
       })`,
       JSON.stringify({
         sites: [seeded.site, SITE_B, SITE_C],
         status: `Revoked ${SITE_A}`,
-        focus: SITE_C,
+        focus: `Revoke ${SITE_C}`,
       }),
       "the pressed site revoked",
     );

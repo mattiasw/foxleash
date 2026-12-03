@@ -238,13 +238,14 @@ The extension's settings page, in the Firefox add-ons manager, has:
   that installs it, or too old for the add-on or newer than it, with what to do,
 - a warning while Firefox withholds Foxleash's access to all websites, with a button that asks
   Firefox for it,
-- the sites you allowed always, each with a Revoke button and marked "read only" when you allowed
-  it for reading only,
+- the sites you allowed always, each with a Revoke button and a button that switches it between
+  read only and acting, and marked "read only" when you allowed it for reading only,
 - each running agent session, numbered in the order it started, with a Stop this session
   button, and the sites you allowed (for reading only, when you ticked the box) or refused for it
   and the prompts you closed without an answer, each with a Forget button, which makes Foxleash
-  ask again (Foxleash keeps these answers only in memory until the session ends), and a link to
-  that session's activity,
+  ask again (Foxleash keeps these answers only in memory until the session ends), each allowed
+  site also with a button that switches it between read only and acting for that session, and a
+  link to that session's activity,
 - the blocklist, one domain per line,
 - your recipes, which you write, edit and delete there,
 - the setting "Open each agent session in its own window", off by default. When it is on, a

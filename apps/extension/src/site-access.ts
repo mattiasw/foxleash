@@ -206,6 +206,11 @@ export interface SiteAccess {
    */
   forget(session: string, site: string): void;
   /**
+   * Sets the mode of a site the session holds: read-only, or full; returns whether it held the
+   * site. Never allows a site, and changes nothing else.
+   */
+  setMode(session: string, site: string, readOnly: boolean): boolean;
+  /**
    * Calls `listener` each time the session's approval of a site ends, with the cause: `"forget"`
    * when the user withdrew it, `"end"` when the session ended, `"stop"` when the user stopped it.
    * Synchronously, at the end of `forget`, `endSession` or `stop`, in the order added.
@@ -387,6 +392,7 @@ export function createSiteAccess<Handle>({
     allowForSession,
     refuseIfStoppedAsking,
     forget,
+    setMode,
     onWithdraw,
     onStop,
     onRunningChange,
@@ -637,6 +643,13 @@ export function createSiteAccess<Handle>({
       sessions.delete(session);
     }
     if (ended) withdrawn(session, site, "forget");
+  }
+
+  function setMode(session: string, site: string, readOnly: boolean): boolean {
+    const state = sessions.get(session);
+    if (state === undefined || !state.allowed.has(site)) return false;
+    setReadOnly(state, site, readOnly);
+    return true;
   }
 
   function onWithdraw(
@@ -971,6 +984,14 @@ export function createSiteAccess<Handle>({
     ) {
       forget(fields.session, fields.site);
       return Promise.resolve(true);
+    }
+    if (
+      fields?.type === "mode" &&
+      typeof fields.session === "string" &&
+      typeof fields.site === "string" &&
+      typeof fields.readOnly === "boolean"
+    ) {
+      return Promise.resolve(setMode(fields.session, fields.site, fields.readOnly));
     }
     if (fields?.type === "stop" && typeof fields.session === "string") {
       stop(fields.session);

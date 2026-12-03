@@ -3529,7 +3529,122 @@ describe("refuseIfStoppedAsking", () => {
   });
 });
 
+describe("setMode", () => {
+  const SITE = "https://a.example";
+  const URL_A = "https://a.example/page";
+
+  it("narrows and widens a site the session holds", async () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", state([SITE, "https://b.example"]));
+    assert.equal((await access.view("s1")).readOnly(URL_A), false);
+
+    assert.equal(access.setMode("s1", SITE, true), true);
+    assert.equal((await access.view("s1")).readOnly(URL_A), true);
+    assert.equal((await access.view("s1")).readOnly("https://b.example/"), false);
+    assert.deepEqual((await access.sessionAnswers())[0]?.readOnly, [SITE]);
+
+    assert.equal(access.setMode("s1", SITE, false), true);
+    assert.equal((await access.view("s1")).readOnly(URL_A), false);
+    assert.equal((await access.view("s1")).allowed(URL_A), true);
+    assert.deepEqual((await access.sessionAnswers())[0]?.readOnly, []);
+    assert.deepEqual(sessions.get("s1")?.allowed, new Set([SITE, "https://b.example"]));
+  });
+
+  it("decides over a stored grant in the other mode, for that session only", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [{ site: SITE, readOnly: true }]);
+    sessions.set("s1", { ...state([SITE]), readOnly: new Set([SITE]) });
+    assert.equal((await access.view("s1")).readOnly(URL_A), true);
+    assert.equal(access.setMode("s1", SITE, false), true);
+    assert.equal((await access.view("s1")).readOnly(URL_A), false);
+    assert.equal((await access.view("s2")).readOnly(URL_A), true);
+
+    await grantSite(fake.browser, SITE);
+    assert.equal((await access.view("s1")).readOnly(URL_A), false);
+    assert.equal(access.setMode("s1", SITE, true), true);
+    assert.equal((await access.view("s1")).readOnly(URL_A), true);
+    assert.equal((await access.view("s2")).readOnly(URL_A), false);
+  });
+
+  it("returns true and changes nothing when the site is already in that mode", () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", { ...state([SITE]), readOnly: new Set([SITE]) });
+    assert.equal(access.setMode("s1", SITE, true), true);
+    assert.deepEqual(sessions.get("s1"), { ...state([SITE]), readOnly: new Set([SITE]) });
+  });
+
+  it("changes nothing, and allows nothing, for a site the session does not hold", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSite(fake.browser, "https://stored.example");
+    const held = (): SessionState => ({
+      allowed: new Set([SITE]),
+      readOnly: new Set([SITE]),
+      refused: new Set(["https://refused.example"]),
+      closed: 1,
+    });
+    sessions.set("s1", held());
+    for (const site of [
+      "https://other.example",
+      "https://refused.example",
+      "closed",
+      "https://stored.example",
+      "__proto__",
+    ]) {
+      for (const readOnly of [true, false]) {
+        assert.equal(access.setMode("s1", site, readOnly), false, site);
+        assert.deepEqual(sessions.get("s1"), held(), site);
+      }
+    }
+    assert.equal(access.setMode("s2", SITE, false), false);
+    assert.equal(access.setMode("__proto__", SITE, false), false);
+    assert.equal(sessions.has("s2"), false);
+    assert.equal(sessions.has("__proto__"), false);
+    assert.equal((await access.view("s1")).readOnly(URL_A), true);
+  });
+
+  it("changes nothing for a stopped session", () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", state([SITE]));
+    access.stop("s1");
+    assert.equal(access.setMode("s1", SITE, true), false);
+    assert.equal(sessions.has("s1"), false);
+  });
+});
+
 describe("messages from the settings page", () => {
+  it("switches a held site's mode on request, and only a held site's", async () => {
+    const { fake, sessions } = setup();
+    sessions.set("s1", state(["https://a.example"]));
+    const mode = (site: string, readOnly: boolean) =>
+      fake.sendMessage({ type: "mode", session: "s1", site, readOnly }, settingsPage(fake));
+    assert.equal(await mode("https://a.example", true), true);
+    assert.deepEqual(sessions.get("s1"), {
+      ...state(["https://a.example"]),
+      readOnly: new Set(["https://a.example"]),
+    });
+    assert.equal(await mode("https://b.example", true), false);
+    assert.equal(
+      await fake.browser.runtime.sendMessage({
+        type: "mode",
+        session: "s1",
+        site: "https://a.example",
+        readOnly: false,
+      }),
+      true,
+    );
+    assert.deepEqual(sessions.get("s1"), { ...state(["https://a.example"]), readOnly: new Set() });
+    assert.equal(
+      await fake.browser.runtime.sendMessage({
+        type: "mode",
+        session: "s2",
+        site: "https://a.example",
+        readOnly: false,
+      }),
+      false,
+    );
+    assert.equal(sessions.has("s2"), false);
+  });
+
   it("answers the settings page with the session answers and forgets on request", async () => {
     const { fake, sessions } = setup();
     sessions.set("s1", {
@@ -3596,6 +3711,8 @@ describe("messages from the settings page", () => {
       assert.equal(fake.sendMessage({ type: "session_answers" }, sender), undefined);
       const forget = { type: "forget", session: "s1", site: "https://a.example" };
       assert.equal(fake.sendMessage(forget, sender), undefined);
+      const mode = { type: "mode", session: "s1", site: "https://a.example", readOnly: true };
+      assert.equal(fake.sendMessage(mode, sender), undefined);
       assert.deepEqual(sessions.get("s1"), state(["https://a.example"]), JSON.stringify(sender));
     }
     // The settings page in a tab is still the settings page.
@@ -3616,6 +3733,15 @@ describe("messages from the settings page", () => {
       { type: "forget", session: "s1", site: ["https://a.example"] },
       { type: "forget", session: "s1" },
       { type: "forget", site: "https://a.example" },
+      { type: "mode", session: "s1", site: "https://a.example", readOnly: "true" },
+      { type: "mode", session: "s1", site: "https://a.example", readOnly: 1 },
+      { type: "mode", session: "s1", site: "https://a.example", readOnly: null },
+      { type: "mode", session: "s1", site: "https://a.example" },
+      { type: "mode", session: 1, site: "https://a.example", readOnly: true },
+      { type: "mode", site: "https://a.example", readOnly: true },
+      { type: "mode", session: "s1", site: ["https://a.example"], readOnly: true },
+      { type: "mode", session: "s1", readOnly: true },
+      { type: "Mode", session: "s1", site: "https://a.example", readOnly: true },
     ];
     for (const message of messages) {
       assert.equal(

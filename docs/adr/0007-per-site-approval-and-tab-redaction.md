@@ -13,6 +13,10 @@ acts there, the session's own answer decides the mode, and a click on an http si
 widens or rewrites its https site's grant. Why: a grant could only be in full, so a site the agent
 only needs to read gave a fooled agent its clicks, typing and forms too.
 
+Amended 2026-12-04: the settings page switches a stored grant's mode and a session's mode for a
+site it holds, widening only on a trusted click. Why: changing a mode meant revoking or
+forgetting the site and approving it again.
+
 ## Context
 
 Foxleash acts in the user's logged-in Firefox, and a page can carry instructions aimed at the
@@ -47,12 +51,17 @@ http address cannot get the https grant widened or rewritten by the click it pro
 **Approvals are stored one key per site.** An "always" answer is the `storage.local` key
 `site:<site>` holding `{ "grantedAt": "<ISO 8601>" }`, with `"readOnly": true` added for a site
 allowed for reading only, written in one `storage.local.set` (one key,
-or two with the https site) and removed one key at a time, so the prompt and the settings page
-never race on a read-modify-write. A key that is not `site:` followed by exactly what `siteOf`
-gives back, or whose value is not an object with an own string `grantedAt`, is ignored and
-logged as a warning, never honoured. The settings page (`options.html`, in the add-ons manager)
-lists these sites with a Revoke button each. Approvals for one session only live in the
-background's memory, keyed by the MCP session id.
+or two with the https site) and removed one key at a time. A key that is not `site:` followed by
+exactly what `siteOf` gives back, or whose value is not an object with an own string
+`grantedAt`, is ignored and logged as a warning, never honoured. The settings page (`options.html`,
+in the add-ons manager) lists these sites, each with a Revoke button and a button that switches
+its mode: it reads that one key and writes it back with the same `grantedAt`, never creating one.
+A revoke between that read and write, in this or another settings tab, is written back;
+`storage.local` has no compare-and-set, and both are the user's clicks. Approvals for one session
+only live in the background's memory, keyed by the MCP session id. The settings page switches a
+session's mode with a `mode` message the background takes only from that page, which changes only
+a site the session holds and never allows one. Widening (Allow acting) acts only on a trusted
+click.
 
 **Who may write a grant.** `storage.local` is writable from every extension context, including
 content scripts the extension injects into web pages. So, next to the per-frame rule below:
@@ -85,10 +94,10 @@ answer read-only; ticking or clearing it restarts the arming delay. On such a si
 refuses click, drag, type, fill_form, upload_file and press_key but for a few reading keys
 (`site_read_only`), before anything is sent; frames need no rule, since no act reaches another
 site's document. The session's own answer decides the mode over a stored grant, and the latest
-click on the site's own prompt sets it. A plain load still sends requests with the user's cookies,
-the agent still reads the whole site, and a page's scripts still react to hover, scroll and those
-keys. A build before this one reads a stored read-only grant as full; that is accepted, since an
-add-on is never downgraded.
+click on the site's own prompt, or on its mode button on the settings page, sets it. A plain load
+still sends requests with the user's cookies, the agent still reads the whole site, and a page's
+scripts still react to hover, scroll and those keys. A build before this one reads a stored
+read-only grant as full; that is accepted, since an add-on is never downgraded.
 
 **Each session has a prompt budget**: at most one open prompt, and no more prompts once three
 were refused or closed without an answer, so a fooled agent cannot loop on prompts with a new

@@ -142,9 +142,14 @@ client. Frames need no rule of their own, since no act reaches a document of ano
 
 A session's own answer for a site decides its mode, and a site you allowed always decides it for
 sessions without an answer of their own. The settings page lists a site allowed always for reading
-only as "read only", and a session's answer as "allowed for reading only this session". For now you
-change the mode by revoking the site, or forgetting the session's answer, and approving the site
-again.
+only as "read only", and a session's answer as "allowed for reading only this session". There, each
+row of an allowed site has a button that switches its mode: Make read only, or Allow acting on a
+site allowed for reading only. A session's row switches the mode for that session; the row of a
+site allowed always switches it for sessions without an answer of their own, and only changes a
+grant that is still stored when it reads it: a Revoke clicked while a switch is being saved, in
+this or another settings tab, can be undone by it, and the site then stays listed. An http site and
+its https site are switched on their own rows, in both lists. Allow acting takes a real click: a
+click made by a script does nothing.
 
 The limits:
 

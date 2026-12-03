@@ -361,6 +361,7 @@ describe("the extension's source", () => {
       "recipes.ts: await browser.storage.local.set({ [RECIPE_KEY_PREFIX + name]: recipe });",
       "session-groups.ts: await browser.storage.local.set({",
       "settings.ts: return browser.storage.local.set(",
+      "settings.ts: await browser.storage.local.set({",
       "settings.ts: return browser.storage.local.set({ [BLOCKLIST_KEY]: [...patterns] });",
       "settings.ts: return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });",
       "settings.ts: return browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });",

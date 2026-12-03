@@ -20,6 +20,7 @@ import {
   saveBlocklist,
   saveConfirmUploads,
   saveSessionWindow,
+  setSiteMode,
   TAG_MARK_KEY,
   TEMPORARY_WARNING_KEY,
 } from "./settings.ts";
@@ -498,6 +499,110 @@ describe("grantSites", () => {
     const settings = await readSettings(fake.browser);
     assert.deepEqual(settings.sites, ["https://a.example", "https://b.example"]);
     assert.deepEqual(settings.readOnlySites, ["https://b.example"]);
+  });
+});
+
+describe("setSiteMode", () => {
+  const SITE = "https://a.example";
+  const KEY = `site:${SITE}`;
+
+  it("switches a grant to read-only and back, keeping its grantedAt", async (t) => {
+    const { fake, warnings } = setup(t);
+    await fake.browser.storage.local.set({ [KEY]: GRANT, "site:https://b.example": GRANT });
+    const set = t.mock.method(fake.browser.storage.local, "set");
+
+    assert.equal(await setSiteMode(fake.browser, SITE, true), true);
+    let stored = await fake.browser.storage.local.get(null);
+    assert.deepEqual(stored, {
+      [KEY]: { ...GRANT, readOnly: true },
+      "site:https://b.example": GRANT,
+    });
+    assert.deepEqual((await readSettings(fake.browser)).readOnlySites, [SITE]);
+
+    assert.equal(await setSiteMode(fake.browser, SITE, false), true);
+    stored = await fake.browser.storage.local.get(null);
+    assert.deepEqual(stored, { [KEY]: GRANT, "site:https://b.example": GRANT });
+    assert.deepEqual(Object.keys(stored[KEY] ?? {}), ["grantedAt"]);
+    const settings = await readSettings(fake.browser);
+    assert.deepEqual(settings.sites, [SITE, "https://b.example"]);
+    assert.deepEqual(settings.readOnlySites, []);
+    assert.deepEqual(
+      set.mock.calls.map((call) => call.arguments),
+      [[{ [KEY]: { ...GRANT, readOnly: true } }], [{ [KEY]: GRANT }]],
+    );
+    assert.deepEqual(warnings(), []);
+  });
+
+  it("writes once and returns true when the grant is already in that mode", async (t) => {
+    const { fake } = setup(t);
+    await fake.browser.storage.local.set({ [KEY]: { ...GRANT, readOnly: true } });
+    const set = t.mock.method(fake.browser.storage.local, "set");
+    assert.equal(await setSiteMode(fake.browser, SITE, true), true);
+    assert.equal(set.mock.callCount(), 1);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {
+      [KEY]: { ...GRANT, readOnly: true },
+    });
+  });
+
+  it("reads only its own key", async (t) => {
+    const { fake } = setup(t);
+    await fake.browser.storage.local.set({ [KEY]: GRANT });
+    const asked: unknown[] = [];
+    const get = fake.browser.storage.local.get;
+    fake.browser.storage.local.get = (keys) => {
+      asked.push(keys);
+      return get(keys);
+    };
+    await setSiteMode(fake.browser, SITE, true);
+    assert.deepEqual(asked, [KEY]);
+  });
+
+  it("creates no grant and writes nothing without a valid one", async (t) => {
+    const malformed: unknown[] = [
+      { grantedAt: 1 },
+      { grantedAt: "x", readOnly: false },
+      { grantedAt: "x", readOnly: "true" },
+      { readOnly: true },
+      null,
+      [],
+      "x",
+    ];
+    for (const readOnly of [true, false]) {
+      const { fake } = setup(t);
+      await fake.browser.storage.local.set({ "site:https://b.example": GRANT });
+      const set = t.mock.method(fake.browser.storage.local, "set");
+      assert.equal(await setSiteMode(fake.browser, SITE, readOnly), false, "no key");
+      for (const value of malformed) {
+        await fake.browser.storage.local.set({ [KEY]: value });
+        set.mock.resetCalls();
+        assert.equal(await setSiteMode(fake.browser, SITE, readOnly), false, JSON.stringify(value));
+        assert.equal(set.mock.callCount(), 0, JSON.stringify(value));
+        assert.deepEqual((await fake.browser.storage.local.get(KEY))[KEY], value);
+      }
+      set.mock.resetCalls();
+      for (const site of ["https://A.example", "https://a.example/", "https://a.example:443", ""]) {
+        await fake.browser.storage.local.set({ [`site:${site}`]: GRANT });
+        set.mock.resetCalls();
+        assert.equal(await setSiteMode(fake.browser, site, readOnly), false, site);
+        assert.equal(set.mock.callCount(), 0, site);
+        assert.deepEqual(
+          (await fake.browser.storage.local.get(`site:${site}`))[`site:${site}`],
+          GRANT,
+        );
+      }
+      assert.equal((await readSettings(fake.browser)).sites.includes(SITE), false);
+      t.mock.restoreAll();
+    }
+  });
+
+  it("rejects when the grant cannot be read or written", async (t) => {
+    const { fake } = setup(t);
+    await fake.browser.storage.local.set({ [KEY]: GRANT });
+    fake.failNextGet();
+    await assert.rejects(setSiteMode(fake.browser, SITE, true));
+    fake.failNextSet();
+    await assert.rejects(setSiteMode(fake.browser, SITE, true));
+    assert.deepEqual(await fake.browser.storage.local.get(null), { [KEY]: GRANT });
   });
 });
 

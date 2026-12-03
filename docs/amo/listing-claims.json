@@ -77,7 +77,11 @@
       "evidence": [
         { "file": "apps/extension/src/page-ui.ts", "contains": "isTrusted" },
         { "file": "apps/extension/src/site-access.ts", "contains": "sender.url" },
-        { "file": "apps/extension/src/handlers.ts", "contains": "access.ask(" }
+        { "file": "apps/extension/src/handlers.ts", "contains": "access.ask(" },
+        {
+          "file": "apps/extension/src/options.ts",
+          "contains": "trusted === true && !event.isTrusted"
+        }
       ]
     },
     {

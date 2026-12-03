@@ -32,8 +32,9 @@ import {
   saveBlocklist,
   saveConfirmUploads,
   saveSessionWindow,
+  setSiteMode,
 } from "./settings.ts";
-import { parseBlocklist } from "./site.ts";
+import { parseBlocklist, secureSiteOf } from "./site.ts";
 import type { SessionAnswers } from "./site-access.ts";
 import { showTemporaryRelease } from "./temporary-release.ts";
 import { watchWebsiteAccess } from "./website-access.ts";
@@ -61,6 +62,8 @@ interface AnswerRow {
   actions: RowAction[];
   /** A link to the session's activity, after the row's text. */
   link?: RowLink;
+  /** The allowed site's mode; undefined for a row with no mode button. */
+  readOnly?: boolean;
 }
 
 /** A link whose text is LINK_TEXT, which its accessible name starts with, followed by `name`. */
@@ -73,6 +76,8 @@ interface RowLink {
 interface RowAction {
   label: string;
   action: string;
+  /** Runs only on the user's own click: set on an action that widens what the agent may do. */
+  trusted?: boolean;
   run(): void;
 }
 
@@ -127,6 +132,11 @@ let answerReads = 0;
 let shownAnswers = "";
 // Each listed session's label as last read: a kept Stop button announces the current one.
 let sessionLabels = new Map<string, string>();
+// The sites allowed always as last shown, and those of them read only, for a switch's notes.
+let shownSites: string[] = [];
+let shownReadOnly = new Set<string>();
+// The session answers as last read, for a switch's notes.
+let heldAnswers: SessionAnswers[] = [];
 // Whether the textarea holds a whole list. Until then it is read-only and Save stores nothing,
 // so a failed or unfinished read cannot save an empty list.
 let filled = false;
@@ -278,11 +288,16 @@ function render(): void {
 function show(sites: string[], readOnlySites: string[]): void {
   const focused = focusedRow(list);
   const readOnly = new Set(readOnlySites);
+  shownSites = sites;
+  shownReadOnly = readOnly;
   list.replaceChildren(...sites.map((site) => siteRow(site, readOnly.has(site))));
   list.hidden = sites.length === 0;
   empty.hidden = sites.length > 0;
   if (announced(status) === READ_FAILED) announce(status, "");
-  if (focused !== undefined) restoreFocus(list, heading, focused, sites);
+  if (focused === undefined) return;
+  // Another row's mode button, at the same place, must not take focus: Enter would switch it.
+  if (focused.action === "mode" && !sites.includes(focused.key)) heading.focus();
+  else restoreFocus(list, heading, focused, sites);
 }
 
 /** The row button in `rows` that has focus, if one has. */
@@ -297,11 +312,18 @@ function focusedRow(rows: HTMLElement): FocusedRow | undefined {
 
 function siteRow(site: string, readOnly: boolean): HTMLLIElement {
   const item = row(readOnly ? `${site}: read only` : site, site, site, [
+    modeAction(readOnly, () => switchSite(site, !readOnly)),
     { label: "Revoke", action: "revoke", run: () => revoke(site) },
   ]);
-  const button = item.querySelector("button");
-  if (button !== null) button.dataset.site = site;
+  for (const button of item.querySelectorAll("button")) button.dataset.site = site;
   return item;
+}
+
+/** The button that switches a site's mode: it names the mode the click sets. */
+function modeAction(readOnly: boolean, run: () => void): RowAction {
+  return readOnly
+    ? { label: "Allow acting", action: "mode", trusted: true, run }
+    : { label: "Make read only", action: "mode", run };
 }
 
 function row(
@@ -318,7 +340,7 @@ function row(
   if (link !== undefined) item.append(linkOf(link));
   const buttons = document.createElement("div");
   buttons.className = "actions";
-  for (const { label, action, run } of actions) {
+  for (const { label, action, trusted, run } of actions) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
@@ -328,6 +350,7 @@ function row(
     button.addEventListener("click", (event) => {
       // The second click of a double-click would land on the next row, moved up under the pointer.
       if (event.detail > 1) return;
+      if (trusted === true && !event.isTrusted) return;
       run();
     });
     // A held Enter would go on to act on each row that takes focus after this one.
@@ -360,6 +383,68 @@ function revoke(site: string): void {
     () => announce(status, `Revoked ${site}`),
     () => announce(status, `Could not revoke ${site}.`),
   );
+}
+
+/** On success the storage change shows the list again; on failure it is read again here. */
+function switchSite(site: string, readOnly: boolean): void {
+  const failed = (): void => {
+    announce(status, `Could not change ${site}.`);
+    render();
+  };
+  setSiteMode(browser, site, readOnly).then((written) => {
+    if (!written) {
+      failed();
+      return;
+    }
+    const keptBySession = heldAnswers.some(
+      (entry) =>
+        !entry.stopped &&
+        entry.allowed.includes(site) &&
+        entry.readOnly.includes(site) !== readOnly,
+    );
+    announce(
+      status,
+      switchedLine(site, readOnly, "", [
+        keptBySession
+          ? "A running session keeps its own answer for it, listed under Running agent sessions."
+          : undefined,
+        twinNote(site, readOnly, (listed) =>
+          shownSites.includes(listed) ? shownReadOnly.has(listed) : undefined,
+        ),
+      ]),
+    );
+  }, failed);
+}
+
+/** The status line after a switch: the site's mode now, `where` it applies, then each note. */
+function switchedLine(
+  site: string,
+  readOnly: boolean,
+  where: string,
+  notes: (string | undefined)[],
+): string {
+  const first = readOnly
+    ? `${site} is now read only${where}`
+    : `The agent may now act on ${site}${where}`;
+  const given = notes.filter((note): note is string => note !== undefined);
+  return given.length === 0 ? first : `${first}. ${given.join(" ")}`;
+}
+
+/**
+ * The note after switching an http site whose https site, which allowing it also allowed, is
+ * listed in the other mode; `modeOf` gives a listed site's mode, undefined when not listed.
+ */
+function twinNote(
+  site: string,
+  readOnly: boolean,
+  modeOf: (site: string) => boolean | undefined,
+): string | undefined {
+  const secure = secureSiteOf(site);
+  if (secure === undefined) return undefined;
+  const twin = modeOf(secure);
+  return twin === undefined || twin === readOnly
+    ? undefined
+    : `${secure} has its own row and was not changed.`;
 }
 
 /**
@@ -510,8 +595,11 @@ function isStrings(value: unknown): value is string[] {
 function showAnswers(held: SessionAnswers[]): void {
   if (announced(answersStatus) === ANSWERS_FAILED) announce(answersStatus, "");
   sessionLabels = new Map(held.map(({ session, label }) => [session, label]));
+  heldAnswers = held;
   const rows = held.flatMap(answerRows);
-  const shown = JSON.stringify(rows.map(({ key, text, link }) => [key, text, link?.href]));
+  const shown = JSON.stringify(
+    rows.map(({ key, text, link, readOnly }) => [key, text, link?.href, readOnly]),
+  );
   // Unchanged rows need no update, nor a focus move.
   if (shown === shownAnswers) return;
   shownAnswers = shown;
@@ -521,9 +609,13 @@ function showAnswers(held: SessionAnswers[]): void {
   answersEmpty.hidden = rows.length > 0;
   if (focused === undefined) return;
   const keys = rows.map(({ key }) => key);
-  // Another session's Stop button, at the same place, must not take focus: Enter would stop it.
-  if (focused.action === "stop" && !keys.includes(focused.key)) answersHeading.focus();
-  else restoreFocus(answers, answersHeading, focused, keys);
+  // Another row's Stop or mode button, at the same place, must not take focus: Enter would act on
+  // it.
+  if ((focused.action === "stop" || focused.action === "mode") && !keys.includes(focused.key)) {
+    answersHeading.focus();
+  } else {
+    restoreFocus(answers, answersHeading, focused, keys);
+  }
 }
 
 function answerRows({
@@ -569,11 +661,21 @@ function answerRows({
     answerRow(JSON.stringify([session, site]), `${site}: ${answer} this session (${label})`, () =>
       forget(session, site, `${site} for this session`),
     );
+  const allowedAnswer = (site: string): AnswerRow => {
+    const siteReadOnly = readOnly.includes(site);
+    const answer = siteAnswer(site, siteReadOnly ? "allowed for reading only" : "allowed");
+    return {
+      ...answer,
+      actions: [
+        modeAction(siteReadOnly, () => switchSession(session, site, !siteReadOnly)),
+        ...answer.actions,
+      ],
+      readOnly: siteReadOnly,
+    };
+  };
   const rows = [
     sessionRow,
-    ...allowed.map((site) =>
-      siteAnswer(site, readOnly.includes(site) ? "allowed for reading only" : "allowed"),
-    ),
+    ...allowed.map(allowedAnswer),
     ...refused.map((site) => siteAnswer(site, "refused")),
   ];
   if (closed > 0) {
@@ -618,25 +720,51 @@ function forget(session: string, site: string, what: string): void {
     });
 }
 
+function switchSession(session: string, site: string, readOnly: boolean): void {
+  const entry = heldAnswers.find((held) => held.session === session);
+  const note = twinNote(site, readOnly, (listed) =>
+    entry?.allowed.includes(listed) === true ? entry.readOnly.includes(listed) : undefined,
+  );
+  browser.runtime
+    .sendMessage({ type: "mode", session, site, readOnly })
+    .then(
+      (reply) =>
+        reply === true
+          ? switchedLine(site, readOnly, " for this session", [note])
+          : `Could not change ${site}.`,
+      () => `Could not change ${site}.`,
+    )
+    .then((text) => {
+      announce(answersStatus, text);
+      refreshAnswers();
+    });
+}
+
 /**
  * Updates the answer rows in place by key, so a focused button stays the same element when its
  * text changes: keyboard focus, and a Space press on it, stay on it.
  */
 function updateAnswerRows(rows: AnswerRow[]): void {
-  const wanted = new Set(rows.map(({ key }) => key));
+  const wanted = new Map(rows.map(({ key, readOnly }) => [key, modeOf(readOnly)]));
   const kept = new Map<string, Element>();
-  // Stale rows go before the survivors are placed, or a survivor after one would be moved.
+  // Stale rows go before the survivors are placed, or a survivor after one would be moved. A row
+  // whose mode changed is stale: its mode button names and sets the other mode.
   for (const item of [...answers.children]) {
-    const key = item instanceof HTMLElement ? item.dataset.key : undefined;
-    if (key !== undefined && wanted.has(key) && !kept.has(key)) kept.set(key, item);
-    else item.remove();
+    const { key, mode } = item instanceof HTMLElement ? item.dataset : {};
+    if (key !== undefined && wanted.has(key) && wanted.get(key) === mode && !kept.has(key)) {
+      kept.set(key, item);
+    } else {
+      item.remove();
+    }
   }
   let next = answers.firstElementChild;
-  for (const { key, text, name, actions, link } of rows) {
+  for (const { key, text, name, actions, link, readOnly } of rows) {
     let item = kept.get(key);
     if (item === undefined) {
       const created = row(text, name, key, actions, link);
       created.dataset.key = key;
+      const mode = modeOf(readOnly);
+      if (mode !== undefined) created.dataset.mode = mode;
       item = created;
     } else {
       kept.delete(key);
@@ -665,6 +793,12 @@ function updateAnswerRows(rows: AnswerRow[]): void {
     if (item === next) next = next.nextElementSibling;
     else answers.insertBefore(item, next);
   }
+}
+
+/** A row's mode as its `data-mode` holds it; undefined for a row with no mode button. */
+function modeOf(readOnly: boolean | undefined): string | undefined {
+  if (readOnly === undefined) return undefined;
+  return readOnly ? "read-only" : "full";
 }
 
 function saveWindowSetting(): void {

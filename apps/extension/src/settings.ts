@@ -161,6 +161,26 @@ export function revokeSite(browser: SettingsBrowser, site: string): Promise<void
 }
 
 /**
+ * Rewrites a stored grant in the mode given, keeping its `grantedAt`; returns whether it wrote.
+ * Never creates a grant: without a valid one stored for `site` it writes nothing.
+ */
+export async function setSiteMode(
+  browser: SettingsBrowser,
+  site: string,
+  readOnly: boolean,
+): Promise<boolean> {
+  const key = SITE_KEY_PREFIX + site;
+  const items = await browser.storage.local.get(key);
+  const grant = grantedSite(key, items[key]);
+  if (grant === undefined) return false;
+  const { grantedAt } = grant;
+  await browser.storage.local.set({
+    [key]: readOnly ? { grantedAt, readOnly: true } : { grantedAt },
+  });
+  return true;
+}
+
+/**
  * Stores the blocklist, `patterns` as `parseBlocklist` returns them. The built-in set is stored
  * as no key, so later built-in additions apply.
  */
@@ -239,15 +259,19 @@ function storedBlocklist(value: unknown): string[] | undefined {
 }
 
 /** A `readOnly` field other than `true` makes the grant malformed, so the site is not allowed. */
-function grantedSite(key: string, value: unknown): { site: string; readOnly: boolean } | undefined {
+function grantedSite(
+  key: string,
+  value: unknown,
+): { site: string; readOnly: boolean; grantedAt: string } | undefined {
   if (!key.startsWith(SITE_KEY_PREFIX)) return undefined;
   const site = key.slice(SITE_KEY_PREFIX.length);
   if (siteOf(site) !== site) return undefined;
   if (!isRecord(value) || !Object.hasOwn(value, "grantedAt")) return undefined;
-  if (typeof value.grantedAt !== "string") return undefined;
+  const { grantedAt } = value;
+  if (typeof grantedAt !== "string") return undefined;
   const readOnly = Object.hasOwn(value, "readOnly");
   if (readOnly && value.readOnly !== true) return undefined;
-  return { site, readOnly };
+  return { site, readOnly, grantedAt };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
