@@ -18,6 +18,7 @@ import {
   MAX_PAGE_REPLY_CHARS,
   PageError,
   type PageHandlers,
+  readOnlyRefusal,
 } from "./page-messages.ts";
 import {
   CONTENT_SCRIPT,
@@ -31,7 +32,7 @@ import {
 } from "./page-scripts.ts";
 import { createPageViews } from "./page-view.ts";
 import { createSessionGroups } from "./session-groups.ts";
-import { grantSite, revokeSite, TAG_MARK_KEY } from "./settings.ts";
+import { grantSite, grantSites, revokeSite, TAG_MARK_KEY } from "./settings.ts";
 import { createSiteAccess, type OpenPrompt, type SessionMemory } from "./site-access.ts";
 import { createTabNavigations } from "./tab-navigations.ts";
 import { createUploads } from "./uploads.ts";
@@ -142,7 +143,14 @@ describe("page script requests", { timeout: 10000 }, () => {
     assert.deepEqual(fake.injections, [
       { tabId: tab.id, frameIds: [0], files: [CONTENT_SCRIPT], injectImmediately: true },
     ]);
-    const message = { kind: "foxleash-page", type: "echo", site: SITE, tag: "a", params };
+    const message = {
+      kind: "foxleash-page",
+      type: "echo",
+      site: SITE,
+      tag: "a",
+      readOnly: false,
+      params,
+    };
     assert.deepEqual(fake.tabMessages, [{ tabId: tab.id, message, frameId: 0 }]);
     assert.deepEqual(seen, [message]);
     assert.equal(timers.pending(), timersBefore);
@@ -2021,6 +2029,194 @@ describe("parsePageReply", () => {
       PAGE_ERROR,
     );
   });
+});
+
+describe("page script requests on a site allowed for reading only", { timeout: 10000 }, () => {
+  const refused: [string, Record<string, unknown>][] = [
+    ["click", { ref: "a-1" }],
+    ["drag", { ref: "a-1", to: "a-2" }],
+    ["type", { ref: "a-1", text: "hi" }],
+    ["fill_form", { fields: [] }],
+    ["upload_file", { ref: "a-1", path: "/tmp/x" }],
+    ["press_key", { key: "Enter" }],
+    ["press_key", { key: "a" }],
+    ["press_key", { key: "Shift+PageDown" }],
+    ["press_key", { key: "Control+ArrowDown" }],
+    ["press_key", { key: "Alt+Escape" }],
+    ["press_key", { key: "Meta+Home" }],
+    ["press_key", { key: "NotAKey" }],
+    ["press_key", { key: ["PageDown"] }],
+    ["press_key", { ref: "a-1" }],
+    ["press_key", Object.create({ key: "PageDown" })],
+  ];
+  const passed: [string, Record<string, unknown>][] = [
+    ["press_key", { key: "PageDown" }],
+    ["press_key", { key: "escape", ref: "a-1" }],
+    ["hover", { ref: "a-1" }],
+    ["scroll", { direction: "down" }],
+    ["read_page", {}],
+    ["get_page_text", {}],
+    ["wait_for", { text: "x" }],
+    ["read_console", {}],
+    ["page_changes", { watch: "w" }],
+  ];
+
+  for (const [type, params] of refused) {
+    it(`refuses ${type} ${JSON.stringify(params)} before anything reaches the page`, async () => {
+      const { fake, pages, tab } = await readOnlyTab();
+      const steps: string[] = [];
+      await assert.rejects(
+        pages.request(
+          "s1",
+          tab.id,
+          type,
+          params,
+          0,
+          () => steps.push("send"),
+          async () => {
+            steps.push("prepare");
+          },
+        ),
+        { code: "site_read_only", message: readOnlyRefusal(SITE, type) },
+      );
+      assert.deepEqual(steps, []);
+      assertNothingSent(fake);
+      assert.equal(await storedMark(fake), undefined);
+    });
+  }
+
+  it("refuses with the exact sentence", async () => {
+    const { pages, tab } = await readOnlyTab();
+    await assert.rejects(pages.request("s1", tab.id, "click", {}, 0), {
+      code: "site_read_only",
+      message:
+        "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+    });
+  });
+
+  for (const [type, params] of passed) {
+    it(`sends ${type} ${JSON.stringify(params)} with readOnly set`, async () => {
+      const { fake, pages, tab } = await readOnlyTab();
+      fake.setContentScript(tab.id, answering("done"));
+      assert.equal(await pages.request("s1", tab.id, type, params, 0), "done");
+      assert.equal(fake.injections.length, 1);
+      assert.deepEqual(
+        fake.tabMessages.map(({ message }) => message),
+        [
+          {
+            kind: "foxleash-page",
+            type,
+            site: SITE,
+            tag: type === "page_changes" ? null : "a",
+            readOnly: true,
+            params,
+          },
+        ],
+      );
+    });
+  }
+
+  it("refuses an act whose site turned read-only after the first gate, unsent", async () => {
+    const { fake, pages, open, grant } = setup();
+    await grant(SITE);
+    const tab = await open("s1", `${SITE}/`);
+    fake.setContentScript(tab.id, answering("clicked"));
+    let sends = 0;
+    await assert.rejects(
+      pages.request(
+        "s1",
+        tab.id,
+        "click",
+        {},
+        0,
+        () => {
+          sends += 1;
+        },
+        () => grantSites(fake.browser, [{ site: SITE, readOnly: true }]),
+      ),
+      { code: "site_read_only", message: readOnlyRefusal(SITE, "click") },
+    );
+    assert.equal(sends, 0);
+    assert.equal(fake.injections.length, 1);
+    assert.deepEqual(fake.tabMessages, []);
+  });
+
+  it("sends a read whose site turned read-only after the first gate, with readOnly set", async () => {
+    const { fake, pages, open, grant } = setup();
+    await grant(SITE);
+    const tab = await open("s1", `${SITE}/`);
+    fake.setContentScript(tab.id, answering("read"));
+    assert.equal(
+      await pages.request("s1", tab.id, "press_key", { key: "PageUp" }, 0, undefined, () =>
+        grantSites(fake.browser, [{ site: SITE, readOnly: true }]),
+      ),
+      "read",
+    );
+    assert.deepEqual(
+      fake.tabMessages.map(({ message }) => Reflect.get(Object(message), "readOnly")),
+      [true],
+    );
+  });
+
+  it("sends an act whose site turned full after the first gate, with readOnly unset", async () => {
+    const { fake, pages, tab } = await readOnlyTab();
+    fake.setContentScript(tab.id, answering("pressed"));
+    assert.equal(
+      await pages.request("s1", tab.id, "press_key", { key: "PageUp" }, 0, undefined, () =>
+        grantSites(fake.browser, [{ site: SITE, readOnly: false }]),
+      ),
+      "pressed",
+    );
+    assert.deepEqual(
+      fake.tabMessages.map(({ message }) => Reflect.get(Object(message), "readOnly")),
+      [false],
+    );
+  });
+
+  it("follows the session's own read-only answer over a full stored grant", async () => {
+    const { fake, pages, open, grant, sessions } = setup();
+    await grant(SITE);
+    const tab = await open("s1", `${SITE}/`);
+    sessions.set("s1", {
+      allowed: new Set([SITE]),
+      readOnly: new Set([SITE]),
+      refused: new Set(),
+      closed: 0,
+    });
+    fake.setContentScript(tab.id, answering("clicked"));
+    await rejectsWith(pages.request("s1", tab.id, "click", {}, 0), "site_read_only");
+    assertNothingSent(fake);
+  });
+
+  it("acts again once the stored grant is replaced by a full one", async () => {
+    const { fake, pages, tab } = await readOnlyTab();
+    fake.setContentScript(tab.id, answering("clicked"));
+    await rejectsWith(pages.request("s1", tab.id, "click", {}, 0), "site_read_only");
+    await grantSite(fake.browser, SITE);
+    assert.equal(await pages.request("s1", tab.id, "click", {}, 0), "clicked");
+  });
+
+  it("passes the page's own read-only refusal through", async () => {
+    const { fake, pages, tab } = await readOnlyTab();
+    fake.setContentScript(tab.id, async () => ({
+      ok: false,
+      site: SITE,
+      code: "site_read_only",
+      message: readOnlyRefusal(SITE, "press_key"),
+    }));
+    await assert.rejects(pages.request("s1", tab.id, "press_key", { key: "ArrowDown" }, 0), {
+      code: "site_read_only",
+      message: readOnlyRefusal(SITE, "press_key"),
+    });
+  });
+
+  /** A tab in s1's group on SITE, which the user allowed always for reading only. */
+  async function readOnlyTab(): Promise<Env & { tab: TabInfo }> {
+    const env = setup();
+    await grantSites(env.fake.browser, [{ site: SITE, readOnly: true }]);
+    const tab = await env.open("s1", `${SITE}/`);
+    return { ...env, tab };
+  }
 });
 
 type Env = ReturnType<typeof setup>;

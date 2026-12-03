@@ -95,6 +95,7 @@ import {
   sessionStopped,
   shownTabText,
   siteBlocked,
+  siteReadOnly,
 } from "./site-access.ts";
 import type { TabNavigations } from "./tab-navigations.ts";
 import type { Uploads } from "./uploads.ts";
@@ -1924,7 +1925,8 @@ export function createHandlers<Handle>({
     generation: number,
   ): Promise<Result<"probe_input">> {
     const tabId = tabIdParam(params, "probe_input");
-    const site = await allowedPageSite({ browser, groups, access }, session, tabId);
+    const { site, readOnly } = await allowedPage({ browser, groups, access }, session, tabId);
+    if (readOnly) throw siteReadOnly(site, "probe_input");
     refuseIfEnded(access, session, generation);
     const frames = await injectProbe(tabId, site);
     const top = frames.find((frame) => frame.frameId === 0);
@@ -2203,14 +2205,24 @@ export interface PageGateDeps {
 }
 
 /**
- * The site of the web page in a tab of the session's group that the session may read and act
- * in. Never asks: the site must already be allowed, through tab_open or navigate.
+ * The site of the web page in a tab of the session's group that the session may read; whether it
+ * may also act there is `allowedPage`'s `readOnly`. Never asks: the site must already be allowed,
+ * through tab_open or navigate.
  */
 export async function allowedPageSite(
-  { browser, groups, access }: PageGateDeps,
+  deps: PageGateDeps,
   session: string,
   tabId: number,
 ): Promise<string> {
+  return (await allowedPage(deps, session, tabId)).site;
+}
+
+/** `allowedPageSite`'s site, with whether the session may only read it. */
+export async function allowedPage(
+  { browser, groups, access }: PageGateDeps,
+  session: string,
+  tabId: number,
+): Promise<{ site: string; readOnly: boolean }> {
   let tab: Tab;
   try {
     tab = await browser.tabs.get(tabId);
@@ -2219,12 +2231,13 @@ export async function allowedPageSite(
   }
   const group = await groups.groupOf(session);
   if (group === undefined || tab.groupId !== group.id) throw notInGroup(tabId);
-  return allowedSiteFor(access, session, tabId, tab.url ?? "");
+  return pageAccess(access, session, tabId, tab.url ?? "");
 }
 
 /**
- * The site of `url` in a tab of the session's group, when the session may read and act there:
- * not the session's open prompt, a web page, not blocked, approved. Never asks.
+ * The site of `url` in a tab of the session's group, when the session may read there: not the
+ * session's open prompt, a web page, not blocked, approved. Never asks. It may be a site the
+ * session may only read.
  */
 export async function allowedSiteFor(
   access: Pick<SiteAccess, "view" | "openPrompt">,
@@ -2232,6 +2245,15 @@ export async function allowedSiteFor(
   tabId: number,
   url: string,
 ): Promise<string> {
+  return (await pageAccess(access, session, tabId, url)).site;
+}
+
+async function pageAccess(
+  access: Pick<SiteAccess, "view" | "openPrompt">,
+  session: string,
+  tabId: number,
+  url: string,
+): Promise<{ site: string; readOnly: boolean }> {
   const prompt = access.openPrompt(session);
   if (prompt?.tabId === tabId)
     throw approvalPending(prompt.place, `whether to allow ${prompt.site}`);
@@ -2240,7 +2262,7 @@ export async function allowedSiteFor(
   const view = await access.view(session);
   if (view.blocked(url)) throw siteBlocked(site);
   if (!view.allowed(url)) throw siteNotApproved(site, tabId);
-  return site;
+  return { site, readOnly: view.readOnly(url) };
 }
 
 /** The http(s) URL to load, or undefined for about:blank. */

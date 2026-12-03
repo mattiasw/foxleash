@@ -7,6 +7,7 @@ import {
   activityLogOn,
   effectiveBlocklist,
   grantSite,
+  grantSites,
   onSettingsChanged,
   readSettings,
   revokeSite,
@@ -32,6 +33,7 @@ describe("readSettings", () => {
     const get = t.mock.method(fake.browser.storage.local, "get");
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["http://127.0.0.1:4567", "https://a.example", "https://b.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -47,6 +49,7 @@ describe("readSettings", () => {
     const { fake } = setup(t);
     assert.deepEqual(await readSettings(fake.browser), {
       sites: [],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -77,6 +80,7 @@ describe("readSettings", () => {
     await fake.browser.storage.local.set({ ...malformed, "site:https://kept.example": GRANT });
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://kept.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -94,6 +98,7 @@ describe("readSettings", () => {
     );
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://__proto__"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -118,6 +123,7 @@ describe("readSettings", () => {
     });
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://a.example"],
+      readOnlySites: [],
       blocklist: ["paypal.com"],
       sessionWindow: false,
       activityLog: true,
@@ -138,6 +144,7 @@ describe("readSettings", () => {
     });
     assert.deepEqual(settings, {
       sites: [],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -153,6 +160,7 @@ describe("readSettings", () => {
     });
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://a.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -169,6 +177,7 @@ describe("readSettings", () => {
     });
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://a.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -185,6 +194,7 @@ describe("readSettings", () => {
     });
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://a.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -220,6 +230,56 @@ describe("readSettings", () => {
   });
 });
 
+describe("read-only grants", () => {
+  it("lists the read-only sites, sorted, beside every site in sites", async (t) => {
+    const { fake, warnings } = setup(t);
+    await fake.browser.storage.local.set({
+      "site:https://d.example": { ...GRANT, readOnly: true },
+      "site:https://c.example": GRANT,
+      "site:https://b.example": { ...GRANT, readOnly: true },
+      "site:https://a.example": GRANT,
+    });
+    assert.deepEqual(await readSettings(fake.browser), {
+      sites: ["https://a.example", "https://b.example", "https://c.example", "https://d.example"],
+      readOnlySites: ["https://b.example", "https://d.example"],
+      blocklist: undefined,
+      sessionWindow: false,
+      activityLog: true,
+    });
+    assert.deepEqual(warnings(), []);
+  });
+
+  for (const readOnly of [false, "true", 1, null, undefined, {}]) {
+    it(`ignores a grant whose readOnly is ${String(JSON.stringify(readOnly))}, with one warning`, async (t) => {
+      const { fake, warnings } = setup(t);
+      await fake.browser.storage.local.set({
+        "site:https://a.example": { ...GRANT, readOnly },
+        "site:https://kept.example": GRANT,
+      });
+      const settings = await readSettings(fake.browser);
+      assert.deepEqual(settings.sites, ["https://kept.example"]);
+      assert.deepEqual(settings.readOnlySites, []);
+      assert.deepEqual(warnings(), [{ event: "ignored_setting", key: "site:https://a.example" }]);
+    });
+  }
+
+  it("never reads readOnly from Object.prototype", async (t) => {
+    const { fake, warnings } = setup(t);
+    const prototype: Record<string, unknown> = Object.prototype as Record<string, unknown>;
+    t.after(() => {
+      delete prototype.readOnly;
+    });
+    await fake.browser.storage.local.set({ "site:https://a.example": GRANT });
+    prototype.readOnly = true;
+    const settings = await readSettings(fake.browser).finally(() => {
+      delete prototype.readOnly;
+    });
+    assert.deepEqual(settings.sites, ["https://a.example"]);
+    assert.deepEqual(settings.readOnlySites, []);
+    assert.deepEqual(warnings(), []);
+  });
+});
+
 describe("the stored blocklist", () => {
   it("is undefined when none is stored, and the built-in list applies", async (t) => {
     const { fake, warnings } = setup(t);
@@ -238,6 +298,7 @@ describe("the stored blocklist", () => {
     const settings = await readSettings(fake.browser);
     assert.deepEqual(settings, {
       sites: ["https://a.example"],
+      readOnlySites: [],
       blocklist: ["paypal.com"],
       sessionWindow: false,
       activityLog: true,
@@ -356,6 +417,7 @@ describe("grantSite and revokeSite", () => {
     );
     assert.deepEqual(await readSettings(fake.browser), {
       sites: ["https://b.example"],
+      readOnlySites: [],
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
@@ -383,8 +445,43 @@ describe("grantSite and revokeSite", () => {
     assert.deepEqual((await readSettings(fake.browser)).sites, []);
   });
 
+  it("write a full grant over a read-only one", async (t) => {
+    const { fake } = setup(t);
+    await grantSites(fake.browser, [{ site: "https://a.example", readOnly: true }]);
+    await grantSite(fake.browser, "https://a.example");
+    const stored = await fake.browser.storage.local.get(null);
+    assert.deepEqual(Object.keys(stored["site:https://a.example"] ?? {}), ["grantedAt"]);
+    const settings = await readSettings(fake.browser);
+    assert.deepEqual(settings.sites, ["https://a.example"]);
+    assert.deepEqual(settings.readOnlySites, []);
+  });
+
   it("use the key prefix site:", () => {
     assert.equal(SITE_KEY_PREFIX, "site:");
+  });
+});
+
+describe("grantSites", () => {
+  it("writes full and read-only grants in one set, with one grantedAt", async (t) => {
+    const { fake } = setup(t);
+    const set = t.mock.method(fake.browser.storage.local, "set");
+    const before = Date.now();
+    await grantSites(fake.browser, [
+      { site: "https://a.example", readOnly: false },
+      { site: "https://b.example", readOnly: true },
+    ]);
+    assert.equal(set.mock.callCount(), 1);
+    const stored = await fake.browser.storage.local.get(null);
+    const full = stored["site:https://a.example"];
+    assert.ok(typeof full === "object" && full !== null && "grantedAt" in full);
+    assert.deepEqual(Object.keys(full), ["grantedAt"]);
+    const grantedAt = String(full.grantedAt);
+    assert.equal(new Date(grantedAt).toISOString(), grantedAt);
+    assert.ok(Date.parse(grantedAt) >= before && Date.parse(grantedAt) <= Date.now());
+    assert.deepEqual(stored["site:https://b.example"], { grantedAt, readOnly: true });
+    const settings = await readSettings(fake.browser);
+    assert.deepEqual(settings.sites, ["https://a.example", "https://b.example"]);
+    assert.deepEqual(settings.readOnlySites, ["https://b.example"]);
   });
 });
 

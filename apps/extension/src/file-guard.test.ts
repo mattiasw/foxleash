@@ -3281,6 +3281,9 @@ describe("a file a page builds itself", { timeout: 10000 }, () => {
           allowed: () => {
             throw new Error("Settings cannot be read");
           },
+          readOnly: () => {
+            throw new Error("Settings cannot be read");
+          },
           tabInfo: (shown: Tab) => real.tabInfo(shown),
         };
       });

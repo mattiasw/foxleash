@@ -8,7 +8,7 @@ import {
 } from "@foxleash/protocol";
 import type { BrowserApi, MessageSender, Port, RuntimePort, Tab, Timers } from "./browser-api.ts";
 import { ToolError } from "./handlers.ts";
-import { capText } from "./page-messages.ts";
+import { capText, readOnlyRefusal } from "./page-messages.ts";
 import type { QuestionNotices } from "./question-notices.ts";
 import type { SessionGroups } from "./session-groups.ts";
 import { effectiveBlocklist, grantSite, readSettings } from "./settings.ts";
@@ -28,6 +28,8 @@ export type SessionMemory = Map<string, SessionState>;
 export interface SessionState {
   /** Sites the user allowed for this session only. */
   allowed: Set<string>;
+  /** The sites of `allowed` this session may only read. */
+  readOnly?: Set<string>;
   /** Sites the user did not allow in this session. */
   refused: Set<string>;
   /** Prompts closed without an answer. */
@@ -252,6 +254,8 @@ export interface SiteView {
   /** Whether the URL's site is on the effective blocklist. */
   blocked(url: string): boolean;
   allowed(url: string): boolean;
+  /** Whether the session may only read the URL's site; false when it is not `allowed`. */
+  readOnly(url: string): boolean;
   /** The tab as the agent sees it: in full on an allowed site, otherwise redacted. */
   tabInfo(tab: Tab): TabInfo;
 }
@@ -394,6 +398,14 @@ export function createSiteAccess<Handle>({
         !blocked(url)
       );
     };
+    const readOnlyStored = new Set(settings.readOnlySites);
+    const readOnly = (url: string): boolean => {
+      const site = siteOf(url);
+      if (site === undefined || !allowed(url)) return false;
+      // The session's own answer decides over a stored grant in the other mode.
+      if (granted?.allowed.has(site) === true) return granted.readOnly?.has(site) === true;
+      return readOnlyStored.has(site);
+    };
     const tabInfo = (tab: Tab): TabInfo => {
       const url = tab.url ?? "";
       if (allowed(url)) {
@@ -409,7 +421,7 @@ export function createSiteAccess<Handle>({
       const shownUrl = shownTabText(redactedUrl(tab.url), MAX_TAB_URL);
       return { id: tab.id, url: shownUrl, title: "", active: tab.active };
     };
-    return { blocked, allowed, tabInfo };
+    return { blocked, allowed, readOnly, tabInfo };
   }
 
   async function blocklisted(url: string): Promise<boolean> {
@@ -601,6 +613,7 @@ export function createSiteAccess<Handle>({
     if (site === "closed") state.closed = 0;
     else {
       ended = state.allowed.delete(site);
+      state.readOnly?.delete(site);
       state.refused.delete(site);
     }
     if (state.allowed.size === 0 && state.refused.size === 0 && state.closed === 0) {
@@ -1156,6 +1169,10 @@ export function siteBlocked(site: string): ToolError {
     "site_blocked",
     `Foxleash does not act on ${site}: it is on Foxleash's blocklist, which by default lists common financial and health sites.`,
   );
+}
+
+export function siteReadOnly(site: string, tool: string): ToolError {
+  return new ToolError("site_read_only", readOnlyRefusal(site, tool));
 }
 
 export function sessionStopped(): ToolError {

@@ -3,13 +3,14 @@ import { mayReachAllSites } from "./all-sites.ts";
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { documentTag, MAX_TAG_NUMBER } from "./element-refs.ts";
 import {
-  allowedPageSite,
+  allowedPage,
   NAVIGATION_WAIT_MS,
   pageLoading,
   refuseIfEnded,
   ToolError,
 } from "./handlers.ts";
 import { warn } from "./log.ts";
+import { isReadingKey, parseKey } from "./page-input.ts";
 import {
   capText,
   MAX_ERROR_MESSAGE,
@@ -22,7 +23,7 @@ import {
 import type { SessionGroups } from "./session-groups.ts";
 import { isRecord, TAG_MARK_KEY } from "./settings.ts";
 import { sitePattern } from "./site.ts";
-import type { SiteAccess } from "./site-access.ts";
+import { type SiteAccess, siteReadOnly } from "./site-access.ts";
 import type { TabNavigations } from "./tab-navigations.ts";
 
 /** The content script's bundle in the extension. */
@@ -69,12 +70,13 @@ export interface PageScriptsDeps<Handle> {
 
 export interface PageScripts {
   /**
-   * Sends a request to Foxleash's content script in the top frame of a tab the session may act
-   * in, injecting the script first, and returns the result of the request's page handler. Waits
-   * first for a navigation under way in the tab, and runs once more after one that began while
-   * it ran, unless it is an act already sent. An act that aims at a point or at the focused
-   * element is refused, unsent, when the tab began loading another page since the request started
-   * or the request waited for one. Refused with `session_ended`, unsent, once the session ended
+   * Sends a request to Foxleash's content script in the top frame of a tab the session may read,
+   * injecting the script first, and returns the result of the request's page handler. An act on a
+   * site the session may only read is refused with `site_read_only`, unsent, except press_key
+   * with a reading key. Waits first for a navigation under way in the tab, and runs once more
+   * after one that began while it ran, unless it is an act already sent. An act that aims at a
+   * point or at the focused element is refused, unsent, when the tab began loading another page
+   * since the request started or the request waited for one. Refused with `session_ended`, unsent, once the session ended
    * after `generation` was read. `onSend` runs right before each send of the request's message to
    * the page, after the waits and the gate's checks. `prepare` runs with the checked site on each
    * run, after the gate's checks and the content script's injection and before the message, within
@@ -154,20 +156,30 @@ export function createPageScripts<Handle>(deps: PageScriptsDeps<Handle>): PageSc
       const moved = () => navigations.begun(tabId) > begun;
       let sent = false;
       try {
-        const site = await allowedPageSite(deps, session, tabId);
+        const { site, readOnly } = await allowedPage(deps, session, tabId);
+        // Before anything is injected or tagged, so a refused act leaves no trace in the page.
+        if (readOnly) refuseOnReadOnly(type, params, site);
         // Also on a site Firefox gave access to: an act can load another site's page or file.
         if (acting && !(await mayReachAllSites(browser))) throw actNeedsAllSites(tabId);
         // A fresh tag for every message, so no two documents can take the same one.
         const tag = TAGLESS_REQUEST_TYPES.includes(type) ? null : await reserveTag(tabId);
         await inject(tabId, site, prepare);
-        await checkAgain(session, tabId, site);
+        const sentReadOnly = await checkAgain(session, tabId, site);
+        if (sentReadOnly) refuseOnReadOnly(type, params, site);
         if (moved()) throw pageChanged(tabId);
         if (blind && (waited || navigations.begun(tabId) > started)) throw unseenPage(tabId, type);
         refuseIfEnded(deps.access, session, generation);
         sent = true;
         // Here, not when the request starts: a navigation an act first waits for is not the act's.
         onSend?.();
-        const message: PageRequest = { kind: PAGE_REQUEST_KIND, type, site, tag, params };
+        const message: PageRequest = {
+          kind: PAGE_REQUEST_KIND,
+          type,
+          site,
+          tag,
+          readOnly: sentReadOnly,
+          params,
+        };
         const reply = await bounded(
           () => browser.tabs.sendMessage(tabId, message, { frameId: 0 }),
           PAGE_REPLY_MS,
@@ -364,16 +376,32 @@ export function createPageScripts<Handle>(deps: PageScriptsDeps<Handle>): PageSc
 
   /**
    * The gate again, after a wait during which the user may have withdrawn access or the tab moved
-   * on. `ran` names an act already sent.
+   * on. `ran` names an act already sent. Returns whether the session may only read the site now.
    */
   async function checkAgain(
     session: string,
     tabId: number,
     site: string,
     ran?: string,
-  ): Promise<void> {
-    if ((await allowedPageSite(deps, session, tabId)) !== site) throw pageChanged(tabId, ran);
+  ): Promise<boolean> {
+    const page = await allowedPage(deps, session, tabId);
+    if (page.site !== site) throw pageChanged(tabId, ran);
+    return page.readOnly;
   }
+}
+
+/**
+ * Refuses an act on a site the session may only read. press_key passes only for a key that
+ * reads: the page script checks where it goes.
+ */
+function refuseOnReadOnly(type: string, params: Record<string, unknown>, site: string): void {
+  if (!ACTING_REQUEST_TYPES.includes(type)) return;
+  if (type === "press_key") {
+    const key = ownField(params, "key");
+    const parsed = typeof key === "string" ? parseKey(key) : undefined;
+    if (typeof parsed === "object" && isReadingKey(parsed)) return;
+  }
+  throw siteReadOnly(site, type);
 }
 
 /** The storage call's result, with its failure logged. */

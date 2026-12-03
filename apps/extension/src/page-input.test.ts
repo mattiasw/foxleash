@@ -7,6 +7,7 @@ import {
   frameOnSite,
   implicitSubmission,
   isClickInput,
+  isReadingKey,
   isTypeableInput,
   keyDefault,
   lengthLimit,
@@ -592,6 +593,55 @@ describe("keyDefault", () => {
     }
     for (const name of ["Enter", "Escape", "ArrowDown", "ArrowUp"]) {
       assert.equal(keyDefault(key(`Shift+${name}`)), undefined, name);
+    }
+  });
+});
+
+describe("isReadingKey", () => {
+  const reading = [
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Escape",
+  ];
+
+  it("takes the keys that move around a page or close something, in any case", () => {
+    for (const text of reading) {
+      assert.equal(isReadingKey(key(text)), true, text);
+      assert.equal(isReadingKey(key(text.toLowerCase())), true, text.toLowerCase());
+    }
+  });
+
+  it("refuses every other key", () => {
+    for (const text of [
+      "Enter",
+      "Tab",
+      "Space",
+      " ",
+      "Backspace",
+      "Delete",
+      "Insert",
+      "F5",
+      "a",
+      "A",
+      "1",
+      "+",
+      "😀",
+    ]) {
+      assert.equal(isReadingKey(key(text)), false, text);
+    }
+  });
+
+  it("refuses a reading key with any modifier", () => {
+    for (const text of reading) {
+      for (const modifier of ["Shift", "Control", "Alt", "Meta"]) {
+        assert.equal(isReadingKey(key(`${modifier}+${text}`)), false, `${modifier}+${text}`);
+      }
     }
   });
 });

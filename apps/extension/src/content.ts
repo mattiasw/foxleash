@@ -22,6 +22,7 @@ import {
   ownField,
   PageError,
   type PageHandlers,
+  type PageRequestFacts,
 } from "./page-messages.ts";
 import { pageTextOptions, tidyText } from "./page-text.ts";
 import { readPageText, renderedText } from "./page-text-dom.ts";
@@ -107,9 +108,13 @@ if (!Object.hasOwn(globalThis, STARTED)) {
     type: act(watched, (params) => input.typeText(parsed(typeOptions(params)), { refs }), byRef),
     press_key: act(
       watched,
-      (params) =>
+      (params, request) =>
         withoutProtectedGetSubmit(memory, () =>
-          input.pressKey(parsed(pressKeyOptions(params)), { refs }),
+          input.pressKey(parsed(pressKeyOptions(params)), {
+            refs,
+            siteReadOnly: request.readOnly,
+            site: request.site,
+          }),
         ),
       (params) => (Object.hasOwn(params, "ref") ? byRef(params) : (focusedElement() ?? undefined)),
     ),
@@ -152,18 +157,18 @@ interface Watched {
  */
 function act(
   { memory, changes }: Watched,
-  handler: (params: Record<string, unknown>) => unknown,
+  handler: (params: Record<string, unknown>, request: PageRequestFacts) => unknown,
   target: (params: Record<string, unknown>) => Element | undefined,
   fromResult = false,
-): (params: Record<string, unknown>) => Promise<unknown> {
-  return async (params) => {
+): (params: Record<string, unknown>, request: PageRequestFacts) => Promise<unknown> {
+  return async (params, request) => {
     const before = target(params);
     const described = before === undefined ? undefined : describeElement(before, memory);
     const watch = changes.start();
     const finish = actions.watchFocusMoves();
     let result: unknown;
     try {
-      result = await handler(params);
+      result = await handler(params, request);
     } finally {
       finish();
     }

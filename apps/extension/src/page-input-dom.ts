@@ -15,6 +15,7 @@ import {
   frameOnSite,
   implicitSubmission,
   isClickInput,
+  isReadingKey,
   isTypeableInput,
   keyDefault,
   lengthLimit,
@@ -28,7 +29,7 @@ import {
   submitsImplicitly,
   type TypeOptions,
 } from "./page-input.ts";
-import { PageError } from "./page-messages.ts";
+import { PageError, readOnlyRefusal } from "./page-messages.ts";
 import { childrenOf, focusedElement, isEditingHost } from "./read-page.ts";
 
 export interface InputPage {
@@ -535,12 +536,20 @@ function insertAtCaret(editable: HTMLElement, host: HTMLElement, text: string): 
 /**
  * press_key in the page: keydown, keypress for Enter and characters, the key's default action
  * unless the page cancelled one of them, then keyup. Enter that would open a page on another
- * site is refused after keyup.
+ * site is refused after keyup. On a site the session may only read, only a reading key is sent,
+ * and only to an element that is not a field, a drop-down or editable, checked before anything
+ * is focused.
  */
-export function pressKey(options: PressKeyOptions, page: InputPage): Result<"press_key"> {
+export function pressKey(
+  options: PressKeyOptions,
+  page: InputPage & { siteReadOnly: boolean; site: string },
+): Result<"press_key"> {
   const key = parseKey(options.key);
   if (typeof key === "string") throw new PageError("invalid_params", key);
-  const { element: target, focused } = keyTarget(options.ref, page.refs);
+  if (page.siteReadOnly && !isReadingKey(key)) throw readOnlyKey(page.site);
+  const target = keyTarget(options.ref, page.refs);
+  if (page.siteReadOnly && editableAround(target)) throw readOnlyKey(page.site);
+  const focused = focusKeyTarget(target, options.ref);
   const view = viewOf(target);
   const init: KeyboardEventInit = {
     key: key.key,
@@ -576,24 +585,42 @@ export function pressKey(options: PressKeyOptions, page: InputPage): Result<"pre
   return { action, prevented: !pressed };
 }
 
+function readOnlyKey(site: string): PageError {
+  return new PageError("site_read_only", readOnlyRefusal(site, "press_key"));
+}
+
 /**
- * The element the key goes to: the ref'd one, focused first, else the focused element followed
- * into shadow roots; a focused frame is its frame element, since press_key stays in the top page.
- * Also whether it has focus, which a ref'd element a keyboard cannot reach does not take.
+ * The element the key goes to: the ref'd one, else the focused element followed into shadow
+ * roots; a focused frame is its frame element, since press_key stays in the top page.
  */
-function keyTarget(
-  ref: string | undefined,
-  refs: ElementRefs<Element>,
-): { element: Element; focused: boolean } {
-  if (ref === undefined) {
-    const element = focusedElement() ?? document.body ?? document.documentElement;
-    return { element, focused: true };
-  }
+function keyTarget(ref: string | undefined, refs: ElementRefs<Element>): Element {
+  if (ref === undefined) return focusedElement() ?? document.body ?? document.documentElement;
   const lookup = refs.resolve(ref);
   if ("error" in lookup) throw refError(ref, lookup.error);
-  const element = lookup.element;
+  return lookup.element;
+}
+
+/**
+ * Whether the element is, is inside, or is in a document that is a field, a drop-down or
+ * editable, in the flat tree.
+ */
+function editableAround(element: Element): boolean {
+  if (element.ownerDocument.designMode === "on") return true;
+  for (let current: Element | null = element; current !== null; current = flatParentOf(current)) {
+    if (current.matches("input, textarea, select")) return true;
+    if (current instanceof viewOf(current).HTMLElement && current.isContentEditable) return true;
+  }
+  return false;
+}
+
+/**
+ * Focuses a ref'd target, and tells whether the target has focus, which a ref'd element a
+ * keyboard cannot reach does not take. The focused element, aimed at without a ref, has it.
+ */
+function focusKeyTarget(element: Element, ref: string | undefined): boolean {
+  if (ref === undefined) return true;
   if (element instanceof HTMLElement || element instanceof SVGElement) focusWithEvents(element);
-  return { element, focused: focusedElement() === element };
+  return focusedElement() === element;
 }
 
 function defaultAction(

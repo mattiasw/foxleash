@@ -52,6 +52,7 @@ const REFUSALS: ReadonlyMap<string, string> = new Map([
   ["site_access_withheld", "Firefox withholds Foxleash's access to websites"],
   ["cross_site_navigation", "the act would leave for a site the session may not use"],
   ["protected_get_form", "the form would put a protected field's value in the page's address"],
+  ["site_read_only", "you allowed the site for reading only"],
 ]);
 
 type Describe = (params: Record<string, unknown>, result: unknown) => string;

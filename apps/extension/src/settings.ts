@@ -3,7 +3,10 @@ import { DEFAULT_BLOCKLIST } from "./default-blocklist.ts";
 import { warn } from "./log.ts";
 import { normalizeDomain, siteOf } from "./site.ts";
 
-/** A site allowed always is stored as `site:<site>` holding `{ grantedAt }`, one key per site. */
+/**
+ * A site allowed always is stored as `site:<site>` holding `{ grantedAt }`, or
+ * `{ grantedAt, readOnly: true }` when allowed for reading only, one key per site.
+ */
 export const SITE_KEY_PREFIX = "site:";
 
 /** A recipe is stored as `recipe:<name>`; recipes.ts reads and writes them. */
@@ -32,6 +35,8 @@ export type SettingsBrowser = Pick<BrowserApi, "storage">;
 export interface Settings {
   /** The sites allowed always, sorted. */
   sites: string[];
+  /** The sites of `sites` allowed always for reading only, sorted. */
+  readOnlySites: string[];
   /** The user's blocklist, normalized; undefined when none is stored or it is malformed. */
   blocklist: string[] | undefined;
   /** Whether each agent session opens in its own window; false unless `true` is stored. */
@@ -47,6 +52,7 @@ export interface Settings {
 export async function readSettings(browser: SettingsBrowser): Promise<Settings> {
   const items = await browser.storage.local.get(null);
   const sites: string[] = [];
+  const readOnlySites: string[] = [];
   let blocklist: string[] | undefined;
   let sessionWindow = false;
   let activityLog = true;
@@ -72,11 +78,21 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
     ) {
       continue;
     }
-    const site = grantedSite(key, items[key]);
-    if (site === undefined) warn({ event: "ignored_setting", key });
-    else sites.push(site);
+    const grant = grantedSite(key, items[key]);
+    if (grant === undefined) {
+      warn({ event: "ignored_setting", key });
+      continue;
+    }
+    sites.push(grant.site);
+    if (grant.readOnly) readOnlySites.push(grant.site);
   }
-  return { sites: sites.sort(), blocklist, sessionWindow, activityLog };
+  return {
+    sites: sites.sort(),
+    readOnlySites: readOnlySites.sort(),
+    blocklist,
+    sessionWindow,
+    activityLog,
+  };
 }
 
 /** The activity log setting's stored value read: only `false` is off; any other value warns. */
@@ -93,9 +109,25 @@ export function effectiveBlocklist(settings: Settings): readonly string[] {
 
 /** Stores the sites in one write, so either every key is stored or none is. */
 export function grantSite(browser: SettingsBrowser, ...sites: string[]): Promise<void> {
+  return grantSites(
+    browser,
+    sites.map((site) => ({ site, readOnly: false })),
+  );
+}
+
+/** Stores the grants in one write; a full grant is stored without a `readOnly` field. */
+export function grantSites(
+  browser: SettingsBrowser,
+  grants: readonly { site: string; readOnly: boolean }[],
+): Promise<void> {
   const grantedAt = new Date().toISOString();
   return browser.storage.local.set(
-    Object.fromEntries(sites.map((site) => [SITE_KEY_PREFIX + site, { grantedAt }])),
+    Object.fromEntries(
+      grants.map(({ site, readOnly }) => [
+        SITE_KEY_PREFIX + site,
+        readOnly ? { grantedAt, readOnly: true } : { grantedAt },
+      ]),
+    ),
   );
 }
 
@@ -175,12 +207,16 @@ function storedBlocklist(value: unknown): string[] | undefined {
   return [...patterns];
 }
 
-function grantedSite(key: string, value: unknown): string | undefined {
+/** A `readOnly` field other than `true` makes the grant malformed, so the site is not allowed. */
+function grantedSite(key: string, value: unknown): { site: string; readOnly: boolean } | undefined {
   if (!key.startsWith(SITE_KEY_PREFIX)) return undefined;
   const site = key.slice(SITE_KEY_PREFIX.length);
   if (siteOf(site) !== site) return undefined;
   if (!isRecord(value) || !Object.hasOwn(value, "grantedAt")) return undefined;
-  return typeof value.grantedAt === "string" ? site : undefined;
+  if (typeof value.grantedAt !== "string") return undefined;
+  const readOnly = Object.hasOwn(value, "readOnly");
+  if (readOnly && value.readOnly !== true) return undefined;
+  return { site, readOnly };
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

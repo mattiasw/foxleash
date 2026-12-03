@@ -25,7 +25,7 @@ import {
   type QuestionNotices,
 } from "./question-notices.ts";
 import { createSessionGroups, type SessionGroups } from "./session-groups.ts";
-import { grantSite, readSettings, saveBlocklist } from "./settings.ts";
+import { grantSite, grantSites, readSettings, saveBlocklist } from "./settings.ts";
 import { redactedUrl } from "./site.ts";
 import {
   APPROVAL_WAIT_MS,
@@ -101,6 +101,73 @@ describe("allowed", () => {
     sessions.set("__proto__", state(["https://a.example"]));
     assert.equal((await access.view("__proto__")).allowed("https://a.example/"), true);
     assert.equal((await access.view("constructor")).allowed("https://a.example/"), false);
+  });
+});
+
+describe("readOnly", () => {
+  it("is true for a site stored read-only and false for one stored in full", async () => {
+    const { fake, access } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://read.example", readOnly: true },
+      { site: "https://full.example", readOnly: false },
+    ]);
+    const view = await access.view("s1");
+    assert.equal(view.allowed("https://read.example/a"), true);
+    assert.equal(view.readOnly("https://read.example/a"), true);
+    assert.equal(view.readOnly("https://READ.example.:443/"), true);
+    assert.equal(view.readOnly("https://full.example/a"), false);
+  });
+
+  it("follows the session's own answer over a stored grant in the other mode", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://read.example", readOnly: true },
+      { site: "https://full.example", readOnly: false },
+    ]);
+    sessions.set("s1", {
+      allowed: new Set(["https://read.example", "https://full.example", "https://own.example"]),
+      readOnly: new Set(["https://full.example", "https://own.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const view = await access.view("s1");
+    assert.equal(view.readOnly("https://read.example/"), false);
+    assert.equal(view.readOnly("https://full.example/"), true);
+    assert.equal(view.readOnly("https://own.example/"), true);
+    const other = await access.view("s2");
+    assert.equal(other.readOnly("https://read.example/"), true);
+    assert.equal(other.readOnly("https://full.example/"), false);
+    assert.equal(other.readOnly("https://own.example/"), false);
+  });
+
+  it("is false for a site allowed for the session without a read-only set", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [{ site: "https://read.example", readOnly: true }]);
+    sessions.set("s1", state(["https://read.example"]));
+    assert.equal((await access.view("s1")).readOnly("https://read.example/"), false);
+  });
+
+  it("is false for a site that is not allowed, is blocked or is not a website", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [{ site: "https://paypal.com", readOnly: true }]);
+    sessions.set("s1", {
+      allowed: new Set(["https://venmo.com"]),
+      readOnly: new Set(["https://venmo.com", "https://not-allowed.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const view = await access.view("s1");
+    for (const url of [
+      "https://paypal.com/",
+      "https://venmo.com/",
+      "https://not-allowed.example/",
+      "http://paypal.com/",
+      "about:blank",
+      "",
+    ]) {
+      assert.equal(view.allowed(url), false, url);
+      assert.equal(view.readOnly(url), false, url);
+    }
   });
 });
 
@@ -2764,6 +2831,25 @@ describe("forget", () => {
     assert.equal(current.tabInfo(tab({ url: "https://a.example/x" })).title, "");
     assert.deepEqual(await access.check("s1", "https://a.example/"), { decision: "ask" });
     assert.deepEqual(await access.check("s1", "https://b.example/"), { decision: "allowed" });
+  });
+
+  it("forgets an allowed site's read-only mode with it", async () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", {
+      allowed: new Set(["https://a.example", "https://b.example"]),
+      readOnly: new Set(["https://a.example", "https://b.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    access.forget("s1", "https://a.example");
+    assert.deepEqual(sessions.get("s1"), {
+      allowed: new Set(["https://b.example"]),
+      readOnly: new Set(["https://b.example"]),
+      refused: new Set(),
+      closed: 0,
+    });
+    access.forget("s1", "closed");
+    assert.deepEqual(sessions.get("s1")?.readOnly, new Set(["https://b.example"]));
   });
 
   it("forgets a refused site, so the session is asked for it again", async () => {

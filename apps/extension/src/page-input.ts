@@ -57,6 +57,17 @@ const NAMED_KEYS: readonly string[] = [
   "F11",
   "F12",
 ];
+const READING_KEYS: readonly string[] = [
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Escape",
+];
 const MODIFIERS: ReadonlyMap<string, "shift" | "control" | "alt" | "meta"> = new Map([
   ["shift", "shift"],
   ["control", "control"],
@@ -309,6 +320,12 @@ export function keyDefault(key: ParsedKey): KeyDefault | undefined {
     default:
       return undefined;
   }
+}
+
+/** Whether press_key may send the key on a site allowed for reading only: no modifier held. */
+export function isReadingKey(key: ParsedKey): boolean {
+  if (key.shift || key.control || key.alt || key.meta) return false;
+  return READING_KEYS.includes(key.key);
 }
 
 /** Whether the key sends a keypress: Enter or a character, without Control or Meta. */

@@ -10,7 +10,16 @@ export interface PageRequest {
    * hands out no refs.
    */
   tag: string | null;
+  /** Whether the session may only read the site, as the background read it right before sending. */
+  readOnly: boolean;
   params: Record<string, unknown>;
+}
+
+/** What a page handler learns about its request beside the params. */
+export interface PageRequestFacts {
+  readOnly: boolean;
+  /** The request's site, which the content script checked is its document's. */
+  site: string;
 }
 
 /** The content script's reply, with the site of the document that answered. */
@@ -19,7 +28,10 @@ export type PageReply =
   | { ok: false; site: string; code: string; message: string };
 
 /** The content script's requests by type; a handler may return a promise. */
-export type PageHandlers = Record<string, (params: Record<string, unknown>) => unknown>;
+export type PageHandlers = Record<
+  string,
+  (params: Record<string, unknown>, request: PageRequestFacts) => unknown
+>;
 
 export const PAGE_REQUEST_KIND = "foxleash-page";
 
@@ -49,6 +61,7 @@ export const PAGE_ERROR_CODES: readonly string[] = [
   "protected_get_form",
   "not_editable",
   "no_effect",
+  "site_read_only",
 ];
 
 /** The background's cap on the length of a reply as JSON. */
@@ -94,11 +107,13 @@ export function handlePageMessage(
   const requestSite = ownField(message, "site");
   const params = ownField(message, "params");
   const tag = ownField(message, "tag");
+  const readOnly = ownField(message, "readOnly");
   if (
     typeof type !== "string" ||
     typeof requestSite !== "string" ||
     !isRecord(params) ||
-    (tag !== null && !isPageTag(tag))
+    (tag !== null && !isPageTag(tag)) ||
+    typeof readOnly !== "boolean"
   ) {
     return Promise.resolve(
       failure(site, "invalid_params", "Foxleash's page script got a request it cannot read."),
@@ -120,7 +135,16 @@ export function handlePageMessage(
       failure(site, "invalid_params", "Foxleash's page script has no request of that type."),
     );
   }
-  return run(handler, params, site, ctx.before);
+  return run((given) => handler(given, { readOnly, site }), params, site, ctx.before);
+}
+
+/** The refusal of an act on a site the user allowed for reading only; `tool` names the act. */
+export function readOnlyRefusal(site: string, tool: string): string {
+  const keys =
+    tool === "press_key"
+      ? " On such a site press_key sends only PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down or an editable area. To scroll, use scroll."
+      : "";
+  return `The user allowed Foxleash on ${site} for reading only, so ${tool} was refused and nothing was done in the page.${keys} Only the user can allow acting on this site: tell the user if the task needs it.`;
 }
 
 /**

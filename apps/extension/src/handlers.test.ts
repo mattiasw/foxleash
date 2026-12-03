@@ -41,6 +41,9 @@ import {
 import { createFileGuard } from "./file-guard.ts";
 import { CATCHER_OPTIONS, catchFilePickers } from "./file-picker-catcher.ts";
 import {
+  allowedPage,
+  allowedPageSite,
+  allowedSiteFor,
   BLANK_RELOAD_TIMEOUT_MS,
   CAPTURE_TIMEOUT_MS,
   CLOSE_CONFIRM_TIMEOUT_MS,
@@ -71,7 +74,7 @@ import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { FIELD_MASK_CSS, FRAME_HIDE_CSS, INPUT_MASK_CSS } from "./screenshot.ts";
 import { answerAs } from "./served-protocols.ts";
 import { createSessionGroups } from "./session-groups.ts";
-import { grantSite, revokeSite } from "./settings.ts";
+import { grantSite, grantSites, revokeSite } from "./settings.ts";
 import {
   APPROVAL_WAIT_MS,
   createSiteAccess,
@@ -5921,6 +5924,19 @@ describe("probe_input", { timeout: 10000 }, () => {
     await assert.rejects(call("s1", "probe_input", { tabId: tab.id }), blocked);
     await grant("https://www.paypal.com");
     await assert.rejects(call("s1", "probe_input", { tabId: tab.id }), blocked);
+    assert.deepEqual(fake.injections, []);
+  });
+
+  it("refuses a site allowed for reading only, with nothing injected", async () => {
+    const { fake, call, open } = setup();
+    await grantSites(fake.browser, [{ site: "https://a.example", readOnly: true }]);
+    const tab = await open("s1", "https://a.example/");
+    fake.injectionResults = [{ frameId: 0, result: RESULT }];
+    await assert.rejects(call("s1", "probe_input", { tabId: tab.id }), {
+      code: "site_read_only",
+      message:
+        "The user allowed Foxleash on https://a.example for reading only, so probe_input was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+    });
     assert.deepEqual(fake.injections, []);
   });
 
@@ -12680,6 +12696,46 @@ async function click(
   replyWith(async () => ({ ref: "b4", x: 1, y: 2 }));
   await call(session, "click", { tabId, ref: "b4" });
 }
+
+describe("allowedPage", { timeout: 10000 }, () => {
+  it("returns the site with whether the session may only read it, from one view", async (t) => {
+    const { fake, access, groups, open } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://read.example", readOnly: true },
+      { site: "https://full.example", readOnly: false },
+    ]);
+    const read = await open("s1", "https://read.example/a");
+    const full = await open("s1", "https://full.example/b");
+    const deps = { browser: fake.browser, groups, access };
+    const view = t.mock.method(access, "view");
+    assert.deepEqual(await allowedPage(deps, "s1", read.id), {
+      site: "https://read.example",
+      readOnly: true,
+    });
+    assert.equal(view.mock.callCount(), 1);
+    assert.deepEqual(await allowedPage(deps, "s1", full.id), {
+      site: "https://full.example",
+      readOnly: false,
+    });
+    assert.equal(await allowedPageSite(deps, "s1", read.id), "https://read.example");
+    assert.equal(
+      await allowedSiteFor(access, "s1", read.id, "https://read.example/c"),
+      "https://read.example",
+    );
+    assert.equal(view.mock.callCount(), 4);
+  });
+
+  it("refuses as allowedPageSite does", async () => {
+    const { fake, access, groups, open } = setup();
+    const deps = { browser: fake.browser, groups, access };
+    const tab = await open("s1");
+    fake.navigateByUser(tab.id, "https://read.example/");
+    await flush();
+    await rejectsWith(allowedPage(deps, "s1", tab.id), "site_not_approved");
+    await rejectsWith(allowedPage(deps, "s1", 99), "tab_not_found");
+    await rejectsWith(allowedSiteFor(access, "s1", tab.id, "about:blank"), "page_not_web");
+  });
+});
 
 describe("a stopped session", { timeout: 10000 }, () => {
   const STOPPED = {

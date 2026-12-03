@@ -11,6 +11,7 @@ import {
   PAGE_REQUEST_KIND,
   PageError,
   type PageHandlers,
+  readOnlyRefusal,
 } from "./page-messages.ts";
 
 const SITE = "https://a.example";
@@ -52,7 +53,14 @@ describe("handlePageMessage", () => {
       {},
       { kind: "other", type: "echo", site: SITE, params: {} },
       { type: "echo", site: SITE, params: {} },
-      Object.create({ kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} }),
+      Object.create({
+        kind: PAGE_REQUEST_KIND,
+        readOnly: false,
+        tag: TAG,
+        type: "echo",
+        site: SITE,
+        params: {},
+      }),
     ];
     for (const message of messages) {
       assert.equal(
@@ -67,24 +75,31 @@ describe("handlePageMessage", () => {
     const calls: unknown[] = [];
     const handlers: PageHandlers = { echo: (params) => calls.push(params) };
     const requests: unknown[] = [
-      { kind: PAGE_REQUEST_KIND, tag: TAG, site: SITE, params: {} },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: 1, site: SITE, params: {} },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", params: {} },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: 1, params: {} },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: null },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: [] },
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: "x" },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, site: SITE, params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: 1, site: SITE, params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: 1, params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE },
+      {
+        kind: PAGE_REQUEST_KIND,
+        readOnly: false,
+        tag: TAG,
+        type: "echo",
+        site: SITE,
+        params: null,
+      },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE, params: [] },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE, params: "x" },
       withInherited(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, site: SITE, params: {} },
+        { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, site: SITE, params: {} },
         { type: "echo" },
       ),
       withInherited(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", params: {} },
+        { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", params: {} },
         { site: SITE },
       ),
       withInherited(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE },
+        { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE },
         { params: {} },
       ),
     ];
@@ -102,7 +117,13 @@ describe("handlePageMessage", () => {
     const calls: unknown[] = [];
     const adopted: string[] = [];
     const handlers: PageHandlers = { echo: (params) => calls.push(params) };
-    const request = { kind: PAGE_REQUEST_KIND, type: "echo", site: SITE, params: {} };
+    const request = {
+      kind: PAGE_REQUEST_KIND,
+      readOnly: false,
+      type: "echo",
+      site: SITE,
+      params: {},
+    };
     const requests: unknown[] = [
       request,
       { ...request, tag: 1 },
@@ -135,6 +156,62 @@ describe("handlePageMessage", () => {
     assert.deepEqual(adopted, []);
   });
 
+  it("refuses a request without a boolean readOnly, and adopts no tag", async () => {
+    const calls: unknown[] = [];
+    const adopted: string[] = [];
+    const handlers: PageHandlers = { echo: (params) => calls.push(params) };
+    const request = { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} };
+    const requests: unknown[] = [
+      request,
+      { ...request, readOnly: "true" },
+      { ...request, readOnly: "false" },
+      { ...request, readOnly: 1 },
+      { ...request, readOnly: 0 },
+      { ...request, readOnly: null },
+      { ...request, readOnly: undefined },
+      { ...request, readOnly: new Boolean(false) },
+      withInherited(request, { readOnly: false }),
+    ];
+    for (const each of requests) {
+      assert.deepEqual(
+        await handlePageMessage(each, {
+          site: SITE,
+          handlers,
+          adopt: (tag) => adopted.push(tag),
+          before: noop,
+        }),
+        UNREADABLE,
+        JSON.stringify(each),
+      );
+    }
+    assert.deepEqual(calls, []);
+    assert.deepEqual(adopted, []);
+  });
+
+  it("passes the handler the request's readOnly and its checked site", async () => {
+    const calls: unknown[] = [];
+    const handlers: PageHandlers = {
+      echo: (params, request) => {
+        calls.push([params, request]);
+        return "echoed";
+      },
+    };
+    const params = { text: "hi" };
+    for (const readOnly of [true, false]) {
+      assert.deepEqual(
+        await handlePageMessage(
+          { kind: PAGE_REQUEST_KIND, readOnly, tag: TAG, type: "echo", site: SITE, params },
+          { site: SITE, handlers, adopt: noop, before: noop },
+        ),
+        { ok: true, site: SITE, result: "echoed" },
+      );
+    }
+    assert.deepEqual(calls, [
+      [params, { readOnly: true, site: SITE }],
+      [params, { readOnly: false, site: SITE }],
+    ]);
+  });
+
   it("runs a request whose tag is null without adopting a tag", async () => {
     const calls: string[] = [];
     const handlers: PageHandlers = {
@@ -143,7 +220,14 @@ describe("handlePageMessage", () => {
         return "echoed";
       },
     };
-    const request = { kind: PAGE_REQUEST_KIND, tag: null, type: "echo", site: SITE, params: {} };
+    const request = {
+      kind: PAGE_REQUEST_KIND,
+      readOnly: false,
+      tag: null,
+      type: "echo",
+      site: SITE,
+      params: {},
+    };
     assert.deepEqual(
       await handlePageMessage(request, {
         site: SITE,
@@ -171,6 +255,7 @@ describe("handlePageMessage", () => {
     };
     const request = {
       kind: PAGE_REQUEST_KIND,
+      readOnly: false,
       tag: "abcdefg",
       type: "echo",
       site: SITE,
@@ -198,7 +283,14 @@ describe("handlePageMessage", () => {
   it("refuses a request for another site without running its handler", async () => {
     const calls: unknown[] = [];
     const handlers: PageHandlers = { echo: (params) => calls.push(params) };
-    const request = { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} };
+    const request = {
+      kind: PAGE_REQUEST_KIND,
+      readOnly: false,
+      tag: TAG,
+      type: "echo",
+      site: SITE,
+      params: {},
+    };
     assert.deepEqual(
       await handlePageMessage(request, {
         site: "https://b.example",
@@ -225,7 +317,14 @@ describe("handlePageMessage", () => {
     it(`refuses the request type ${type}`, async () => {
       const calls: unknown[] = [];
       const handlers: PageHandlers = { echo: (params) => calls.push(params) };
-      const request = { kind: PAGE_REQUEST_KIND, tag: TAG, type, site: SITE, params: {} };
+      const request = {
+        kind: PAGE_REQUEST_KIND,
+        readOnly: false,
+        tag: TAG,
+        type,
+        site: SITE,
+        params: {},
+      };
       assert.deepEqual(
         await handlePageMessage(request, { site: SITE, handlers, adopt: noop, before: noop }),
         NO_SUCH_TYPE,
@@ -246,7 +345,7 @@ describe("handlePageMessage", () => {
     const params = { text: "hi" };
     assert.deepEqual(
       await handlePageMessage(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params },
+        { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE, params },
         { site: SITE, handlers, adopt: noop, before: noop },
       ),
       { ok: true, site: SITE, result: { echoed: "hi" } },
@@ -255,7 +354,14 @@ describe("handlePageMessage", () => {
     assert.equal(calls[0], params);
     assert.deepEqual(
       await handlePageMessage(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "later", site: SITE, params: {} },
+        {
+          kind: PAGE_REQUEST_KIND,
+          readOnly: false,
+          tag: TAG,
+          type: "later",
+          site: SITE,
+          params: {},
+        },
         { site: SITE, handlers, adopt: noop, before: noop },
       ),
       { ok: true, site: SITE, result: "done" },
@@ -317,7 +423,7 @@ describe("handlePageMessage", () => {
             },
       };
       const reply = handlePageMessage(
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "act", site: SITE, params: {} },
+        { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "act", site: SITE, params: {} },
         { site: SITE, handlers, adopt: noop, before: () => calls.push("before") },
       );
       assert.deepEqual(calls, ["before", "handler"], `async: ${later}`);
@@ -334,13 +440,50 @@ describe("handlePageMessage", () => {
     };
     const requests: [unknown, string | undefined][] = [
       [{ kind: "other", type: "echo", site: SITE, params: {} }, SITE],
-      [{ kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: null }, SITE],
       [
-        { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} },
+        {
+          kind: PAGE_REQUEST_KIND,
+          readOnly: false,
+          tag: TAG,
+          type: "echo",
+          site: SITE,
+          params: null,
+        },
+        SITE,
+      ],
+      [
+        {
+          kind: PAGE_REQUEST_KIND,
+          readOnly: false,
+          tag: TAG,
+          type: "echo",
+          site: SITE,
+          params: {},
+        },
         "https://b.example",
       ],
-      [{ kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} }, undefined],
-      [{ kind: PAGE_REQUEST_KIND, tag: TAG, type: "missing", site: SITE, params: {} }, SITE],
+      [
+        {
+          kind: PAGE_REQUEST_KIND,
+          readOnly: false,
+          tag: TAG,
+          type: "echo",
+          site: SITE,
+          params: {},
+        },
+        undefined,
+      ],
+      [
+        {
+          kind: PAGE_REQUEST_KIND,
+          readOnly: false,
+          tag: TAG,
+          type: "missing",
+          site: SITE,
+          params: {},
+        },
+        SITE,
+      ],
     ];
     for (const [request, site] of requests) {
       const reply = await handlePageMessage(request, { site, handlers, adopt: noop, before });
@@ -353,7 +496,7 @@ describe("handlePageMessage", () => {
     const calls: unknown[] = [];
     const handlers: PageHandlers = { echo: (params) => calls.push(params) };
     const reply = await handlePageMessage(
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type: "echo", site: SITE, params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type: "echo", site: SITE, params: {} },
       {
         site: SITE,
         handlers,
@@ -370,7 +513,7 @@ describe("handlePageMessage", () => {
 
   function call(handlers: PageHandlers, type: string): Promise<unknown> | undefined {
     return handlePageMessage(
-      { kind: PAGE_REQUEST_KIND, tag: TAG, type, site: SITE, params: {} },
+      { kind: PAGE_REQUEST_KIND, readOnly: false, tag: TAG, type, site: SITE, params: {} },
       { site: SITE, handlers, adopt: noop, before: noop },
     );
   }
@@ -441,9 +584,30 @@ describe("the page constants", () => {
       "protected_get_form",
       "not_editable",
       "no_effect",
+      "site_read_only",
     ]);
     assert.equal(PAGE_REQUEST_KIND, "foxleash-page");
     assert.equal(MAX_PAGE_REPLY_CHARS, 2_000_000);
+  });
+});
+
+describe("readOnlyRefusal", () => {
+  it("names the site and the refused act, and sends the agent to the user", () => {
+    assert.equal(
+      readOnlyRefusal("https://a.example", "click"),
+      "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+    );
+    assert.equal(
+      readOnlyRefusal("http://127.0.0.1:4567", "probe_input"),
+      "The user allowed Foxleash on http://127.0.0.1:4567 for reading only, so probe_input was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+    );
+  });
+
+  it("tells which keys press_key sends on such a site", () => {
+    assert.equal(
+      readOnlyRefusal("https://a.example", "press_key"),
+      "The user allowed Foxleash on https://a.example for reading only, so press_key was refused and nothing was done in the page. On such a site press_key sends only PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down or an editable area. To scroll, use scroll. Only the user can allow acting on this site: tell the user if the task needs it.",
+    );
   });
 });
 

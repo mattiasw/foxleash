@@ -62,6 +62,7 @@ export const TITLES = {
   inputFrames: "Fixture input frames",
   inputForms: "Fixture input forms",
   inputKeys: "Fixture input keys",
+  readOnly: "Fixture read only",
   fillForm: "Fixture fill form",
   console: "Fixture console",
   consoleCsp: "Fixture console CSP",
@@ -851,6 +852,8 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       sendHtml(response, inputFormsPage(request.socket.localPort ?? 0));
     } else if (path === "/input-keys") {
       sendHtml(response, INPUT_KEYS_PAGE);
+    } else if (path === "/read-only") {
+      sendHtml(response, READ_ONLY_PAGE);
     } else if (path === "/fill-form") {
       // The other site is the same server under localhost.
       sendHtml(response, fillFormPage(request.socket.localPort ?? 0));
@@ -4494,6 +4497,46 @@ window.focusedId = () => {
   }
   return focused === null ? null : focused.id || focused.localName;
 };
+</script>
+</body></html>
+`;
+
+// Fields, a drop-down, an editing host with a link and a non-editable button inside, and a field
+// in a shadow root, for press_key on a site allowed for reading only. window.keys records each
+// key event's innermost target, window.focuses each element that took focus, window.changes the
+// drop-down's changes.
+const READ_ONLY_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>${TITLES.readOnly}</title></head>
+<body>
+<input id="field" aria-label="Field">
+<textarea id="notes" aria-label="Notes"></textarea>
+<select id="fruit" aria-label="Fruit"><option>Apple</option><option>Banana</option><option>Cherry</option></select>
+<div id="editor" contenteditable="true" aria-label="Editor"><p>Some text and <a id="inside" href="#inside">Inside link</a> <span contenteditable="false"><button id="island">Island</button></span></p></div>
+<field-host id="host"></field-host>
+<div style="height: 3000px"></div>
+<script>
+window.keys = [];
+window.focuses = [];
+window.changes = [];
+for (const type of ["keydown", "keyup"]) {
+  document.addEventListener(type, (event) => {
+    window.keys.push(type + ":" + (event.composedPath()[0].id || "") + ":" + event.key);
+  }, true);
+}
+document.addEventListener("focusin", (event) => {
+  const target = event.composedPath()[0];
+  window.focuses.push(target.id || target.localName);
+}, true);
+const fruit = document.getElementById("fruit");
+fruit.addEventListener("input", () => window.changes.push("input:" + fruit.value));
+fruit.addEventListener("change", () => window.changes.push("change:" + fruit.value));
+customElements.define("field-host", class extends HTMLElement {
+  constructor() {
+    super();
+    window.fieldRoot = this.attachShadow({ mode: "open" });
+    window.fieldRoot.innerHTML = '<input id="shadow-field" aria-label="Shadow field">';
+  }
+});
 </script>
 </body></html>
 `;
