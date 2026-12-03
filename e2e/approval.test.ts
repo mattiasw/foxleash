@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readOnlyRefusal } from "../apps/extension/src/page-messages.ts";
 import { ARMING_DELAY_MS, HOLD_JOIN_MS } from "../apps/extension/src/prompt-arming.ts";
 import { type Firefox, isRecord, KEY, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
@@ -15,6 +16,7 @@ import {
   tabOf,
   tabsOf,
   titledTab,
+  untrustedContent,
 } from "./harness.ts";
 
 const ANSWER = {
@@ -28,6 +30,25 @@ const ANSWER_LABELS =
 // Where the Allow this session button is drawn, to show that a resize left it under the pointer.
 const ONCE_PLACE = `JSON.stringify(document.querySelector(${JSON.stringify(ANSWER.once)}).getBoundingClientRect())`;
 const UNARMED = "The buttons respond a moment after this window is focused.";
+const READ_ONLY_LABEL = "Only let the agent read this site: no clicks, typing, forms or uploads";
+const READ_ONLY_CHECKED = 'document.getElementById("read-only").checked';
+// The read-only box: its type, whether it is ticked, its label's text and class, and whether the
+// label comes before the answers, outside them.
+const READ_ONLY_BOX = `(() => {
+  const box = document.getElementById("read-only");
+  const label = box.closest("label");
+  const answers = document.getElementById("answers");
+  return JSON.stringify({
+    type: box.type,
+    checked: box.checked,
+    label: label.textContent.trim(),
+    check: label.classList.contains("check"),
+    before:
+      (label.compareDocumentPosition(answers) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      !answers.contains(label),
+  });
+})()`;
+const REF = "([a-z]{1,7}[1-9][0-9]*)";
 const UNARMED_COUNT =
   "document.querySelectorAll('button[data-answer][aria-disabled=\"true\"]').length";
 const PENDING_MS = 1500;
@@ -270,19 +291,8 @@ describe("the approval prompt, in real Firefox", () => {
     assert.deepEqual(await promptContexts(), []);
 
     const settings = await harness.settingsPage();
-    const revoke = `button[aria-label="Revoke ${other.site}"]`;
-    await firefox.click(settings, revoke);
-    await pollUntil(
-      async () => {
-        const listed = await firefox.evaluate(
-          settings,
-          `document.querySelector(${JSON.stringify(revoke)}) !== null`,
-        );
-        return listed === false ? true : undefined;
-      },
-      PAGE_TIMEOUT_MS,
-      `${other.site} to leave the settings page`,
-    );
+    assert.deepEqual(await storedGrant(settings, other.site), { grantedAt: "time" });
+    await revokeOnSettings(settings, other.site);
     await firefox.closeContext(settings);
 
     const revoked = await connected();
@@ -404,7 +414,7 @@ describe("the approval prompt, in real Firefox", () => {
     const text = String(await firefox.evaluate(prompt, "document.body.innerText"));
     assert.ok(
       text.includes(
-        "Allowing http://www.example.test also allows https://www.example.test, the secure version of the same site.",
+        "Allowing http://www.example.test also allows https://www.example.test, the secure version of the same site, for reading only too if you tick the box below. If https://www.example.test is already allowed, it keeps its setting, and if that is for this agent session only, Always allow also allows it always, for reading only if you tick the box or the session may only read it.",
       ),
       text,
     );
@@ -419,6 +429,114 @@ describe("the approval prompt, in real Firefox", () => {
     const closed = await opening;
     assert.ok(closed.includes("was closed without an answer"), closed);
     await session.close();
+  });
+
+  test("the read-only box is unticked above the answers and toggling it restarts the arming second", async (t) => {
+    const session = await connected();
+    t.after(() => session.close());
+    const hits = site.hits("/act");
+    const existing = await promptContexts();
+    const opening = pending(harness.ok(session, "tab_open", { url: site.url("/act") }));
+    const prompt = await harness.promptContext(existing);
+    await waitForQuestion(prompt, site.site);
+    assert.equal(
+      await firefox.evaluate(prompt, READ_ONLY_BOX),
+      JSON.stringify({
+        type: "checkbox",
+        checked: false,
+        label: READ_ONLY_LABEL,
+        check: true,
+        before: true,
+      }),
+    );
+
+    // Ticking it unarms the buttons, and a click right after does not answer.
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, "#read-only");
+    assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
+    assert.equal(await firefox.evaluate(prompt, READ_ONLY_CHECKED), true);
+    await firefox.click(prompt, ANSWER.once);
+    await waitForStatus(prompt, UNARMED);
+    await stillPending(opening, PENDING_MS);
+    assert.equal(site.hits("/act"), hits);
+
+    // So does clearing it.
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, "#read-only");
+    assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
+    assert.equal(await firefox.evaluate(prompt, READ_ONLY_CHECKED), false);
+
+    // Cleared, Allow this session allows acting on the site.
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, ANSWER.once);
+    const tab = tabOf(await opening);
+    assert.equal(tab.url, site.url("/act"));
+    await titledTab(harness, session, tab, TITLES.act);
+    const ref = refOf(await pageTree(session, tab.id), 'button "Toggle"');
+    await harness.ok(session, "click", { tabId: tab.id, ref });
+  });
+
+  test("the read-only box is reached and ticked by keyboard, and Tab then Enter answers", async (t) => {
+    const session = await connected();
+    t.after(() => session.close());
+    const existing = await promptContexts();
+    const opening = pending(harness.ok(session, "tab_open", { url: site.url("/act") }));
+    const prompt = await harness.promptContext(existing);
+    await waitForQuestion(prompt, site.site);
+    await waitFor(prompt, FOCUSED_ID, "heading");
+
+    await harness.waitForArmed(prompt);
+    await firefox.keys(prompt, [KEY.tab]);
+    assert.equal(await firefox.evaluate(prompt, FOCUSED_ID), "read-only");
+    await firefox.keys(prompt, [" "]);
+    assert.equal(await firefox.evaluate(prompt, READ_ONLY_CHECKED), true);
+    await harness.waitForArmed(prompt);
+    await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+    const tab = tabOf(await opening);
+    assert.equal(tab.url, site.url("/act"));
+    await titledTab(harness, session, tab, TITLES.act);
+    await assertClickRefused(session, tab.id);
+  });
+
+  test("with the read-only box ticked, a late Allow this session says so, and the agent reads but cannot act", {
+    timeout: 90_000,
+  }, async () => {
+    const { session, tabId } = await answeredAfterTimeout(true);
+    try {
+      const tab = tabOf(await harness.ok(session, "navigate", { tabId, url: site.url("/act") }));
+      assert.equal(tab.url, site.url("/act"));
+      await titledTab(harness, session, tab, TITLES.act);
+      await assertClickRefused(session, tab.id);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("with the read-only box ticked, Always allow stores the site for reading only", async (t) => {
+    const fresh = await startFixtureServer();
+    t.after(() => fresh.close());
+    const session = await connected();
+    try {
+      const existing = await promptContexts();
+      const opening = pending(harness.ok(session, "tab_open", { url: fresh.url("/a") }));
+      const prompt = await harness.promptContext(existing);
+      await waitForQuestion(prompt, fresh.site);
+      await firefox.click(prompt, "#read-only");
+      assert.equal(await firefox.evaluate(prompt, READ_ONLY_CHECKED), true);
+      await harness.waitForArmed(prompt);
+      await firefox.click(prompt, ANSWER.always);
+      await titledTab(harness, session, tabOf(await opening), TITLES.a);
+
+      const settings = await harness.settingsPage();
+      assert.deepEqual(await storedGrant(settings, fresh.site), {
+        grantedAt: "time",
+        readOnly: true,
+      });
+      await revokeOnSettings(settings, fresh.site);
+      await firefox.closeContext(settings);
+    } finally {
+      await session.close();
+    }
   });
 
   test("the prompt comes to the front, and its tab refuses going back while it asks", async () => {
@@ -515,7 +633,7 @@ describe("the approval prompt, in real Firefox", () => {
       // Focus reaches Allow this session before the buttons arm.
       await firefox.activate(elsewhere);
       await firefox.activate(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
 
@@ -527,10 +645,10 @@ describe("the approval prompt, in real Firefox", () => {
       assert.equal(site.hits("/a"), hits);
 
       // Nor does Space held while Enter is pressed on a button whose focus does not count: the
-      // Enter on the question starts the second again, so both Tabs arrive unarmed. Firefox
+      // Enter on the question starts the second again, so every Tab arrives unarmed. Firefox
       // clicks on Enter and again on the Space keyup.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.enter, KEY.tab, KEY.tab]);
+      await firefox.keys(prompt, [KEY.enter, KEY.tab, KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
       await harness.waitForArmed(prompt);
       await firefox.keys(prompt, [[" ", KEY.enter]]);
@@ -540,14 +658,14 @@ describe("the approval prompt, in real Firefox", () => {
       // Focus moved there while armed no longer counts after the page loses focus, for Enter or
       // Space.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
       await harness.showElsewhereAndBack(prompt, elsewhere);
       await harness.waitForArmed(prompt);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
       await pressRefused(prompt, [KEY.enter]);
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab]);
       await harness.showElsewhereAndBack(prompt, elsewhere);
       await harness.waitForArmed(prompt);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
@@ -558,14 +676,14 @@ describe("the approval prompt, in real Firefox", () => {
       // A letter typed after the buttons armed starts their second again, so moving to the button
       // right after it and pressing Enter does not answer.
       await harness.waitForArmed(prompt);
-      await pressRefused(prompt, ["x", KEY.tab, KEY.enter]);
+      await pressRefused(prompt, ["x", KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
       // Focus moved there while armed no longer counts after a letter, also once the buttons
       // arm again with focus still on it.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, "x"]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, "x"]);
       await harness.waitForArmed(prompt);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
       await pressRefused(prompt, [KEY.enter]);
@@ -577,13 +695,13 @@ describe("the approval prompt, in real Firefox", () => {
       await harness.waitForArmed(prompt);
       await firefox.click(prompt, "#heading");
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), null);
-      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
       // A letter typed while a counted Space is down starts the second again before its keyup.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, [" ", "x"]]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, [" ", "x"]]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
@@ -592,7 +710,7 @@ describe("the approval prompt, in real Firefox", () => {
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "no");
       await pressRefused(prompt, [KEY.enter]);
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       const tab = tabOf(await opening);
       assert.equal(tab.url, site.url("/a"));
       assert.equal(site.hits("/a"), hits + 1);
@@ -632,7 +750,7 @@ describe("the approval prompt, in real Firefox", () => {
       // Focus came back on no element, from which Tab never counts; from the question it does.
       await firefox.click(prompt, "#heading");
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.enter]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
       const text = await opening;
       assert.ok(text.includes(`The user did not allow Foxleash on ${site.site}`), text);
       assert.equal(site.hits("/a"), hits);
@@ -658,7 +776,7 @@ describe("the approval prompt, in real Firefox", () => {
       // focus Tab moves on from it.
       await firefox.activate(elsewhere);
       await firefox.activate(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "once");
       await harness.waitForArmed(prompt);
@@ -670,20 +788,20 @@ describe("the approval prompt, in real Firefox", () => {
       // call: the page arms again during a wait of PENDING_MS.
       await harness.waitForArmed(prompt);
       await focusAnswer(prompt, ANSWER.always);
-      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
       // A Tab while a counted Space is down starts the second again.
       await harness.waitForArmed(prompt);
-      await pressRefused(prompt, [KEY.tab, [" ", KEY.tab], KEY.enter]);
+      await pressRefused(prompt, [KEY.tab, KEY.tab, [" ", KEY.tab], KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
       // Refused presses no longer fill the pause: the window comes back with focus on Don't
       // allow, which does not count.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "no");
       await harness.showElsewhereAndBack(prompt, elsewhere);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "no");
@@ -691,15 +809,17 @@ describe("the approval prompt, in real Firefox", () => {
       await sleep(1100);
       await firefox.keys(prompt, [KEY.enter]);
       await sleep(TYPING_GAP_MS);
-      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.enter, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
-      // Focus from no element does not count.
+      // Focus from no element does not count. By script: where Firefox starts a Tab from no
+      // element depends on what held focus last.
       await harness.waitForArmed(prompt);
       await firefox.click(prompt, "#heading");
       await firefox.evaluate(prompt, "document.activeElement.blur()");
-      await pressRefused(prompt, [KEY.tab, KEY.enter]);
+      await focusAnswer(prompt, ANSWER.no);
+      await pressRefused(prompt, [KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
@@ -720,16 +840,16 @@ describe("the approval prompt, in real Firefox", () => {
 
       // Nor does focus that skips a button from a button whose focus counts.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab]);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ANSWER), "no");
       await focusAnswer(prompt, ANSWER.always);
       await pressRefused(prompt, [KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
-      // From the question, once armed, Tab, Tab and Space answer.
+      // From the question, once armed, Tab three times, past the read-only box, and Space answer.
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, " "]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, " "]);
       const tab = tabOf(await opening);
       assert.equal(tab.url, site.url("/a"));
       assert.equal(site.hits("/a"), hits + 1);
@@ -801,7 +921,7 @@ describe("the approval prompt, in real Firefox", () => {
       await harness.waitForArmed(prompt);
       await firefox.keys(prompt, [KEY.alt]);
       await sleep(2 * HOLD_JOIN_MS);
-      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
@@ -816,7 +936,7 @@ describe("the approval prompt, in real Firefox", () => {
       await firefox.activate(prompt);
       await sleep(1500);
       assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
-      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
@@ -825,7 +945,7 @@ describe("the approval prompt, in real Firefox", () => {
       await firefox.keys(prompt, [KEY.alt]);
       await firefox.click(prompt, "#heading");
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       const tab = tabOf(await opening);
       assert.equal(tab.url, site.url("/a"));
       assert.equal(site.hits("/a"), hits + 1);
@@ -859,7 +979,7 @@ describe("the approval prompt, in real Firefox", () => {
       await firefox.evaluate(prompt, UNSEEN_ESCAPE);
       await harness.waitForArmed(prompt);
       assert.equal(await firefox.evaluate(prompt, FOCUSED_ID), "heading");
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       const tab = tabOf(await opening);
       assert.equal(tab.url, site.url("/a"));
       assert.equal(site.hits("/a"), hits + 1);
@@ -1084,9 +1204,9 @@ describe("the approval prompt, in real Firefox", () => {
 
   /**
    * Opens the site in a fresh session and lets the call time out, then answers Allow this
-   * session in the prompt, which stays open.
+   * session in the prompt, which stays open; with `readOnly`, with the read-only box ticked.
    */
-  async function answeredAfterTimeout(): Promise<{
+  async function answeredAfterTimeout(readOnly = false): Promise<{
     session: Session;
     prompt: string;
     tabId: number;
@@ -1118,10 +1238,64 @@ describe("the approval prompt, in real Firefox", () => {
     assert.deepEqual(await promptContexts(), [prompt]);
     assert.equal(site.hits("/a"), hits);
 
+    if (readOnly) {
+      await firefox.click(prompt, "#read-only");
+      assert.equal(await firefox.evaluate(prompt, READ_ONLY_CHECKED), true);
+    }
     await harness.waitForArmed(prompt);
     await firefox.click(prompt, ANSWER.once);
-    await waitForStatus(prompt, "Allowed for this session. Ask the agent to try again.");
+    await waitForStatus(
+      prompt,
+      readOnly
+        ? "Allowed for this session, for reading only. Ask the agent to try again."
+        : "Allowed for this session. Ask the agent to try again.",
+    );
     return { session, prompt, tabId, hits };
+  }
+
+  /** That the agent reads the fixture's act page in the tab but its click is refused. */
+  async function assertClickRefused(session: Session, tabId: number): Promise<void> {
+    const ref = refOf(await pageTree(session, tabId), 'button "Toggle"');
+    const text = await harness.refused(session, "click", { tabId, ref });
+    assert.equal(untrustedContent(text), readOnlyRefusal(site.site, "click"), text);
+  }
+
+  /** The tree read_page gives for the tab. */
+  async function pageTree(session: Session, tabId: number): Promise<string> {
+    const read = await harness.call(session, "read_page", { tabId });
+    assert.equal(read.isError, false, read.text);
+    return untrustedContent(read.text) ?? "";
+  }
+
+  /** The value stored for the site, read on the settings page, its time replaced by "time". */
+  async function storedGrant(settings: string, origin: string): Promise<unknown> {
+    const key = JSON.stringify(`site:${origin}`);
+    const json = await firefox.evaluate(
+      settings,
+      `browser.storage.local.get(${key}).then((items) => JSON.stringify(items[${key}] ?? null))`,
+    );
+    const value: unknown = JSON.parse(String(json));
+    if (isRecord(value) && typeof value.grantedAt === "string") {
+      return { ...value, grantedAt: "time" };
+    }
+    return value;
+  }
+
+  /** Revokes the site on the settings page and waits for it to leave the list. */
+  async function revokeOnSettings(settings: string, origin: string): Promise<void> {
+    const revoke = `button[aria-label="Revoke ${origin}"]`;
+    await firefox.click(settings, revoke);
+    await pollUntil(
+      async () => {
+        const listed = await firefox.evaluate(
+          settings,
+          `document.querySelector(${JSON.stringify(revoke)}) !== null`,
+        );
+        return listed === false ? true : undefined;
+      },
+      PAGE_TIMEOUT_MS,
+      `${origin} to leave the settings page`,
+    );
   }
 
   /**
@@ -1153,7 +1327,7 @@ describe("the approval prompt, in real Firefox", () => {
   /**
    * Holds an armed prompt with the input `hold` sends, which can open a Firefox menu: the buttons
    * stay unarmed well past the second, a Tab path right after a key ends the hold is refused, and
-   * after a click ends it the buttons arm and Tab, Tab, Enter answers Allow this session.
+   * after a click ends it the buttons arm and three Tabs and Enter answer Allow this session.
    */
   async function heldUntilInput(hold: (prompt: string) => Promise<void>): Promise<void> {
     const session = await connected();
@@ -1168,7 +1342,7 @@ describe("the approval prompt, in real Firefox", () => {
       await hold(prompt);
       await sleep(1500);
       assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
-      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await pressRefused(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       await stillPending(opening, PENDING_MS);
       assert.equal(site.hits("/a"), hits);
 
@@ -1178,7 +1352,7 @@ describe("the approval prompt, in real Firefox", () => {
       assert.equal(await firefox.evaluate(prompt, UNARMED_COUNT), 3);
       await firefox.click(prompt, "#heading");
       await harness.waitForArmed(prompt);
-      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+      await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
       const tab = tabOf(await opening);
       assert.equal(tab.url, site.url("/a"));
       assert.equal(site.hits("/a"), hits + 1);
@@ -1264,4 +1438,10 @@ describe("the approval prompt, in real Firefox", () => {
 function pending<T>(call: Promise<T>): Promise<T> {
   call.catch(() => undefined);
   return call;
+}
+
+function refOf(tree: string, line: string): string {
+  const ref = new RegExp(`${line} \\[${REF}\\]`).exec(tree)?.[1];
+  assert.ok(ref !== undefined, `no ref for ${line} in:\n${tree}`);
+  return ref;
 }

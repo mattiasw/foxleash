@@ -11,7 +11,7 @@ import { ToolError } from "./handlers.ts";
 import { capText, readOnlyRefusal } from "./page-messages.ts";
 import type { QuestionNotices } from "./question-notices.ts";
 import type { SessionGroups } from "./session-groups.ts";
-import { effectiveBlocklist, grantSite, readSettings } from "./settings.ts";
+import { effectiveBlocklist, grantSites, readSettings } from "./settings.ts";
 import {
   hasPlainHost,
   hostOf,
@@ -259,6 +259,8 @@ export interface SiteView {
   allowed(url: string): boolean;
   /** Whether the session may only read the URL's site; false when it is not `allowed`. */
   readOnly(url: string): boolean;
+  /** Whether the site is allowed always: stored, whatever the blocklist says. */
+  stored(site: string): boolean;
   /** The tab as the agent sees it: in full on an allowed site, otherwise redacted. */
   tabInfo(tab: Tab): TabInfo;
 }
@@ -424,7 +426,7 @@ export function createSiteAccess<Handle>({
       const shownUrl = shownTabText(redactedUrl(tab.url), MAX_TAB_URL);
       return { id: tab.id, url: shownUrl, title: "", active: tab.active };
     };
-    return { blocked, allowed, readOnly, tabInfo };
+    return { blocked, allowed, readOnly, stored: (site) => stored.has(site), tabInfo };
   }
 
   async function blocklisted(url: string): Promise<boolean> {
@@ -577,12 +579,7 @@ export function createSiteAccess<Handle>({
     // Read, not stateOf: asking creates no session entry.
     const refused = sessions.get(session)?.refused;
     const states = new Map<string, SiteState>();
-    for (const site of sites) {
-      if (current.blocked(site)) states.set(site, "blocked");
-      else if (current.allowed(site)) states.set(site, "allowed");
-      else if (refused?.has(site) === true) states.set(site, "refused");
-      else states.set(site, "askable");
-    }
+    for (const site of sites) states.set(site, siteStateIn(current, refused, site));
     return states;
   }
 
@@ -981,12 +978,16 @@ export function createSiteAccess<Handle>({
         port,
         also === undefined ? { type: "prompt", site, url } : { type: "prompt", site, url, also },
       );
-    } else if (fields?.type === "answer" && isAnswer(fields.answer)) {
-      void answer(prompt, fields.answer);
+    } else if (
+      fields?.type === "answer" &&
+      isAnswer(fields.answer) &&
+      typeof fields.readOnly === "boolean"
+    ) {
+      void answer(prompt, fields.answer, fields.readOnly);
     }
   }
 
-  async function answer(prompt: Prompt<Handle>, given: Answer): Promise<void> {
+  async function answer(prompt: Prompt<Handle>, given: Answer, readOnly: boolean): Promise<void> {
     if (prompt.answering) return;
     prompt.answering = true;
     // The answer is in time even when saving it is slow.
@@ -996,26 +997,44 @@ export function createSiteAccess<Handle>({
     }
     if (given === "no") {
       stateOf(prompt.session).refused.add(prompt.site);
-      settle(prompt, given);
+      settle(prompt, given, readOnly);
       return;
     }
     const twin = prompt.also;
-    let twinState: SiteState | undefined;
+    let current: SiteView | undefined;
     if (twin !== undefined) {
       // A failed read, also of a stopped session, grants the asked site alone.
-      twinState = (await siteStates(prompt.session, [twin]).catch(() => undefined))?.get(twin);
+      current = await view(prompt.session).catch(() => undefined);
       // Dropped, ended or stopped during the read: an ended session's memory must not come back.
       if (prompts.get(prompt.session) !== prompt) return;
     }
+    const twinState =
+      twin === undefined || current === undefined
+        ? undefined
+        : siteStateIn(current, sessions.get(prompt.session)?.refused, twin);
     if (given === "always") {
-      // A twin allowed for this session only is stored too: "Always allow" covers both sites.
-      const storeTwin =
+      const held = sessions.get(prompt.session);
+      // A click on the http site's prompt never gives the https site more than the click says and
+      // never changes a grant the https site already has: otherwise an agent opening the http
+      // address could get the https site's grant widened or rewritten by the click it provokes.
+      let twinGrant: { site: string; readOnly: boolean } | undefined;
+      if (twin !== undefined && twinState === "askable") twinGrant = { site: twin, readOnly };
+      else if (
         twin !== undefined &&
-        (twinState === "askable" ||
-          (twinState === "allowed" && sessions.get(prompt.session)?.allowed.has(twin) === true));
+        twinState === "allowed" &&
+        current?.stored(twin) === false &&
+        held?.allowed.has(twin) === true
+      ) {
+        // Allowed for this session only: "Always allow" stores it too, in the stricter mode.
+        twinGrant = { site: twin, readOnly: readOnly || held.readOnly?.has(twin) === true };
+      }
+      const writtenTwin = twinGrant?.site;
       try {
         // Not added to the session's memory, so a revocation applies to the next request.
-        await grantSite(browser, prompt.site, ...(storeTwin ? [twin] : []));
+        await grantSites(browser, [
+          { site: prompt.site, readOnly },
+          ...(twinGrant === undefined ? [] : [twinGrant]),
+        ]);
       } catch {
         if (prompts.get(prompt.session) !== prompt) return;
         prompt.answering = false;
@@ -1028,28 +1047,38 @@ export function createSiteAccess<Handle>({
         if (prompt.port !== undefined) post(prompt.port, { type: "error" });
         return;
       }
-      // Dropped while saving: the grant stays, as it was the user's click.
+      const state = sessions.get(prompt.session);
+      const holdsSite = state?.allowed.has(prompt.site) === true;
+      // Dropped while saving: the grant stays, as it was the user's click. The session's memory
+      // may only narrow here: a memory this click was not for must not gain a full grant.
       if (prompts.get(prompt.session) !== prompt) {
-        answerGiven(prompt, given, storeTwin ? twin : undefined);
+        if (readOnly && holdsSite) setReadOnly(state, prompt.site, true);
+        answerGiven(prompt, given, writtenTwin);
         return;
       }
-      settle(prompt, given, storeTwin ? twin : undefined);
+      // The latest click on the site's own prompt sets the session's mode for it.
+      if (holdsSite) setReadOnly(state, prompt.site, readOnly);
+      settle(prompt, given, readOnly, writtenTwin);
       grantedSite(prompt.session, prompt.site);
       if (twinState === "askable" && twin !== undefined) grantedSite(prompt.session, twin);
     } else {
-      const { allowed } = stateOf(prompt.session);
-      const fresh = !allowed.has(prompt.site);
-      allowed.add(prompt.site);
+      const state = stateOf(prompt.session);
+      const fresh = !state.allowed.has(prompt.site);
+      state.allowed.add(prompt.site);
+      setReadOnly(state, prompt.site, readOnly);
       const twinGranted = twinState === "askable" && twin !== undefined;
-      if (twinGranted) allowed.add(twin);
-      settle(prompt, given, twinGranted ? twin : undefined);
+      if (twinGranted) {
+        state.allowed.add(twin);
+        setReadOnly(state, twin, readOnly);
+      }
+      settle(prompt, given, readOnly, twinGranted ? twin : undefined);
       if (fresh) grantedSite(prompt.session, prompt.site);
       if (twinGranted) grantedSite(prompt.session, twin);
     }
   }
 
   /** Ends the prompt with the user's answer; `twin` is the https site the answer allowed too. */
-  function settle(prompt: Prompt<Handle>, given: Answer, twin?: string): void {
+  function settle(prompt: Prompt<Handle>, given: Answer, readOnly: boolean, twin?: string): void {
     prompts.delete(prompt.session);
     notices?.clear(prompt.tabId);
     const { session, promptUrl, url } = prompt;
@@ -1069,6 +1098,7 @@ export function createSiteAccess<Handle>({
       post(prompt.port, {
         type: "done",
         answer: given,
+        readOnly: allowed && readOnly,
         loadsHere: allowed && waiter?.tabId === prompt.tabId,
         late: waiter === undefined,
       });
@@ -1108,6 +1138,27 @@ export function createSiteAccess<Handle>({
       sessions.set(session, state);
     }
     return state;
+  }
+}
+
+function siteStateIn(
+  current: SiteView,
+  refused: ReadonlySet<string> | undefined,
+  site: string,
+): SiteState {
+  if (current.blocked(site)) return "blocked";
+  if (current.allowed(site)) return "allowed";
+  if (refused?.has(site) === true) return "refused";
+  return "askable";
+}
+
+/** Sets the mode of a site the session holds: read-only, or full. */
+function setReadOnly(state: SessionState, site: string, readOnly: boolean): void {
+  if (readOnly) {
+    state.readOnly ??= new Set();
+    state.readOnly.add(site);
+  } else {
+    state.readOnly?.delete(site);
   }
 }
 

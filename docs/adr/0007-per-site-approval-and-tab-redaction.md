@@ -8,6 +8,11 @@ Amended 2026-12-01: allowing an http site on the default port also allows its ht
 the reverse; a load the agent started that ends on another site the session may not act on says
 so (`left`) rather than asking.
 
+Amended 2026-12-03: a box on the prompt allows a site for reading only; the background refuses
+acts there, the session's own answer decides the mode, and a click on an http site's prompt never
+widens or rewrites its https site's grant. Why: a grant could only be in full, so a site the agent
+only needs to read gave a fooled agent its clicks, typing and forms too.
+
 ## Context
 
 Foxleash acts in the user's logged-in Firefox, and a page can carry instructions aimed at the
@@ -34,10 +39,14 @@ the same answer, when the page named it and it is askable at the click. Otherwis
 http address Firefox never loads ([0101](0101-agent-loads-cancel-redirect-hops-to-blocklisted-sites.md),
 M5), an http approval did nothing. The cost: anyone on the network can change an http page, so
 an agent it fools can then act on the https site, with its secure cookies, unasked. The question
-names both sites. Checks still compare whole sites.
+names both sites. Checks still compare whole sites. The https site gets the answer's mode only
+when it is askable; one the session holds and that is not stored is stored in the stricter of the
+answer's mode and the session's, and a stored one is not written at all, so an agent opening the
+http address cannot get the https grant widened or rewritten by the click it provokes.
 
 **Approvals are stored one key per site.** An "always" answer is the `storage.local` key
-`site:<site>` holding `{ "grantedAt": "<ISO 8601>" }`, written in one `storage.local.set` (one key,
+`site:<site>` holding `{ "grantedAt": "<ISO 8601>" }`, with `"readOnly": true` added for a site
+allowed for reading only, written in one `storage.local.set` (one key,
 or two with the https site) and removed one key at a time, so the prompt and the settings page
 never race on a read-modify-write. A key that is not `site:` followed by exactly what `siteOf`
 gives back, or whose value is not an object with an own string `grantedAt`, is ignored and
@@ -70,6 +79,16 @@ short delay after the page is visible and focused, so a click meant for the repl
 land on it. Nothing arriving over native messaging can answer it. It offers three answers:
 "Allow this session" grants the site to this MCP session only; "Always allow" stores the grant
 until the user revokes it; "Don't allow" fails the request and is remembered for the session.
+
+**A grant can be read-only.** A box above the answers, unticked by default, makes either allow
+answer read-only; ticking or clearing it restarts the arming delay. On such a site the background
+refuses click, drag, type, fill_form, upload_file and press_key but for a few reading keys
+(`site_read_only`), before anything is sent; frames need no rule, since no act reaches another
+site's document. The session's own answer decides the mode over a stored grant, and the latest
+click on the site's own prompt sets it. A plain load still sends requests with the user's cookies,
+the agent still reads the whole site, and a page's scripts still react to hover, scroll and those
+keys. A build before this one reads a stored read-only grant as full; that is accepted, since an
+add-on is never downgraded.
 
 **Each session has a prompt budget**: at most one open prompt, and no more prompts once three
 were refused or closed without an answer, so a fooled agent cannot loop on prompts with a new

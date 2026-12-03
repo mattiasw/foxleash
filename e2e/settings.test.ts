@@ -34,6 +34,11 @@ const PAGE_STATE = `JSON.stringify({
       : (document.activeElement?.dataset?.site ?? null),
 })`;
 
+// The text of each session answer row the settings page lists.
+const ANSWER_ROWS = `JSON.stringify(
+  [...document.querySelectorAll("#answers li span")].map((span) => span.textContent)
+)`;
+
 interface PageState {
   sites: string[];
   texts: string[];
@@ -149,6 +154,37 @@ describe("sites allowed always, in real Firefox", () => {
     assert.deepEqual(
       tabs.map(({ id, url, title }) => ({ id, url, title })),
       [{ id: tabId, url: first.site, title: "" }],
+    );
+  });
+
+  test("a site allowed for this session with the read-only box ticked is listed as allowed for reading only", async (t) => {
+    const asking = await harness.connect();
+    t.after(() => asking.close());
+    await harness.waitUntilReady(asking);
+    const opening = harness.ok(asking, "tab_open", { url: second.url("/a") });
+    opening.catch(() => undefined);
+    const prompt = await harness.promptContext();
+    await firefox.click(prompt, "#read-only");
+    assert.equal(
+      await firefox.evaluate(prompt, 'document.getElementById("read-only").checked'),
+      true,
+    );
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, 'button[data-answer="once"]');
+    await titledTab(harness, asking, tabOf(await opening), TITLES.a);
+
+    const page = await harness.settingsPage();
+    t.after(() => firefox.closeContext(page));
+    const row = `${second.site}: allowed for reading only this session (`;
+    await pollUntil(
+      async () => {
+        const rows: unknown = JSON.parse(String(await firefox.evaluate(page, ANSWER_ROWS)));
+        assert.ok(Array.isArray(rows));
+        if (rows.some((text) => String(text).startsWith(row))) return true;
+        throw new Error(`the settings page lists ${JSON.stringify(rows)}`);
+      },
+      PAGE_TIMEOUT_MS,
+      `the settings page to list ${row}`,
     );
   });
 

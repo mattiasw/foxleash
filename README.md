@@ -206,6 +206,10 @@ After three refused or closed prompts, a session stops asking. Allowing a site's
 the standard port also allows its https address, the secure version of the same site, and the
 question says so.
 
+Tick "Only let the agent read this site: no clicks, typing, forms or uploads" on the question to
+allow a site for reading only: the agent can read its pages but not click, type, fill in forms or
+upload files there. See [Read-only sites](docs/security.md#read-only-sites).
+
 At the start of a task, the agent can also ask you on one page to allow the sites the task
 needs, for that session only. After three such pages or recipe pages that you discarded,
 refused or closed, Foxleash opens no more in that session.
@@ -233,11 +237,13 @@ The extension's settings page, in the Firefox add-ons manager, has:
   that installs it, or too old for the add-on or newer than it, with what to do,
 - a warning while Firefox withholds Foxleash's access to all websites, with a button that asks
   Firefox for it,
-- the sites you allowed always, each with a Revoke button,
+- the sites you allowed always, each with a Revoke button and marked "read only" when you allowed
+  it for reading only,
 - each running agent session, numbered in the order it started, with a Stop this session
-  button, and the sites you allowed or refused for it and the prompts you closed without an
-  answer, each with a Forget button, which makes Foxleash ask again (Foxleash keeps these answers
-  only in memory until the session ends), and a link to that session's activity,
+  button, and the sites you allowed (for reading only, when you ticked the box) or refused for it
+  and the prompts you closed without an answer, each with a Forget button, which makes Foxleash
+  ask again (Foxleash keeps these answers only in memory until the session ends), and a link to
+  that session's activity,
 - the blocklist, one domain per line,
 - your recipes, which you write, edit and delete there,
 - the setting "Open each agent session in its own window", off by default. When it is on, a
@@ -304,6 +310,9 @@ defense is complete. Foxleash limits what a fooled agent can do:
 - It acts on a site only after you approved that site in the browser. The approval can only
   come from your click, not from the agent. Content that site's pages embed from other sites,
   blocklisted ones included, can show up in what the agent reads, such as a screenshot.
+- On a site you allowed for reading only, it refuses clicks, typing, filling in forms, uploads
+  and every key but a few for reading, such as PageDown. The agent still reads everything there,
+  and loading a page can change something on some sites.
 - The settings list each running agent session with a Stop this session button: after your
   click Foxleash refuses every tool call of that session, also on sites you allowed always. A
   new agent session is not stopped, and an agent that can run programs on your computer can

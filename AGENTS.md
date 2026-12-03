@@ -173,6 +173,10 @@ permission prompts can be switched off:
   can.
 - A site is the URL's origin (scheme, host and port). Tabs on sites the session is not
   approved for reach the agent redacted to their site, with no title (ADR 0007).
+- On a site the user allowed for reading only, the extension refuses click, drag, type,
+  fill_form, upload_file and every key but a few reading keys (`site_read_only`); the session's
+  own answer decides the mode over a stored grant, and a click on an http site's prompt never
+  widens or rewrites its https site's grant (ADR 0007).
 - Financial and health sites are blocked by default.
 - A recipe is saved, and its sites granted for a session, only by a user click on an extension
   page; a recipe's sites are never granted always (ADR 0035).

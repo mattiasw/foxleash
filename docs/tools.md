@@ -25,6 +25,16 @@ that call for up to 30 seconds more; in that time the agent's next call about a 
 refused, and a call after that waits for the question again. After three refused or closed
 prompts, a session stops asking.
 
+The question has a box, "Only let the agent read this site: no clicks, typing, forms or uploads".
+With it ticked, either allow button allows the site for reading only: the agent reads pages there
+but cannot act in them (see [Acting in a page](#acting-in-a-page)). The page then says, for
+example, "Allowed for this session, for reading only." A session's own answer for a site decides
+its mode over a site allowed always. For an http site whose question also names its https site,
+an https site not allowed yet gets the same mode; one the session allowed for this session only
+keeps its mode in the session and is stored by "Always allow" for reading only when you ticked the
+box or the session may only read it; and one allowed always keeps its setting.
+[Read-only sites](security.md#read-only-sites) describes the mode and its limits.
+
 For a tab on a site you have not approved, the agent sees only the site's address (scheme, host
 and port), with no path, query or title. A local file shows only as `file:`.
 
@@ -520,6 +530,10 @@ the cache.
 
 ## Acting in a page
 
+On a site you allowed for reading only, `click`, `drag`, `type`, `fill_form` and `upload_file` are
+refused with the error code `site_read_only` before anything reaches the page, and so is
+`press_key` except for the keys [`press_key`](#press_key) lists. `hover` and `scroll` still work.
+
 ### `click`, `hover`, `scroll`, `drag`
 
 These act on an element from `read_page` (scrolled into view first) or at a point in the tab's
@@ -616,6 +630,13 @@ Enter on a link or in a form that leads to another site or out of the browser is
 clicks are. So is Enter that would send a form with GET while the form would send the value of a
 protected field. Enter on a link or in a form that opens a new tab meets the pop-up blocker, as
 clicks do.
+
+On a site you allowed for reading only, `press_key` sends only PageUp, PageDown, Home, End, the
+arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down
+or an editable area; any other key, or one of these aimed at such an element, is refused with
+`site_read_only` before anything is focused. These keys are only sent as key events and scroll
+nothing by themselves, so the agent scrolls with `scroll`. A page's own key handlers still react
+to them, and Escape still closes an open popover or dialog.
 
 ### What an action's result says
 

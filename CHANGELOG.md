@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upload wait for your answer on a page that opens in a new tab of the agent's tab group. It shows
   the site, the agent's tab and each file's name and size, and the files reach the page only after
   you click Upload there. Don't upload, or closing the page, refuses the upload.
+- The question whether to allow a site has a box, "Only let the agent read this site: no clicks,
+  typing, forms or uploads". With it ticked, the agent can read the site's pages but cannot click,
+  type, fill in forms or upload files there. The settings page shows which sites you allowed for
+  reading only.
 
 ## [0.9.1] - 2026-12-02
 

@@ -71,6 +71,10 @@ Amended 2026-12-03: the question whether to upload files
 and are answered only by input made for it. Why: with the setting on, an upload waits for a click
 on that page as a site waits for the site prompt.
 
+Amended 2026-12-03: the site prompt's box that allows the site for reading only sits above the
+answers; ticking or clearing it restarts the arming second, and a Tab path may start at it. Why:
+the box changes what the buttons grant.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
@@ -179,8 +183,9 @@ it saw go down since its last blur or hold, and no re-arm; (2) since then it saw
 and modifier keydowns, and focus moved, armed, from before the buttons onto the first and on from
 neighbour to neighbour to the button; (3) the Enter went down, or the Space down and up, on that
 button with no disarm between. An answer ends the path. From the resting element the k-th button is
-k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the propose page's
-`#heading` is 6); Shift+Tab alone answers nothing.
+k Tabs away, k + 1 while the warning about Firefox's access shows; on the site prompt, whose
+read-only box comes first, k + 1 and k + 2 (Save from the propose page's `#heading` is 6);
+Shift+Tab alone answers nothing.
 
 ### The selected tab
 

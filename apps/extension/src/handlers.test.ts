@@ -580,7 +580,7 @@ describe("tab_open", { timeout: 10000 }, () => {
     const promptUrl = fake.tabs.get((await promptOf("s1")).tabId)?.url ?? "";
     assert.match(promptUrl, PROMPT_URL);
     assert.deepEqual(creates, [{ url: promptUrl, active: false, discarded: true, windowId: 1 }]);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await opened;
   });
 
@@ -672,7 +672,7 @@ describe("tab_open with each session in its own window", { timeout: 10000 }, () 
     assert.notEqual(windowId, user.windowId);
     assert.equal(fake.groups.get(groupIdOf(fake, tabId))?.windowId, windowId);
     assert.deepEqual(tabsIn(fake, windowId), [tabId]);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await opened;
     assert.ok("tab" in result);
     assert.equal(result.tab.id, tabId);
@@ -949,7 +949,7 @@ describe("navigate", { timeout: 10000 }, () => {
       const prompt = await promptOf("s1");
       assert.equal(prompt.url, "https://c.example/next?q=1");
       assert.equal(prompt.site, "https://c.example");
-      shown.deliver({ type: "answer", answer: "once" });
+      shown.deliver({ type: "answer", answer: "once", readOnly: false });
       const result = await navigated;
       assert.ok("tab" in result);
       assert.equal(result.tab.url, "https://c.example/next?q=1");
@@ -3490,7 +3490,7 @@ describe("navigate reload of a tab Firefox unloaded", { timeout: 10000 }, () => 
     const reloaded = call("s1", "navigate", { tabId: other.id, action: "reload" });
     await flush();
     assert.deepEqual(fake.tabUpdates.slice(updates), []);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await reloaded;
     assert.ok("tab" in result);
     // The prompt's tab is the active one.
@@ -3641,7 +3641,7 @@ describe("a load whose page is ready before it completes", { timeout: 10000 }, (
     const { fake, timers, call, page } = setup();
     loadUntilReady(fake);
     const opening = call("s1", "tab_open", { url: "https://a.example/x" });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     timers.advance(LOAD_AFTER_READY_MS);
     const opened = await opening;
@@ -3702,7 +3702,7 @@ describe("a load whose page is ready before it completes", { timeout: 10000 }, (
     const opened = call("s1", "tab_open", { url: "https://a.example/x" }).finally(() => {
       done = true;
     });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(loadsOf(fake, "https://a.example/x"), 1);
     timers.advance(LOAD_AFTER_READY_MS - 1);
@@ -3791,7 +3791,7 @@ describe("a load whose page is ready before it completes", { timeout: 10000 }, (
     loadUntilReady(fake);
     await assertWaitsForComplete({ fake, timers }, tab.id, async () => {
       const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
-      (await page("s1")).deliver({ type: "answer", answer: "once" });
+      (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
       const result = await reloaded;
       assert.ok("tab" in result);
       return result.tab;
@@ -3845,7 +3845,7 @@ describe("a load that commits nothing into a tab Firefox unloaded", { timeout: 1
     navigated.catch(() => {});
     await flush();
     assert.equal(otherTab.discarded, true, "loaded before the answer");
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     for (let turn = 0; turn < 50 && otherTab.discarded; turn += 1) await flush();
     assert.equal(otherTab.discarded, false, "the load did not start");
     timers.advance(LOAD_TIMEOUT_MS);
@@ -3941,7 +3941,7 @@ describe("a load that ends in a file the file guard refuses", { timeout: 10000 }
     navigated.catch(() => {});
     const shown = await page("s1");
     const loads = loadNothing(fake);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     assert.equal(await begun(loads), tab.id);
     await assertFileRefused(fake, timers, tab.id, navigated);
   });
@@ -4111,7 +4111,7 @@ describe("a load redirected to a site on the blocklist", { timeout: 10000 }, () 
     navigated.catch(() => {});
     const shown = await page("s1");
     const loads = loadNothing(fake);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     assert.equal(await begun(loads), tab.id);
     await assertHopCancelled(fake, timers, tab.id, navigated);
   });
@@ -4171,7 +4171,7 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     const opening = call("s1", "tab_open", { url: "http://a.example/" });
     const shown = await page("s1");
     shown.deliver({ type: "ready" });
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await opening;
     assert.ok("tab" in result);
     assert.deepEqual(result, {
@@ -4197,7 +4197,7 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     redirectLoads(fake, "https://b.example/go", "https://c.example/landing");
     const navigated = call("s1", "navigate", { tabId: tab.id, url: "https://b.example/go" });
     await flush();
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     assert.deepEqual(await navigated, {
       tab: { id: tab.id, url: "https://c.example", title: "", active: true },
       left: { from: "https://b.example/go", site: "https://c.example" },
@@ -4227,7 +4227,7 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     assert.ok("left" in result);
     const updates = fake.tabUpdates.length;
     const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     assert.deepEqual(await reloaded, {
       tab: {
         id: tab.id,
@@ -4252,7 +4252,7 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     assert.ok("left" in result);
     redirectLoads(fake, "https://b.example/authorize?id=7", "https://c.example/login");
     const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     assert.deepEqual(await reloaded, {
       tab: { id: tab.id, url: "https://c.example", title: "", active: true },
       left: { from: "https://b.example/authorize?id=7", site: "https://c.example" },
@@ -4268,7 +4268,7 @@ describe("a load that left the site it started on", { timeout: 10000 }, () => {
     const shown = await timeOut("s1");
     await first;
     const { tabId } = await promptOf("s1");
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await call("s1", "navigate", { tabId, action: "reload" });
     assert.equal(fake.tabs.get(tabId)?.url, "https://c.example/landing");
     assert.ok("left" in result);
@@ -4518,7 +4518,7 @@ describe("a load that waits on Firefox's sign-in dialog", { timeout: 10000 }, ()
     const shown = await page("s1");
     const { tabId } = await promptOf("s1");
     const loads = loadNothing(fake);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     assert.equal(await begun(loads), tabId);
     await assertSignInNeeded(fake, timers, tabId, opening);
     await flush();
@@ -4756,7 +4756,7 @@ describe("approval", { timeout: 10000 }, () => {
     assert.equal(tab.active, true);
     assert.equal(tab.discarded, false);
     assert.equal(loadsOf(fake, "https://a.example/x"), 0);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     assert.deepEqual(await opened, {
       tab: {
         id: tabId,
@@ -4825,7 +4825,7 @@ describe("approval", { timeout: 10000 }, () => {
     );
     const shown = await timeOut("s1");
     await first;
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(access.openPrompt("s1"), undefined);
     const promptUrl = fake.tabs.get(tab.id)?.url;
@@ -4852,7 +4852,7 @@ describe("approval", { timeout: 10000 }, () => {
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
     const shown = await page("s1");
     const { tabId } = await promptOf("s1");
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     for (const tab of fake.tabs.values()) tab.active = tab.id === user.id;
     const result = await opened;
     assert.ok("tab" in result);
@@ -4999,7 +4999,7 @@ describe("approval", { timeout: 10000 }, () => {
       assert.equal(prompt.site, "https://b.example", label);
       assert.ok(fake.tabs.has(prompt.tabId), label);
       assert.equal(sessions.get("s1")?.closed ?? 0, 0, label);
-      (await page("s1")).deliver({ type: "answer", answer: "once" });
+      (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
       const result = await navigating;
       assert.ok(result !== undefined && "tab" in result, label);
       assert.deepEqual(result.tab, {
@@ -5106,7 +5106,7 @@ describe("approval", { timeout: 10000 }, () => {
       fake.ungroup(tabId);
       return stored;
     };
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await assert.rejects(opened, { code: "tab_not_in_group" });
     assert.equal(loadsOf(fake, "https://a.example/x"), 0);
   });
@@ -5119,7 +5119,7 @@ describe("approval", { timeout: 10000 }, () => {
     const shown = await page("s1");
     await flush();
     assert.equal(loadsOf(fake, "https://b.example/y"), 0);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await navigated;
     assert.ok("tab" in result);
     assert.equal(result.tab.url, "https://b.example/y");
@@ -5129,7 +5129,7 @@ describe("approval", { timeout: 10000 }, () => {
   it("keeps a tab refused by Don't allow on the prompt page", async () => {
     const { fake, call, page } = setup();
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
-    (await page("s1")).deliver({ type: "answer", answer: "no" });
+    (await page("s1")).deliver({ type: "answer", answer: "no", readOnly: false });
     await assert.rejects(opened, { code: "site_refused" });
     const [tab] = fake.tabs.values();
     assert.match(tab?.url ?? "", /^moz-extension:/);
@@ -5192,7 +5192,7 @@ describe("approval", { timeout: 10000 }, () => {
   it("refuses the prompt of a navigate on an answered prompt that was running when its session ended", async () => {
     const { fake, call, access, page } = setup();
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
-    (await page("s1")).deliver({ type: "answer", answer: "no" });
+    (await page("s1")).deliver({ type: "answer", answer: "no", readOnly: false });
     await assert.rejects(opened, { code: "site_refused" });
     const [tab] = fake.tabs.values();
     assert.ok(tab);
@@ -5322,7 +5322,7 @@ describe("approval", { timeout: 10000 }, () => {
     await assert.rejects(second, { code: "approval_pending" });
     const shown = await page("s1");
     assert.equal(fake.tabs.size, 1);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await first;
     assert.ok("tab" in result);
     assert.equal(result.tab.url, "https://a.example/");
@@ -5339,7 +5339,7 @@ describe("approval", { timeout: 10000 }, () => {
     const retry = call("s1", "tab_open", { url: "https://a.example/y" });
     await flush();
     assert.equal(fake.tabs.size, 1);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await retry;
     assert.ok("tab" in result);
     assert.deepEqual(result.tab, {
@@ -5366,7 +5366,7 @@ describe("approval", { timeout: 10000 }, () => {
       const retry = call("s1", "navigate", { tabId, ...params });
       await flush();
       assert.equal(loadsOf(fake, loaded), 0, loaded);
-      shown.deliver({ type: "answer", answer: "always" });
+      shown.deliver({ type: "answer", answer: "always", readOnly: false });
       const result = await retry;
       assert.ok("tab" in result);
       assert.equal(result.tab.url, loaded);
@@ -5382,7 +5382,7 @@ describe("approval", { timeout: 10000 }, () => {
     const shown = await timeOut("s1");
     await first;
     const { tabId } = await promptOf("s1");
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await call("s1", "navigate", { tabId, action: "reload" });
     assert.ok("tab" in result);
     assert.equal(result.tab.url, "https://a.example/x");
@@ -5405,7 +5405,7 @@ describe("approval", { timeout: 10000 }, () => {
       const { tabId } = await promptOf("s1");
       const promptUrl = fake.tabs.get(tabId)?.url;
       assert.ok(promptUrl?.includes("approve.html"), `prompt tab url: ${promptUrl}`);
-      shown.deliver({ type: "answer", answer: "once" });
+      shown.deliver({ type: "answer", answer: "once", readOnly: false });
       await flush();
       if (closed) fake.removeTab(tabId);
       const retry = call("s1", "tab_open", { url: "https://a.example/x" });
@@ -5430,7 +5430,7 @@ describe("approval", { timeout: 10000 }, () => {
     const shown = await timeOut("s1");
     await first;
     assert.equal((await promptOf("s1")).tabId, tab.id);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     fake.removeTab(tab.id);
     await assert.rejects(call("s1", "navigate", params), { code: "tab_not_found" });
@@ -5453,7 +5453,7 @@ describe("approval", { timeout: 10000 }, () => {
     const first = assert.rejects(call("s1", "navigate", params), { code: "approval_timeout" });
     const shown = await timeOut("s1");
     await first;
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     const result = await call("s1", "navigate", params);
     assert.ok("tab" in result);
@@ -5473,7 +5473,7 @@ describe("approval", { timeout: 10000 }, () => {
       const shown = await timeOut("s1");
       await first;
       if (late) {
-        shown.deliver({ type: "answer", answer: "once" });
+        shown.deliver({ type: "answer", answer: "once", readOnly: false });
         await flush();
       }
       const retry = call("s1", "navigate", params);
@@ -5481,7 +5481,7 @@ describe("approval", { timeout: 10000 }, () => {
       if (!late) {
         assert.equal(loadsOf(fake, "https://a.example/x"), 0);
         await assert.rejects(call("s1", "navigate", params), { code: "approval_pending" });
-        shown.deliver({ type: "answer", answer: "once" });
+        shown.deliver({ type: "answer", answer: "once", readOnly: false });
       }
       const result = await retry;
       assert.ok("tab" in result);
@@ -5497,7 +5497,7 @@ describe("approval", { timeout: 10000 }, () => {
     const { fake, call, page, promptOf } = setup();
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
     const { tabId } = await promptOf("s1");
-    (await page("s1")).deliver({ type: "answer", answer: "no" });
+    (await page("s1")).deliver({ type: "answer", answer: "no", readOnly: false });
     await assert.rejects(opened, { code: "site_refused" });
     await assert.rejects(call("s1", "navigate", { tabId, action: "reload" }), {
       code: "site_refused",
@@ -5549,7 +5549,7 @@ describe("approval", { timeout: 10000 }, () => {
       }
       return get(keys);
     };
-    first.deliver({ type: "answer", answer: "once" });
+    first.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(holding, false);
     const asking = call("s1", "navigate", { tabId: tab.id, url: "https://b.example/" });
@@ -5612,7 +5612,7 @@ describe("approval", { timeout: 10000 }, () => {
     const joined = call("s1", "navigate", { tabId: blank.id, url: "https://a.example/y" });
     await flush();
     assert.equal(loadsOf(fake, "https://a.example/y"), 0);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await joined;
     assert.ok("tab" in result);
     assert.equal(result.tab.id, blank.id);
@@ -5630,7 +5630,7 @@ describe("approval", { timeout: 10000 }, () => {
     const tab = await open("s1", "https://b.example/page");
     sessions.set("s1", state([]));
     const reloaded = call("s1", "navigate", { tabId: tab.id, action: "reload" });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await reloaded;
     assert.ok("tab" in result);
     assert.equal(result.tab.url, "https://b.example/page");
@@ -5657,7 +5657,7 @@ describe("approval", { timeout: 10000 }, () => {
       const reloaded = call("s1", "navigate", { tabId: other.id, action: "reload" });
       await flush();
       if (moved) otherTab.url = "https://c.example/";
-      shown.deliver({ type: "answer", answer: "once" });
+      shown.deliver({ type: "answer", answer: "once", readOnly: false });
       const result = await reloaded;
       assert.ok("tab" in result);
       assert.equal(result.tab.url, "https://a.example/page");
@@ -5687,7 +5687,7 @@ describe("approval", { timeout: 10000 }, () => {
     const updates = fake.tabUpdates.length;
     const reloaded = call("s1", "navigate", { tabId: other.id, action: "reload" });
     await flush();
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await reloaded;
     assert.ok("tab" in result);
     // The prompt's tab is the active one.
@@ -5710,7 +5710,7 @@ describe("approval", { timeout: 10000 }, () => {
     const shown = await page("s1");
     const { tabId } = await promptOf("s1");
     fake.ungroup(tabId);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await assert.rejects(opened, {
       code: "tab_not_in_group",
       message: `Tab ${tabId} is not in this session's tab group; open a tab with tab_open first.`,
@@ -5724,7 +5724,7 @@ describe("approval", { timeout: 10000 }, () => {
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
     const shown = await page("s1");
     await fake.browser.storage.local.set({ blocklist: ["a.example"] });
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await assert.rejects(opened, {
       code: "site_blocked",
       message:
@@ -6166,7 +6166,8 @@ describe("tab_select", { timeout: 10000 }, () => {
       const asking = call("s1", "navigate", { tabId: other.id, url: "https://b.example/" });
       void asking.catch(() => {});
       await promptOf("s1");
-      if (ending === "answered") (await page("s1")).deliver({ type: "answer", answer: "once" });
+      if (ending === "answered")
+        (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
       else fake.removeTab(other.id);
       await asking.catch(() => {});
       const selected = await call("s1", "tab_select", { tabId: approved.id });
@@ -6720,7 +6721,8 @@ describe("resize_window", { timeout: 10000 }, () => {
       const asking = call("s1", "navigate", { tabId: other.id, url: "https://b.example/" });
       void asking.catch(() => {});
       await promptOf("s1");
-      if (ending === "answered") (await page("s1")).deliver({ type: "answer", answer: "once" });
+      if (ending === "answered")
+        (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
       else fake.removeTab(other.id);
       await asking.catch(() => {});
       assert.deepEqual(
@@ -10093,7 +10095,7 @@ describe("loads and read_network while Firefox withholds access to all websites"
     fake.allUrls = false;
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
     const { tabId } = await promptOf("s1");
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     await assert.rejects(opened, LOAD_REFUSED);
     assert.equal(loadsOf(fake, "https://a.example/x"), 0);
     // The prompt was shown in the tab, which stays, as after any refusal there.
@@ -10106,7 +10108,7 @@ describe("loads and read_network while Firefox withholds access to all websites"
     const opened = call("s1", "tab_open", { url: "https://a.example/x" });
     const shown = await page("s1");
     fake.setAllUrls(true);
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     const result = await opened;
     assert.ok("tab" in result);
     assert.equal(result.tab.url, "https://a.example/x");
@@ -10118,7 +10120,7 @@ describe("loads and read_network while Firefox withholds access to all websites"
     const tab = await open("s1");
     fake.allUrls = false;
     const navigating = call("s1", "navigate", { tabId: tab.id, url: "https://a.example/" });
-    (await page("s1")).deliver({ type: "answer", answer: "once" });
+    (await page("s1")).deliver({ type: "answer", answer: "once", readOnly: false });
     await assert.rejects(navigating, LOAD_REFUSED);
     assert.equal(loadsOf(fake, "https://a.example/"), 0);
   });
@@ -13188,7 +13190,7 @@ describe("a request whose session ends while it runs", { timeout: 10000 }, () =>
       access.endSession("s1");
       return get(tabId);
     };
-    shown.deliver({ type: "answer", answer: "once" });
+    shown.deliver({ type: "answer", answer: "once", readOnly: false });
     await rejectsWith(navigating, "session_ended");
     assert.equal(loadsOf(fake, "https://a.example/"), 0);
   });

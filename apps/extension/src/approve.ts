@@ -34,6 +34,14 @@ const websiteAccess = element("website-access", PAGE);
 const websiteAccessGive = element("website-access-give", PAGE);
 const websiteAccessStatus = element("website-access-status", PAGE);
 const buttons = [...answers.querySelectorAll<HTMLButtonElement>("button[data-answer]")];
+const readOnlyFound = element("read-only", PAGE);
+if (!(readOnlyFound instanceof HTMLInputElement)) {
+  throw new Error(`The ${PAGE}'s #read-only is not an input.`);
+}
+const readOnlyBox: HTMLInputElement = readOnlyFound;
+const readOnlyFoundLabel = readOnlyBox.closest("label");
+if (readOnlyFoundLabel === null) throw new Error(`The ${PAGE}'s #read-only has no label.`);
+const readOnlyLabel: HTMLLabelElement = readOnlyFoundLabel;
 let state: State = "waiting";
 let port: Port | undefined;
 // True while Firefox's prompt for the access is open: keys meant for it must not answer.
@@ -67,6 +75,8 @@ watchWebsiteAccess({
   },
 });
 
+// The box changes what the buttons grant: a click aimed before the change must not answer.
+readOnlyBox.addEventListener("change", rearm);
 back.addEventListener("click", () => history.back());
 
 const id = new URLSearchParams(location.search).get("id");
@@ -76,11 +86,13 @@ else connect(id);
 function onAnswer(button: HTMLButtonElement): void {
   const answer = button.dataset.answer;
   if (!isAnswer(answer)) return;
+  const readOnly = readOnlyBox.checked;
   state = "saving";
+  readOnlyBox.disabled = true;
   renderButtons();
   announce(status, "Saving");
   try {
-    port?.postMessage({ type: "answer", answer });
+    port?.postMessage({ type: "answer", answer, readOnly });
   } catch {
     end();
   }
@@ -104,14 +116,20 @@ function receive(received: unknown): void {
   } else if (fields.type === "error") {
     if (state !== "saving") return;
     state = "prompt";
+    readOnlyBox.disabled = false;
     renderButtons();
     // Asking again: the second before arming counts from now.
     rearm();
     announce(status, "Firefox could not save the answer. Try again.");
   } else if (fields.type === "done") {
-    const { answer, loadsHere, late } = fields;
-    if (isAnswer(answer) && typeof loadsHere === "boolean" && typeof late === "boolean") {
-      done(answer, loadsHere, late);
+    const { answer, readOnly, loadsHere, late } = fields;
+    if (
+      isAnswer(answer) &&
+      typeof readOnly === "boolean" &&
+      typeof loadsHere === "boolean" &&
+      typeof late === "boolean"
+    ) {
+      done(answer, readOnly, loadsHere, late);
     }
   } else if (fields.type === "ended") {
     end();
@@ -127,7 +145,7 @@ function ask(site: string, url: string, alsoSite: string | undefined): void {
   credentials.hidden = !shown.credentials;
   // Laid out before the buttons arm: nothing may move them afterwards (ADR 0057).
   if (alsoSite !== undefined) {
-    also.textContent = `Allowing ${site} also allows ${alsoSite}, the secure version of the same site.`;
+    also.textContent = `Allowing ${site} also allows ${alsoSite}, the secure version of the same site, for reading only too if you tick the box below. If ${alsoSite} is already allowed, it keeps its setting, and if that is for this agent session only, Always allow also allows it always, for reading only if you tick the box or the session may only read it.`;
     also.hidden = false;
     for (const button of buttons) {
       const allows = button.dataset.answer === "once" || button.dataset.answer === "always";
@@ -156,18 +174,22 @@ function displayedUrl(url: string): { text: string; credentials: boolean } {
   return { text, credentials: hasCredentials };
 }
 
-function done(answer: Answer, loadsHere: boolean, late: boolean): void {
+function done(answer: Answer, readOnly: boolean, loadsHere: boolean, late: boolean): void {
   if (state === "done" || state === "ended") return;
   state = "done";
+  readOnlyLabel.remove();
   answers.remove();
   const loading = answer !== "no" && loadsHere;
   let text: string;
   if (answer === "no") {
     text = late ? "Not allowed." : "Not allowed. The agent was told.";
   } else if (loading) {
-    text = "Allowed. The agent is loading the page.";
+    text = readOnly
+      ? "Allowed for reading only. The agent is loading the page."
+      : "Allowed. The agent is loading the page.";
   } else {
-    text = answer === "once" ? "Allowed for this session." : "Allowed always.";
+    text = answer === "once" ? "Allowed for this session" : "Allowed always";
+    text += readOnly ? ", for reading only." : ".";
     if (late) text += " Ask the agent to try again.";
   }
   if (!loading) showAfter();
@@ -184,6 +206,7 @@ function showAfter(): void {
 function end(): void {
   if (state === "done" || state === "ended") return;
   state = "ended";
+  readOnlyLabel.remove();
   answers.remove();
   status.focus();
   announce(status, "This request has ended. Ask the agent to try again.");

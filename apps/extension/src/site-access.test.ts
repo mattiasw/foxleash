@@ -786,7 +786,7 @@ describe("ask", () => {
     assert.deepEqual(page.posted, [
       { type: "prompt", site: "https://a.example", url: "https://a.example/page" },
     ]);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
   });
@@ -1130,7 +1130,7 @@ describe("prompt page", () => {
     const noSender = fake.connectPage("approve", { id: FAKE_EXTENSION_ID });
     for (const page of [...pages, noSender]) {
       page.deliver({ type: "ready" });
-      page.deliver({ type: "answer", answer: "always" });
+      page.deliver({ type: "answer", answer: "always", readOnly: false });
       assert.deepEqual(page.posted, [{ type: "ended" }]);
       assert.equal(page.disconnected, true);
     }
@@ -1148,7 +1148,7 @@ describe("prompt page", () => {
         tab: { id: tab.id },
       });
       page.deliver({ type: "ready" });
-      page.deliver({ type: "answer", answer: "always" });
+      page.deliver({ type: "answer", answer: "always", readOnly: false });
       await flush();
       assert.deepEqual(page.posted, [], name);
       assert.equal(page.disconnected, false, name);
@@ -1160,7 +1160,7 @@ describe("prompt page", () => {
   it("ends a page of a prompt that has been answered", async () => {
     const { fake, tab, ask } = setup();
     const { promptUrl } = await ask();
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     const late = connect(fake, tab.id, promptUrl);
     assert.deepEqual(late.posted, [{ type: "ended" }]);
     assert.equal(late.disconnected, true);
@@ -1203,8 +1203,8 @@ describe("prompt page", () => {
       "ready",
       [],
       { type: "answer" },
-      { type: "answer", answer: "yes" },
-      { type: "answer", answer: ["once"] },
+      { type: "answer", answer: "yes", readOnly: false },
+      { type: "answer", answer: ["once"], readOnly: false },
       { type: "other" },
     ]) {
       page.deliver(message);
@@ -1224,12 +1224,12 @@ describe("prompt page", () => {
     const second = connect(fake, tab.id);
     second.deliver({ type: "ready" });
     assert.equal(second.posted.length, 1);
-    first.deliver({ type: "answer", answer: "no" });
+    first.deliver({ type: "answer", answer: "no", readOnly: false });
     first.deliver({ type: "ready" });
     await flush();
     assert.equal(answer.state, "pending");
     assert.equal(first.posted.length, 0);
-    second.deliver({ type: "answer", answer: "once" });
+    second.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
   });
@@ -1239,7 +1239,7 @@ describe("prompt page", () => {
     const { answer } = await ask();
     const first = connect(fake, tab.id);
     connect(fake, tab.id);
-    first.deliver({ type: "answer", answer: "once" });
+    first.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "pending");
   });
@@ -1250,7 +1250,7 @@ describe("prompt page", () => {
     const page = connect(fake, tab.id);
     page.disconnected = true;
     page.deliver({ type: "ready" });
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
   });
@@ -1261,10 +1261,12 @@ describe("answers", () => {
     const { fake, access, sessions, tab, ask } = setup();
     const { answer } = await ask();
     const page = connect(fake, tab.id);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
-    assert.deepEqual(page.posted, [{ type: "done", answer: "once", loadsHere: true, late: false }]);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "once", readOnly: false, loadsHere: true, late: false },
+    ]);
     assert.equal(page.disconnected, false);
     assert.deepEqual(sessions.get("s1"), state(["https://a.example"]));
     assert.equal(access.openPrompt("s1"), undefined);
@@ -1279,7 +1281,7 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.equal(answer.state, "pending");
     assert.deepEqual(page.posted, []);
@@ -1287,7 +1289,7 @@ describe("answers", () => {
     await flush();
     assert.equal(answer.state, "resolved");
     assert.deepEqual(page.posted, [
-      { type: "done", answer: "always", loadsHere: true, late: false },
+      { type: "done", answer: "always", readOnly: false, loadsHere: true, late: false },
     ]);
     assert.deepEqual((await readSettings(fake.browser)).sites, ["https://a.example"]);
     assert.equal(sessions.get("s1"), undefined);
@@ -1298,10 +1300,12 @@ describe("answers", () => {
     const { fake, access, sessions, tab, ask } = setup();
     const { answer } = await ask();
     const page = connect(fake, tab.id);
-    page.deliver({ type: "answer", answer: "no" });
+    page.deliver({ type: "answer", answer: "no", readOnly: false });
     await flush();
     assertRejected(answer, "site_refused", REFUSED);
-    assert.deepEqual(page.posted, [{ type: "done", answer: "no", loadsHere: false, late: false }]);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "no", readOnly: false, loadsHere: false, late: false },
+    ]);
     assert.deepEqual(sessions.get("s1")?.refused, new Set(["https://a.example"]));
     assert.equal(access.openPrompt("s1"), undefined);
     await assert.rejects(access.check("s1", "https://a.example/"), { code: "site_refused" });
@@ -1314,7 +1318,7 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     fake.failNextSet();
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assertRejected(
       answer,
@@ -1329,11 +1333,12 @@ describe("answers", () => {
       waiting: false,
       place: askedIn(tab.id),
     });
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual(page.posted[1], {
       type: "done",
       answer: "always",
+      readOnly: false,
       loadsHere: false,
       late: true,
     });
@@ -1345,7 +1350,7 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     fake.failNextSet();
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     page.drop();
     await flush();
     assertRejected(answer, "settings_write_failed");
@@ -1358,9 +1363,9 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
-    page.deliver({ type: "answer", answer: "always" });
-    page.deliver({ type: "answer", answer: "no" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
+    page.deliver({ type: "answer", answer: "no", readOnly: false });
     writes.release();
     await flush();
     assert.equal(writes.calls(), 1);
@@ -1373,7 +1378,7 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     timers.advance(APPROVAL_WAIT_MS * 2);
     writes.release();
     await flush();
@@ -1385,7 +1390,7 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     fake.removeTab(tab.id);
     writes.release();
     await flush();
@@ -1400,12 +1405,182 @@ describe("answers", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     fake.failNextSet();
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     fake.removeTab(tab.id);
     await flush();
     assertRejected(answer, "approval_closed");
     assert.deepEqual(page.posted, [{ type: "ended" }]);
     assert.equal(access.openPrompt("s1"), undefined);
+  });
+});
+
+describe("answers with the read-only box", () => {
+  const A = "https://a.example";
+  const READ_ONLY = { grantedAt: "time", readOnly: true };
+  const FULL = { grantedAt: "time" };
+
+  it("grants and refuses nothing on an answer without a boolean readOnly", async () => {
+    for (const given of ["once", "always", "no"]) {
+      for (const readOnly of [undefined, "true", "false", 1, 0, null, {}]) {
+        const { fake, access, sessions, tab, ask } = setup();
+        const { answer } = await ask();
+        const before = await fake.browser.storage.local.get(null);
+        const page = connect(fake, tab.id);
+        page.deliver(
+          readOnly === undefined
+            ? { type: "answer", answer: given }
+            : { type: "answer", answer: given, readOnly },
+        );
+        await flush();
+        const label = `${given} ${JSON.stringify(readOnly)}`;
+        assert.deepEqual(page.posted, [], label);
+        assert.equal(answer.state, "pending", label);
+        assert.equal(access.openPrompt("s1")?.waiting, true, label);
+        assert.equal(sessions.get("s1"), undefined, label);
+        assert.deepEqual(await fake.browser.storage.local.get(null), before, label);
+      }
+    }
+  });
+
+  it("allows the site for reading only this session on a ticked Allow this session", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    const { answer } = await ask();
+    const before = await fake.browser.storage.local.get(null);
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "answer", answer: "once", readOnly: true });
+    await flush();
+    assert.equal(answer.state, "resolved");
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "once", readOnly: true, loadsHere: true, late: false },
+    ]);
+    assert.deepEqual(sessions.get("s1"), { ...state([A]), readOnly: new Set([A]) });
+    assert.equal((await access.view("s1")).readOnly(`${A}/page`), true);
+    assert.deepEqual(
+      (await access.sessionAnswers()).map(({ session, readOnly }) => [session, readOnly]),
+      [["s1", [A]]],
+    );
+    assert.deepEqual(await fake.browser.storage.local.get(null), before);
+  });
+
+  it("stores the site read-only on a ticked Always allow, without session memory", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    const { answer } = await ask();
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "answer", answer: "always", readOnly: true });
+    await flush();
+    assert.equal(answer.state, "resolved");
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "always", readOnly: true, loadsHere: true, late: false },
+    ]);
+    assert.deepEqual(await storedGrant(fake, A), READ_ONLY);
+    assert.equal(sessions.get("s1"), undefined);
+    assert.equal((await access.view("s2")).readOnly(`${A}/`), true);
+  });
+
+  it("grants in full, storing no readOnly field, with the box unticked", async () => {
+    for (const given of ["once", "always"] as const) {
+      const { fake, access, sessions, tab, ask } = setup();
+      await ask();
+      const page = connect(fake, tab.id);
+      page.deliver({ type: "answer", answer: given, readOnly: false });
+      await flush();
+      assert.deepEqual(
+        page.posted,
+        [{ type: "done", answer: given, readOnly: false, loadsHere: true, late: false }],
+        given,
+      );
+      assert.deepEqual(sessions.get("s1"), given === "once" ? state([A]) : undefined, given);
+      assert.deepEqual(await storedGrant(fake, A), given === "once" ? undefined : FULL, given);
+      assert.equal((await access.view("s1")).readOnly(`${A}/`), false, given);
+    }
+  });
+
+  it("refuses as before on a ticked Don't allow, and says the answer is not read-only", async () => {
+    const { fake, sessions, tab, ask } = setup();
+    const { answer } = await ask();
+    const page = connect(fake, tab.id);
+    page.deliver({ type: "answer", answer: "no", readOnly: true });
+    await flush();
+    assertRejected(answer, "site_refused", REFUSED);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "no", readOnly: false, loadsHere: false, late: false },
+    ]);
+    assert.deepEqual(sessions.get("s1"), {
+      allowed: new Set(),
+      refused: new Set([A]),
+      closed: 0,
+    });
+  });
+
+  it("gives a site the session holds the answer's mode on either allow button", async () => {
+    for (const given of ["once", "always"] as const) {
+      for (const readOnly of [true, false]) {
+        const { fake, access, sessions, tab, ask } = setup();
+        await ask();
+        // Held in the other mode.
+        sessions.set("s1", {
+          allowed: new Set([A]),
+          ...(readOnly ? {} : { readOnly: new Set([A]) }),
+          refused: new Set(),
+          closed: 0,
+        });
+        connect(fake, tab.id).deliver({ type: "answer", answer: given, readOnly });
+        await flush();
+        const label = `${given} ${readOnly}`;
+        assert.equal((await access.view("s1")).readOnly(`${A}/`), readOnly, label);
+        assert.deepEqual(sessions.get("s1")?.allowed, new Set([A]), label);
+        const stored = given === "once" ? undefined : readOnly ? READ_ONLY : FULL;
+        assert.deepEqual(await storedGrant(fake, A), stored, label);
+      }
+    }
+  });
+
+  it("changes nothing in session memory when a ticked grant cannot be stored", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    await ask();
+    sessions.set("s1", state([A]));
+    const page = connect(fake, tab.id);
+    fake.failNextSet();
+    page.deliver({ type: "answer", answer: "always", readOnly: true });
+    await flush();
+    assert.deepEqual(page.posted, [{ type: "error" }]);
+    assert.deepEqual(sessions.get("s1"), state([A]));
+    assert.equal(await storedGrant(fake, A), undefined);
+    assert.equal(access.openPrompt("s1")?.site, A);
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
+    await flush();
+    assert.deepEqual(page.posted[1], {
+      type: "done",
+      answer: "always",
+      readOnly: false,
+      loadsHere: false,
+      late: true,
+    });
+    assert.deepEqual(await storedGrant(fake, A), FULL);
+    assert.deepEqual(sessions.get("s1"), state([A]));
+  });
+
+  it("only narrows the session's mode when the prompt closes while a grant is saved", async () => {
+    for (const readOnly of [true, false]) {
+      const { fake, sessions, tab, ask } = setup();
+      await ask();
+      const held: SessionState = {
+        allowed: new Set([A]),
+        ...(readOnly ? {} : { readOnly: new Set([A]) }),
+        refused: new Set(),
+        closed: 0,
+      };
+      sessions.set("s1", held);
+      const page = connect(fake, tab.id);
+      const writes = holdWrites(fake);
+      page.deliver({ type: "answer", answer: "always", readOnly });
+      fake.removeTab(tab.id);
+      writes.release();
+      await flush();
+      assert.deepEqual(await storedGrant(fake, A), readOnly ? READ_ONLY : FULL, `${readOnly}`);
+      assert.deepEqual(sessions.get("s1")?.readOnly, new Set([A]), `${readOnly}`);
+      assert.deepEqual(sessions.get("s1")?.allowed, new Set([A]), `${readOnly}`);
+    }
   });
 });
 
@@ -1432,7 +1607,7 @@ describe("the https site of an http site on the default port", () => {
 
   it("allows both sites for this session on Allow this session, asked site first", async () => {
     const { fake, access, sessions, answer, page, heard } = await httpPrompt();
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
     assert.deepEqual(sessions.get("s1"), state([HTTP, HTTPS]));
@@ -1444,7 +1619,7 @@ describe("the https site of an http site on the default port", () => {
   it("stores both sites in one write on Always allow", async () => {
     const { fake, sessions, answer, page, heard } = await httpPrompt();
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     writes.release();
     await flush();
@@ -1458,7 +1633,7 @@ describe("the https site of an http site on the default port", () => {
   it("stores an https site allowed for this session on Always allow, without telling of it", async () => {
     const { fake, sessions, page, heard } = await httpPrompt();
     sessions.set("s1", state([HTTPS]));
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
     assert.deepEqual(heard, [`s1 ${HTTP}`]);
@@ -1468,7 +1643,7 @@ describe("the https site of an http site on the default port", () => {
     const { fake, page, heard } = await httpPrompt();
     const stored = { grantedAt: "2026-01-02T03:04:05.000Z" };
     await fake.browser.storage.local.set({ [`site:${HTTPS}`]: stored });
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual((await fake.browser.storage.local.get(null))[`site:${HTTPS}`], stored);
     assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
@@ -1481,7 +1656,7 @@ describe("the https site of an http site on the default port", () => {
       await ask("s1", `${HTTPS}/page`);
       const page = connect(fake, tab.id);
       page.deliver({ type: "ready" });
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.deepEqual(page.posted[0], { type: "prompt", site: HTTPS, url: `${HTTPS}/page` });
       const expected = given === "once" ? state([HTTPS]) : undefined;
@@ -1496,7 +1671,7 @@ describe("the https site of an http site on the default port", () => {
       const site = `${HTTP}:${port}`;
       const { page, sessions } = await httpPrompt(`${site}/page`);
       assert.deepEqual(page.posted, [{ type: "prompt", site, url: `${site}/page` }], port);
-      page.deliver({ type: "answer", answer: "once" });
+      page.deliver({ type: "answer", answer: "once", readOnly: false });
       await flush();
       assert.deepEqual(sessions.get("s1"), state([site]), port);
     }
@@ -1506,7 +1681,7 @@ describe("the https site of an http site on the default port", () => {
     for (const given of ["once", "always"]) {
       const { fake, sessions, page, heard } = await httpPrompt();
       await saveBlocklist(fake.browser, ["a.example"]);
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.equal(sessions.get("s1")?.allowed.has(HTTPS) ?? false, false, given);
       assert.equal((await readSettings(fake.browser)).sites.includes(HTTPS), false, given);
@@ -1521,7 +1696,7 @@ describe("the https site of an http site on the default port", () => {
     const page = connect(fake, tab.id);
     page.deliver({ type: "ready" });
     assert.deepEqual(page.posted, [{ type: "prompt", site: HTTP, url: `${HTTP}/page` }]);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(sessions.get("s1")?.allowed, new Set([HTTP]));
   });
@@ -1533,7 +1708,7 @@ describe("the https site of an http site on the default port", () => {
     const page = connect(fake, tab.id);
     page.deliver({ type: "ready" });
     access.forget("s1", HTTPS);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(sessions.get("s1"), state([HTTP]));
   });
@@ -1547,7 +1722,7 @@ describe("the https site of an http site on the default port", () => {
     const page = connect(fake, tab.id);
     page.deliver({ type: "ready" });
     assert.deepEqual(page.posted, [ALSO]);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(sessions.get("s1"), state([HTTP, HTTPS]));
   });
@@ -1555,7 +1730,7 @@ describe("the https site of an http site on the default port", () => {
   it("grants no https site to a page that answers without having been told of it", async () => {
     const { fake, sessions, tab, ask } = setup();
     await ask("s1", `${HTTP}/page`);
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(sessions.get("s1"), state([HTTP]));
   });
@@ -1563,7 +1738,7 @@ describe("the https site of an http site on the default port", () => {
   it("grants the asked site alone when the https site's state cannot be read", async () => {
     const { fake, sessions, answer, page, heard } = await httpPrompt();
     fake.failNextGet();
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
     assert.deepEqual(sessions.get("s1"), state([HTTP]));
@@ -1581,7 +1756,7 @@ describe("the https site of an http site on the default port", () => {
         const context = await httpPrompt();
         const { fake, access, sessions, answer, page, heard } = context;
         const reads = holdReads(fake);
-        page.deliver({ type: "answer", answer: given });
+        page.deliver({ type: "answer", answer: given, readOnly: false });
         await flush();
         assert.equal(reads.calls(), 1, `${how} ${given}`);
         end(context);
@@ -1600,15 +1775,114 @@ describe("the https site of an http site on the default port", () => {
   it("stores neither site and keeps the question open when the write fails", async () => {
     const { fake, access, answer, page, heard } = await httpPrompt();
     fake.failNextSet();
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assertRejected(answer, "settings_write_failed");
     assert.deepEqual((await readSettings(fake.browser)).sites, []);
     assert.equal(access.openPrompt("s1")?.site, HTTP);
     assert.deepEqual(heard, []);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual((await readSettings(fake.browser)).sites, [HTTP, HTTPS]);
+  });
+
+  describe("with the read-only box", () => {
+    const READ_ONLY = { grantedAt: "time", readOnly: true };
+    const FULL = { grantedAt: "time" };
+
+    it("allows an https site not allowed yet for reading only too on a ticked Allow this session", async () => {
+      const { sessions, page, heard } = await httpPrompt();
+      page.deliver({ type: "answer", answer: "once", readOnly: true });
+      await flush();
+      assert.deepEqual(sessions.get("s1"), {
+        ...state([HTTP, HTTPS]),
+        readOnly: new Set([HTTP, HTTPS]),
+      });
+      assert.deepEqual(heard, [`s1 ${HTTP}`, `s1 ${HTTPS}`]);
+    });
+
+    it("stores an https site not allowed yet read-only too, in one write, on a ticked Always allow", async () => {
+      const { fake, sessions, page } = await httpPrompt();
+      const writes = holdWrites(fake);
+      page.deliver({ type: "answer", answer: "always", readOnly: true });
+      await flush();
+      writes.release();
+      await flush();
+      assert.equal(writes.calls(), 1);
+      assert.deepEqual(await storedGrant(fake, HTTP), READ_ONLY);
+      assert.deepEqual(await storedGrant(fake, HTTPS), READ_ONLY);
+      assert.equal(sessions.get("s1"), undefined);
+    });
+
+    it("stores an https site the session holds in the stricter mode, keeping the session's answer", async () => {
+      for (const ticked of [false, true]) {
+        for (const heldReadOnly of [false, true]) {
+          const { fake, sessions, page } = await httpPrompt();
+          sessions.set("s1", {
+            allowed: new Set([HTTPS]),
+            ...(heldReadOnly ? { readOnly: new Set([HTTPS]) } : {}),
+            refused: new Set(),
+            closed: 0,
+          });
+          const before = structuredClone(sessions.get("s1"));
+          page.deliver({ type: "answer", answer: "always", readOnly: ticked });
+          await flush();
+          const label = `ticked ${ticked}, held read-only ${heldReadOnly}`;
+          const twin = ticked || heldReadOnly ? READ_ONLY : FULL;
+          assert.deepEqual(await storedGrant(fake, HTTPS), twin, label);
+          assert.deepEqual(await storedGrant(fake, HTTP), ticked ? READ_ONLY : FULL, label);
+          assert.deepEqual(sessions.get("s1"), before, label);
+        }
+      }
+    });
+
+    it("never rewrites an https site stored already, nor tells of it", async () => {
+      for (const storedReadOnly of [false, true]) {
+        for (const holds of [false, true]) {
+          for (const ticked of [false, true]) {
+            const { fake, access, sessions, page } = await httpPrompt();
+            const answered: string[] = [];
+            access.onAnswer((_session, site, given) => answered.push(`${site} ${given}`));
+            const seeded = {
+              grantedAt: "2026-01-02T03:04:05.000Z",
+              ...(storedReadOnly ? { readOnly: true } : {}),
+            };
+            await fake.browser.storage.local.set({ [`site:${HTTPS}`]: seeded });
+            if (holds) {
+              // Held in the other mode.
+              sessions.set("s1", {
+                allowed: new Set([HTTPS]),
+                ...(storedReadOnly ? {} : { readOnly: new Set([HTTPS]) }),
+                refused: new Set(),
+                closed: 0,
+              });
+            }
+            const written: string[][] = [];
+            const set = fake.browser.storage.local.set;
+            fake.browser.storage.local.set = (items) => {
+              written.push(Object.keys(items));
+              return set(items);
+            };
+            page.deliver({ type: "answer", answer: "always", readOnly: ticked });
+            await flush();
+            const label = `stored read-only ${storedReadOnly}, held ${holds}, ticked ${ticked}`;
+            const raw = await fake.browser.storage.local.get(null);
+            assert.deepEqual(raw[`site:${HTTPS}`], seeded, label);
+            assert.deepEqual(written, [[`site:${HTTP}`]], label);
+            assert.deepEqual(answered, [`${HTTP} always`], label);
+          }
+        }
+      }
+    });
+
+    it("grants the asked site alone, read-only, when the https site's state cannot be read", async () => {
+      const { fake, sessions, answer, page } = await httpPrompt();
+      fake.failNextGet();
+      page.deliver({ type: "answer", answer: "once", readOnly: true });
+      await flush();
+      assert.equal(answer.state, "resolved");
+      assert.deepEqual(sessions.get("s1"), { ...state([HTTP]), readOnly: new Set([HTTP]) });
+    });
   });
 });
 
@@ -1638,9 +1912,11 @@ describe("waiting for the answer", () => {
     await ask();
     const page = connect(fake, tab.id);
     timers.advance(APPROVAL_WAIT_MS);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
-    assert.deepEqual(page.posted, [{ type: "done", answer: "once", loadsHere: false, late: true }]);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "once", readOnly: false, loadsHere: false, late: true },
+    ]);
     assert.deepEqual(sessions.get("s1")?.allowed, new Set(["https://a.example"]));
     assert.equal(access.openPrompt("s1"), undefined);
   });
@@ -1675,11 +1951,11 @@ describe("waiting for the answer", () => {
         code: "approval_pending",
       },
     );
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(joined.answer.state, "resolved");
     assert.deepEqual(page.posted, [
-      { type: "done", answer: "once", loadsHere: false, late: false },
+      { type: "done", answer: "once", readOnly: false, loadsHere: false, late: false },
     ]);
   });
 
@@ -1690,10 +1966,12 @@ describe("waiting for the answer", () => {
     timers.advance(APPROVAL_WAIT_MS);
     const joined = await ask("s1", "https://a.example/page");
     assert.equal(joined.approval.promptInTab, true);
-    page.deliver({ type: "answer", answer: "no" });
+    page.deliver({ type: "answer", answer: "no", readOnly: false });
     await flush();
     assertRejected(joined.answer, "site_refused");
-    assert.deepEqual(page.posted, [{ type: "done", answer: "no", loadsHere: false, late: false }]);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "no", readOnly: false, loadsHere: false, late: false },
+    ]);
   });
 
   it("times out a joined request too", async () => {
@@ -1851,9 +2129,11 @@ describe("a question whose window is not in front", () => {
     assert.deepEqual(page.posted, []);
     assert.equal(sessions.get("s1")?.closed ?? 0, 0);
     assert.equal(timers.pending(), 0);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
-    assert.deepEqual(page.posted, [{ type: "done", answer: "once", loadsHere: false, late: true }]);
+    assert.deepEqual(page.posted, [
+      { type: "done", answer: "once", readOnly: false, loadsHere: false, late: true },
+    ]);
   });
 
   it("ends the wait when the desktop refuses to bring the session's own window to the front", async () => {
@@ -1924,7 +2204,7 @@ describe("a question whose window is not in front", () => {
       const reads = countWindowReads(fake);
       const { answer } = await ask();
       const page = connect(fake, tab.id);
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.equal(answer.state, "resolved", given);
       timers.advance(FRONT_CHECK_MS);
@@ -1941,7 +2221,7 @@ describe("a question whose window is not in front", () => {
     const { answer } = await ask();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     timers.advance(FRONT_CHECK_MS);
     await flush();
     assert.equal(answer.state, "pending");
@@ -1962,7 +2242,7 @@ describe("a question whose window is not in front", () => {
       await flush();
       assert.equal(read.calls(), 1, given);
       const writes = holdWrites(fake);
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       read.release();
       await flush();
       writes.release();
@@ -1970,7 +2250,7 @@ describe("a question whose window is not in front", () => {
       assert.equal(answer.state, "resolved", given);
       assert.deepEqual(
         page.posted,
-        [{ type: "done", answer: given, loadsHere: true, late: false }],
+        [{ type: "done", answer: given, readOnly: false, loadsHere: true, late: false }],
         given,
       );
     }
@@ -2069,7 +2349,7 @@ describe("a question whose window is not in front", () => {
     await flush();
     const page = connect(fake, tab.id);
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     held.resolve();
     const answer = track((await asking).answer);
     assert.equal(timers.pending(), 0);
@@ -2159,7 +2439,7 @@ describe("a desktop notification for a question whose window is not in front", (
     timers.advance(APPROVAL_WAIT_MS);
     await flush();
     assert.equal(notices.shown.length, 1);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(notices.shown[0]?.open(), false);
     assert.deepEqual(notices.cleared, [tab.id]);
@@ -2206,7 +2486,7 @@ describe("a desktop notification for a question whose window is not in front", (
     fake.currentWindowId = 2;
     await ask();
     const page = connect(fake, tab.id);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     timers.advance(FRONT_CHECK_MS);
     await flush();
@@ -2238,7 +2518,7 @@ describe("a desktop notification for a question whose window is not in front", (
       const page = connect(fake, tab.id);
       timers.advance(FRONT_CHECK_MS);
       await flush();
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.deepEqual(notices.cleared, [tab.id], given);
       assert.equal(notices.shown[0]?.open(), false, given);
@@ -2348,7 +2628,7 @@ describe("closing a prompt", () => {
     await ask();
     const page = connect(fake, tab.id);
     holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     fake.removeTab(tab.id);
     assert.equal(sessions.get("s1"), undefined);
   });
@@ -2356,7 +2636,7 @@ describe("closing a prompt", () => {
   it("spends the budget after three refused or closed prompts", async () => {
     const { fake, access, tab, ask } = setup();
     await ask("s1", "https://a.example/");
-    connect(fake, tab.id).deliver({ type: "answer", answer: "no" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "no", readOnly: false });
     for (const site of ["https://b.example/", "https://c.example/"]) {
       const next = fake.openTab();
       await ask("s1", site, next.id);
@@ -2469,7 +2749,7 @@ describe("anyPromptOpen", () => {
     await ask("s1");
     assert.equal(access.anyPromptOpen(), true);
     await ask("s2", "https://b.example/page", other.id);
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(access.openPrompt("s1"), undefined);
     assert.equal(access.anyPromptOpen(), true);
@@ -2485,7 +2765,7 @@ describe("askedUrl", () => {
     await ask();
     const page = connect(fake, tab.id);
     assert.equal(access.askedUrl("s1", await fake.browser.tabs.get(tab.id)), undefined);
-    page.deliver({ type: "answer", answer: "no" });
+    page.deliver({ type: "answer", answer: "no", readOnly: false });
     await flush();
     const shown = await fake.browser.tabs.get(tab.id);
     assert.equal(access.askedUrl("s1", shown), "https://a.example/page");
@@ -2503,7 +2783,7 @@ describe("askedUrl", () => {
   it("forgets an answered prompt when its tab closes", async () => {
     const { fake, access, tab, ask } = setup();
     await ask();
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     const shown = await fake.browser.tabs.get(tab.id);
     assert.equal(access.askedUrl("s1", shown), "https://a.example/page");
@@ -2531,7 +2811,7 @@ describe("endSession", () => {
     assert.equal(sessions.has("s2"), true);
     assert.equal(access.openPrompt("s1"), undefined);
     assert.deepEqual(await access.check("s1", "https://c.example/"), { decision: "ask" });
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(sessions.has("s1"), false);
   });
@@ -2679,7 +2959,7 @@ describe("endSession", () => {
   it("keeps __proto__ an ordinary session id for answers", async () => {
     const { fake, access, sessions, tab, ask } = setup();
     await ask("__proto__");
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(sessions.get("__proto__"), state(["https://a.example"]));
     assert.deepEqual(await access.check("constructor", "https://a.example/"), {
@@ -2912,7 +3192,7 @@ describe("forget", () => {
   it("asks a session again whose prompts were answered and closed", async () => {
     const { fake, access, tab, ask } = setup();
     await ask("s1", "https://a.example/");
-    connect(fake, tab.id).deliver({ type: "answer", answer: "no" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "no", readOnly: false });
     for (const site of ["https://b.example/", "https://c.example/"]) {
       const next = fake.openTab();
       await ask("s1", site, next.id);
@@ -3346,6 +3626,15 @@ function holdWrites(fake: FakeBrowser): { release(): void; calls(): number } {
   return { release: () => held.resolve(), calls: () => calls };
 }
 
+/** The value stored for the site, its `grantedAt` replaced by "time" when it is a string. */
+async function storedGrant(fake: FakeBrowser, site: string): Promise<unknown> {
+  const value = (await fake.browser.storage.local.get(null))[`site:${site}`];
+  if (typeof value === "object" && value !== null && "grantedAt" in value) {
+    if (typeof value.grantedAt === "string") return { ...value, grantedAt: "time" };
+  }
+  return value;
+}
+
 /** Replaces `storage.local.get` with one that waits for `release`. */
 function holdReads(fake: FakeBrowser): { release(): void; calls(): number } {
   const held = Promise.withResolvers<void>();
@@ -3437,7 +3726,7 @@ describe("onGrant", () => {
     const { fake, access, tab, ask } = setup();
     const { answer } = await ask();
     const heard = listen(access, () => answer);
-    connect(fake, tab.id).deliver({ type: "answer", answer: "once" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     assert.deepEqual(heard, ["s1 https://a.example open:false answer:pending"]);
     await flush();
     assert.equal(answer.state, "resolved");
@@ -3448,7 +3737,7 @@ describe("onGrant", () => {
     await ask();
     const heard = listen(access);
     const writes = holdWrites(fake);
-    connect(fake, tab.id).deliver({ type: "answer", answer: "always" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual(heard, []);
     writes.release();
@@ -3460,14 +3749,22 @@ describe("onGrant", () => {
     const refused = setup();
     await refused.ask();
     const heard = listen(refused.access);
-    connect(refused.fake, refused.tab.id).deliver({ type: "answer", answer: "no" });
+    connect(refused.fake, refused.tab.id).deliver({
+      type: "answer",
+      answer: "no",
+      readOnly: false,
+    });
     await flush();
 
     const dropped = setup();
     await dropped.ask();
     dropped.access.onGrant((session, site) => heard.push(`${session} ${site}`));
     const writes = holdWrites(dropped.fake);
-    connect(dropped.fake, dropped.tab.id).deliver({ type: "answer", answer: "always" });
+    connect(dropped.fake, dropped.tab.id).deliver({
+      type: "answer",
+      answer: "always",
+      readOnly: false,
+    });
     dropped.fake.removeTab(dropped.tab.id);
     writes.release();
     await flush();
@@ -3476,14 +3773,18 @@ describe("onGrant", () => {
     await failed.ask();
     failed.access.onGrant((session, site) => heard.push(`${session} ${site}`));
     failed.fake.failNextSet();
-    connect(failed.fake, failed.tab.id).deliver({ type: "answer", answer: "always" });
+    connect(failed.fake, failed.tab.id).deliver({
+      type: "answer",
+      answer: "always",
+      readOnly: false,
+    });
     await flush();
 
     const again = setup();
     await again.ask();
     again.access.onGrant((session, site) => heard.push(`${session} ${site}`));
     again.sessions.set("s1", state(["https://a.example"]));
-    connect(again.fake, again.tab.id).deliver({ type: "answer", answer: "once" });
+    connect(again.fake, again.tab.id).deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(heard, []);
   });
@@ -3539,7 +3840,7 @@ describe("onAnswer", () => {
       await ask();
       const heard = listen(access);
       access.onAnswer((session, site, answer) => heard.push(`second ${session} ${site} ${answer}`));
-      connect(fake, tab.id).deliver({ type: "answer", answer: given });
+      connect(fake, tab.id).deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.deepEqual(heard, [
         `s1 https://a.example ${given} open:false`,
@@ -3555,7 +3856,7 @@ describe("onAnswer", () => {
       await ask("s1", "http://a.example/page");
       const page = connect(fake, tab.id);
       page.deliver({ type: "ready" });
-      page.deliver({ type: "answer", answer: given });
+      page.deliver({ type: "answer", answer: given, readOnly: false });
       await flush();
       assert.deepEqual(
         heard,
@@ -3573,7 +3874,7 @@ describe("onAnswer", () => {
     sessions.set("s1", state(["https://a.example"]));
     const page = connect(fake, tab.id);
     page.deliver({ type: "ready" });
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.deepEqual(heard, ["s1 http://a.example once open:false"]);
   });
@@ -3585,7 +3886,7 @@ describe("onAnswer", () => {
     const page = connect(fake, tab.id);
     page.deliver({ type: "ready" });
     const writes = holdWrites(fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     fake.removeTab(tab.id);
     assert.deepEqual(heard, []);
@@ -3602,7 +3903,7 @@ describe("onAnswer", () => {
     const heard = listen(access);
     await ask();
     fake.failNextSet();
-    connect(fake, tab.id).deliver({ type: "answer", answer: "always" });
+    connect(fake, tab.id).deliver({ type: "answer", answer: "always", readOnly: false });
     await flush();
     assert.deepEqual(heard, []);
   });
@@ -3626,7 +3927,7 @@ describe("onAnswer", () => {
     await answering.ask();
     const page = connect(answering.fake, answering.tab.id);
     holdWrites(answering.fake);
-    page.deliver({ type: "answer", answer: "always" });
+    page.deliver({ type: "answer", answer: "always", readOnly: false });
     answering.fake.removeTab(answering.tab.id);
 
     const ended = setup();
@@ -3731,7 +4032,7 @@ describe("stop", () => {
     assert.equal(sessions.has("s1"), false);
     // A page connecting later finds no prompt.
     assert.deepEqual(connect(fake, tab.id).posted, [{ type: "ended" }]);
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(sessions.has("s1"), false);
   });
@@ -3795,7 +4096,7 @@ describe("stop", () => {
     assert.deepEqual(page.posted, []);
     access.admit("s2");
     access.refuseIfStoppedAsking("s2");
-    page.deliver({ type: "answer", answer: "once" });
+    page.deliver({ type: "answer", answer: "once", readOnly: false });
     await flush();
     assert.equal(answer.state, "resolved");
   });

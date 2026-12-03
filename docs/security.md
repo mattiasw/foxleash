@@ -72,10 +72,14 @@ about a site whose host is a domain name of at most 253 characters or an IP addr
 punctuation in a host cannot make the question name another site.
 
 Allowing an http site on the default port, such as `http://example.com`, also allows the https
-site of the same host, `https://example.com`, with the same answer, never the reverse, and only
-when that https site is not blocked, refused in the session or allowed already; "Always" also
-stores it when it was allowed for this session only. The prompt names both sites. "Always" stores
-two sites, which the settings page lists and you revoke each on its own. The cost: anyone on the network between you and the site can change an http page, so after
+site of the same host, `https://example.com`, with the same answer and the same mode (see
+[Read-only sites](#read-only-sites)), never the reverse, and only when that https site is not
+blocked, refused in the session or allowed already; "Always" also stores it when it was allowed
+for this session only, for reading only when you ticked the box or the session may only read it,
+and leaves the session's own answer for it as it was. An https site you allowed always keeps its
+stored setting: a click on the http site's question never widens or rewrites it. The prompt names
+both sites. "Always" stores two sites, which the settings page lists and you revoke each on its
+own. The cost: anyone on the network between you and the site can change an http page, so after
 you allow an http address, an agent fooled by such a page can also act on the https site, with
 your login there, without asking you again.
 
@@ -111,6 +115,45 @@ redirect step to a site on the blocklist before it is sent (see [The blocklist](
 A page's own
 scripts can also open an email address. Whatever the agent puts in an address, types or submits in
 a page goes to that site, and to wherever that page sends it, as it would if you did it yourself.
+
+## Read-only sites
+
+The question whether to allow a site has a box, "Only let the agent read this site: no clicks,
+typing, forms or uploads". With it ticked, "Allow this session" and "Always allow" allow the site
+for reading only.
+
+On a site the session may only read, Foxleash refuses these with the error code `site_read_only`,
+before anything reaches the page:
+
+- `click`, `drag`, `type`, `fill_form` and `upload_file`,
+- `press_key`, except PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers,
+  aimed at an element that is not a field, a drop-down or an editable area.
+
+Those keys are only sent as key events and scroll nothing by themselves; the agent scrolls with
+`scroll`. The same holds for each step of `batch`. The agent can still use the tab tools,
+`navigate`, `read_page`, `get_page_text`, `screenshot`, `scroll`, `hover`, `wait_for`,
+`read_console`, `read_network` and `download` there. The extension enforces the mode, not the MCP
+client. Frames need no rule of their own, since no act reaches a document of another site.
+
+A session's own answer for a site decides its mode, and a site you allowed always decides it for
+sessions without an answer of their own. The settings page lists a site allowed always for reading
+only as "read only", and a session's answer as "allowed for reading only this session". For now you
+change the mode by revoking the site, or forgetting the session's answer, and approving the site
+again.
+
+The limits:
+
+- A plain page load can change something on some sites, such as an unsubscribe link, a sign-in
+  link sent by email or a logout address, and `navigate`, `tab_open` and `download` still send
+  requests with your cookies for the site.
+- The agent still reads everything on the site, so a fooled agent can carry what it read to
+  another approved site, or into an address it opens.
+- A page's own scripts react to hover, scroll, focus and those keys as they choose. `press_key`
+  does not look at ARIA roles, so a page's key listeners on a custom slider, list box, combo box,
+  radio group or form-associated custom element can change its value on an arrow key; a ref to a
+  label, or to a shadow host that passes focus on, can move focus into a field before the key; and
+  Escape can close a dialog or popover.
+- Content the page embeds from other sites is read as before.
 
 ## The agent's tab group
 
@@ -431,8 +474,9 @@ the page or close it. Such a tab stays open until you answer its dialog or close
 question still cannot be answered by mistake: its buttons stop answering as soon as its tab is
 hidden or Firefox's window loses focus, and answer again only after its tab has been shown, with
 the window focused, for a full second. They also stop answering when the window changes size,
-whoever resized it, or when the warning about Firefox's access to all websites shows or hides
-above them, and answer again a full second after. While Firefox's own question for that access,
+whoever resized it, when the warning about Firefox's access to all websites shows or hides above
+them, or when you tick or clear the box that allows a site for reading only, and answer again a
+full second after. While Firefox's own question for that access,
 opened by the warning's button, is open, they do not answer, and they answer again a full second
 after it closes.
 

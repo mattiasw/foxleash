@@ -284,10 +284,10 @@ describe("the approval pages while Firefox withholds access to all websites", ()
     await removeAccessShowsWarning(prompt, 3);
   });
 
-  test("Tab from the heading through the warning's button onto the first answer, then Enter, answers", async () => {
+  test("Tab from the heading through the warning's button and the read-only box onto the first answer, then Enter, answers", async () => {
     await firefox.evaluate(prompt, 'document.getElementById("heading").focus()');
     await harness.waitForArmed(prompt);
-    await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.enter]);
+    await firefox.keys(prompt, [KEY.tab, KEY.tab, KEY.tab, KEY.enter]);
     await pollUntil(
       async () => {
         const text = await firefox.evaluate(

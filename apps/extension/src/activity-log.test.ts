@@ -703,7 +703,11 @@ group("session events", () => {
     for (const given of ["once", "always", "no"] as const) {
       const tab = context.fake.openTab({ active: true });
       await context.access.ask("s1", `${SITE}/page`, tab.id, { generation: 0 });
-      connectPrompt(context.fake, tab.id).deliver({ type: "answer", answer: given });
+      connectPrompt(context.fake, tab.id).deliver({
+        type: "answer",
+        answer: given,
+        readOnly: false,
+      });
       await flush();
       await context.fake.browser.storage.local.remove(`site:${SITE}`);
       context.access.forget("s1", SITE);
@@ -714,7 +718,11 @@ group("session events", () => {
     context.fake.removeTab(tab.id);
     const unnumbered = context.fake.openTab({ active: true });
     await context.access.ask("s7", `${SITE}/page`, unnumbered.id, { generation: 0 });
-    connectPrompt(context.fake, unnumbered.id).deliver({ type: "answer", answer: "no" });
+    connectPrompt(context.fake, unnumbered.id).deliver({
+      type: "answer",
+      answer: "no",
+      readOnly: false,
+    });
     await flush();
     assert.deepEqual(
       context.log.entries().filter((entry) => entry.kind === "answer"),
