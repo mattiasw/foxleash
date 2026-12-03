@@ -20,6 +20,7 @@ import { answerAs } from "./served-protocols.ts";
 import { createSessionGroups } from "./session-groups.ts";
 import { createSiteAccess } from "./site-access.ts";
 import { createTabNavigations } from "./tab-navigations.ts";
+import { createUploadQuestions, type UploadQuestions } from "./upload-questions.ts";
 import { createUploads } from "./uploads.ts";
 
 declare const browser: BrowserApi;
@@ -33,7 +34,7 @@ const timers: Timers<ReturnType<typeof setTimeout>> = {
 const groups = createSessionGroups(
   browser,
   (tabId) => indicator.refresh(tabId),
-  (url) => recipes.isBlankPage(url),
+  (url) => recipes.isBlankPage(url) || uploadQuestions.isBlankPage(url),
 );
 const indicator = createIndicator({
   browser,
@@ -47,12 +48,28 @@ const access = createSiteAccess({
   groups,
   sessions: new Map(),
   timers,
-  otherPrompt: (session) => recipes.openPrompt(session),
+  otherPrompt: (session) => recipes.openPrompt(session) ?? uploadQuestions.openPrompt(session),
   notices,
 });
-const recipes: RecipePrompts = createRecipePrompts({ browser, groups, access, timers, notices });
+const recipes: RecipePrompts = createRecipePrompts({
+  browser,
+  groups,
+  access,
+  timers,
+  notices,
+  otherPrompt: (session) => uploadQuestions.openPrompt(session),
+});
+const uploadQuestions: UploadQuestions = createUploadQuestions({
+  browser,
+  groups,
+  access,
+  timers,
+  notices,
+  otherPrompt: (session) => recipes.openPrompt(session),
+});
 access.onStop((session) => {
   recipes.endSession(session);
+  uploadQuestions.endSession(session);
   void indicator.refreshSession(session);
 });
 access.onRunningChange((session) => void indicator.refreshSession(session));
@@ -66,7 +83,13 @@ const recordings = createConsoleRecording({
 });
 const network = createNetworkLog({ browser, groups, access, now: () => Date.now() });
 const files = createFileGuard({ browser, groups, access, timers, now: () => Date.now() });
-createRemovedFiles({ browser, files, access, recipes, now: () => Date.now() });
+createRemovedFiles({
+  browser,
+  files,
+  access,
+  recipes: { anyPageOpen: () => recipes.anyPageOpen() || uploadQuestions.anyPageOpen() },
+  now: () => Date.now(),
+});
 const hops = createLoadHops({ browser, access, timers });
 const views = createPageViews({ browser, groups, access });
 const navigations = createTabNavigations({ browser, timers });
@@ -109,6 +132,7 @@ const handleRequest = createHandlers({
   hops,
   downloads,
   recipes,
+  uploadQuestions,
   settle,
   views,
   now: () => Date.now(),
@@ -122,6 +146,7 @@ const connection = createConnection({
     uploads.endSession(session);
     views.endSession(session);
     recipes.endSession(session);
+    uploadQuestions.endSession(session);
     return groups.endSession(session);
   },
   timers,

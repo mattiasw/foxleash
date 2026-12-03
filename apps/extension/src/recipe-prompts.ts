@@ -57,6 +57,11 @@ export interface RecipePromptsDeps<Handle> {
   timers: Timers<Handle>;
   /** Desktop notifications for questions whose window stayed behind other windows. */
   notices?: Pick<QuestionNotices, "show" | "clear">;
+  /**
+   * The session's open upload question, which no recipe page opens beside; `question` says what
+   * it asks and `place` where it is, as `promptPlace` says it.
+   */
+  otherPrompt?: (session: string) => { tabId: number; question: string; place: string } | undefined;
 }
 
 export interface RecipePrompts {
@@ -178,6 +183,7 @@ export function createRecipePrompts<Handle>({
   access,
   timers,
   notices,
+  otherPrompt,
 }: RecipePromptsDeps<Handle>): RecipePrompts {
   // Maps throughout: session ids and recipe names may be "__proto__".
   const open = new Map<string, RecipePage<Handle>>();
@@ -435,6 +441,8 @@ export function createRecipePrompts<Handle>({
   function refuseBesideSitePrompt(session: string): void {
     const site = access.openPrompt(session);
     if (site !== undefined) throw approvalPending(site.place, `whether to allow ${site.site}`);
+    const page = otherPrompt?.(session);
+    if (page !== undefined) throw approvalPending(page.place, page.question);
   }
 
   /** Where the page is now, with no await: results are built right before a load. */

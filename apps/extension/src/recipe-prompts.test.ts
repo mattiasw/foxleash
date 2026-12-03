@@ -3322,6 +3322,34 @@ describe("where a recipe page is", { timeout: 10000 }, () => {
   });
 });
 
+describe("a recipe page beside an upload question", { timeout: 10000 }, () => {
+  it("opens no propose, run or request page, nor joins one, while the upload question is open", async () => {
+    let uploading = false;
+    const upload = {
+      tabId: 99,
+      question: "whether to upload files to https://a.example",
+      place: pageIn(99, "Upload these files?"),
+    };
+    const { fake, recipes } = setup(undefined, (session) =>
+      uploading && session === "s1" ? upload : undefined,
+    );
+    await seed(fake, TRIP);
+    const { answer } = await openRequest(fake, recipes);
+    uploading = true;
+    const created = recordCreates(fake);
+    const pending = {
+      code: "approval_pending",
+      message: `Foxleash is waiting for the user to answer whether to upload files to https://a.example ${upload.place}. Try again after the user has answered.`,
+    };
+    await assert.rejects(recipes.propose("s1", RECIPE), pending);
+    await assert.rejects(recipes.run("s1", TRIP.name), pending);
+    await assert.rejects(recipes.request("s1", SITES), pending);
+    assert.deepEqual(created, []);
+    assert.equal(answer.state, "pending");
+    await recipes.propose("s2", RECIPE);
+  });
+});
+
 describe("anyPageOpen", { timeout: 10000 }, () => {
   it("is true while a propose, run or request_sites page of any session is open, and false once it is closed", async () => {
     for (const kind of ["propose", "run", "request"] as const) {
@@ -3405,7 +3433,10 @@ describe("isBlankPage", { timeout: 10000 }, () => {
 
 const NEW = { name: RECIPE.name, savedAt: null };
 
-function setup(notices?: (fake: FakeBrowser) => Pick<QuestionNotices, "show" | "clear">) {
+function setup(
+  notices?: (fake: FakeBrowser) => Pick<QuestionNotices, "show" | "clear">,
+  otherPrompt?: (session: string) => { tabId: number; question: string; place: string } | undefined,
+) {
   const fake = createFakeBrowser();
   const timers = createFakeTimers();
   const groups = createSessionGroups(fake.browser, undefined, (url) => recipes.isBlankPage(url));
@@ -3423,6 +3454,7 @@ function setup(notices?: (fake: FakeBrowser) => Pick<QuestionNotices, "show" | "
     access,
     timers,
     ...(notices === undefined ? {} : { notices: notices(fake) }),
+    ...(otherPrompt === undefined ? {} : { otherPrompt }),
   });
   // Keeps the window open, so a group of only blank tabs can close.
   fake.openTab({ url: "https://user.example/" });

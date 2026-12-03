@@ -30,6 +30,7 @@ import {
   type SettingsBrowser,
   saveActivityLog,
   saveBlocklist,
+  saveConfirmUploads,
   saveSessionWindow,
 } from "./settings.ts";
 import { parseBlocklist } from "./site.ts";
@@ -95,6 +96,8 @@ const blocklistErrors = element("blocklist-errors");
 const blocklistStatus = element("blocklist-status");
 const sessionWindow = input("session-window");
 const sessionWindowStatus = element("session-window-status");
+const confirmUploads = input("confirm-uploads");
+const confirmUploadsStatus = element("confirm-uploads-status");
 const notificationSetting = input("notification-setting");
 const notificationSettingStatus = element("notification-setting-status");
 const activityLog = input("activity-log");
@@ -199,6 +202,7 @@ fillBlocklist("");
 element("blocklist-save").addEventListener("click", save);
 element("blocklist-default").addEventListener("click", fillDefault);
 sessionWindow.addEventListener("change", saveWindowSetting);
+confirmUploads.addEventListener("change", saveUploadSetting);
 activityLog.addEventListener("change", saveActivityLogSetting);
 recipeAdd.addEventListener("click", () => openEditor(undefined));
 element("recipe-save").addEventListener("click", saveEditor);
@@ -240,6 +244,7 @@ function render(): void {
       if (current !== renders) return;
       // Not held: the checkbox moves no button, and a held value would undo a click on it.
       sessionWindow.checked = settings.sessionWindow;
+      confirmUploads.checked = settings.confirmUploads;
       activityLog.checked = settings.activityLog;
       hold.run("sites", () => {
         if (current === renders) show(settings.sites);
@@ -670,6 +675,23 @@ function saveWindowSetting(): void {
     () => {
       sessionWindow.checked = !on;
       announce(sessionWindowStatus, "Could not save the setting.");
+    },
+  );
+}
+
+function saveUploadSetting(): void {
+  const on = confirmUploads.checked;
+  saveConfirmUploads(browser, on).then(
+    () =>
+      announce(
+        confirmUploadsStatus,
+        on
+          ? "Saved. Foxleash asks you before each upload."
+          : "Saved. Uploads go ahead without asking you.",
+      ),
+    () => {
+      confirmUploads.checked = !on;
+      announce(confirmUploadsStatus, "Could not save the setting.");
     },
   );
 }

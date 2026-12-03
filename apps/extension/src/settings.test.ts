@@ -5,16 +5,20 @@ import { createFakeBrowser } from "./fake-browser.ts";
 import {
   ACTIVITY_LOG_KEY,
   activityLogOn,
+  CONFIRM_UPLOADS_KEY,
+  confirmUploadsOn,
   effectiveBlocklist,
   grantSite,
   grantSites,
   onSettingsChanged,
+  readConfirmUploads,
   readSettings,
   revokeSite,
   SESSION_GROUPS_KEY,
   SITE_KEY_PREFIX,
   saveActivityLog,
   saveBlocklist,
+  saveConfirmUploads,
   saveSessionWindow,
   TAG_MARK_KEY,
   TEMPORARY_WARNING_KEY,
@@ -37,6 +41,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(
       get.mock.calls.map((call) => call.arguments),
@@ -53,6 +58,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
   });
 
@@ -84,6 +90,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(
       warnings(),
@@ -102,6 +109,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), [{ event: "ignored_setting", key: "__proto__" }]);
   });
@@ -127,6 +135,7 @@ describe("readSettings", () => {
       blocklist: ["paypal.com"],
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), []);
   });
@@ -148,6 +157,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), [{ event: "ignored_setting", key: "site:https://a.example" }]);
   });
@@ -164,6 +174,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(TAG_MARK_KEY, "tagMark");
@@ -181,6 +192,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(TEMPORARY_WARNING_KEY, "temporaryWarning");
@@ -198,6 +210,7 @@ describe("readSettings", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), []);
     assert.equal(SESSION_GROUPS_KEY, "sessionGroups");
@@ -245,6 +258,7 @@ describe("read-only grants", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(warnings(), []);
   });
@@ -302,6 +316,7 @@ describe("the stored blocklist", () => {
       blocklist: ["paypal.com"],
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
     assert.deepEqual(effectiveBlocklist(settings), ["paypal.com"]);
     assert.deepEqual(warnings(), []);
@@ -421,6 +436,7 @@ describe("grantSite and revokeSite", () => {
       blocklist: undefined,
       sessionWindow: false,
       activityLog: true,
+      confirmUploads: false,
     });
   });
 
@@ -591,6 +607,64 @@ describe("the activity log setting", () => {
       [ACTIVITY_LOG_KEY]: false,
     });
     await saveActivityLog(fake.browser, true);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {
+      "site:https://a.example": GRANT,
+    });
+  });
+});
+
+describe("the upload question setting", () => {
+  it("is off with no key, on with true, and off with a warning for any other value", async (t) => {
+    const { fake, warnings } = setup(t);
+    assert.equal((await readSettings(fake.browser)).confirmUploads, false);
+    assert.equal(await readConfirmUploads(fake.browser), false);
+    await fake.browser.storage.local.set({ [CONFIRM_UPLOADS_KEY]: true });
+    assert.equal((await readSettings(fake.browser)).confirmUploads, true);
+    assert.equal(await readConfirmUploads(fake.browser), true);
+    assert.deepEqual(warnings(), []);
+    for (const value of [false, "yes", 1, null]) {
+      await fake.browser.storage.local.set({ [CONFIRM_UPLOADS_KEY]: value });
+      assert.equal((await readSettings(fake.browser)).confirmUploads, false);
+      assert.equal(await readConfirmUploads(fake.browser), false);
+    }
+    assert.deepEqual(
+      warnings(),
+      [1, 2, 3, 4, 5, 6, 7, 8].map(() => ({ event: "ignored_setting", key: CONFIRM_UPLOADS_KEY })),
+    );
+  });
+
+  it("reads only its own key, and rejects when the settings cannot be read", async (t) => {
+    const { fake } = setup(t);
+    const asked: unknown[] = [];
+    const get = fake.browser.storage.local.get;
+    fake.browser.storage.local.get = (keys) => {
+      asked.push(keys);
+      return get(keys);
+    };
+    await readConfirmUploads(fake.browser);
+    assert.deepEqual(asked, [CONFIRM_UPLOADS_KEY]);
+    fake.failNextGet();
+    await assert.rejects(readConfirmUploads(fake.browser));
+  });
+
+  it("reads a value with confirmUploadsOn, warning only for a value that is neither true nor absent", (t) => {
+    const { warnings } = setup(t);
+    assert.equal(confirmUploadsOn(undefined), false);
+    assert.equal(confirmUploadsOn(true), true);
+    assert.deepEqual(warnings(), []);
+    assert.equal(confirmUploadsOn("true"), false);
+    assert.deepEqual(warnings(), [{ event: "ignored_setting", key: CONFIRM_UPLOADS_KEY }]);
+  });
+
+  it("stores on as true and off as no key", async (t) => {
+    const { fake } = setup(t);
+    await fake.browser.storage.local.set({ "site:https://a.example": GRANT });
+    await saveConfirmUploads(fake.browser, true);
+    assert.deepEqual(await fake.browser.storage.local.get(null), {
+      "site:https://a.example": GRANT,
+      [CONFIRM_UPLOADS_KEY]: true,
+    });
+    await saveConfirmUploads(fake.browser, false);
     assert.deepEqual(await fake.browser.storage.local.get(null), {
       "site:https://a.example": GRANT,
     });

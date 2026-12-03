@@ -32,7 +32,7 @@ import {
 } from "./page-scripts.ts";
 import { createPageViews } from "./page-view.ts";
 import { createSessionGroups } from "./session-groups.ts";
-import { grantSite, grantSites, revokeSite, TAG_MARK_KEY } from "./settings.ts";
+import { grantSite, grantSites, isRecord, revokeSite, TAG_MARK_KEY } from "./settings.ts";
 import { createSiteAccess, type OpenPrompt, type SessionMemory } from "./site-access.ts";
 import { createTabNavigations } from "./tab-navigations.ts";
 import { createUploads } from "./uploads.ts";
@@ -207,6 +207,39 @@ describe("page script requests", { timeout: 10000 }, () => {
     ]);
     assert.equal(fake.tabMessages.length, 1);
     assert.equal(timers.pending(), timersBefore);
+  });
+
+  it("gives onSend the site the message carries", async () => {
+    const { fake, pages, open, grant } = setup();
+    await grant(SITE);
+    const tab = await open("s1", `${SITE}/page`);
+    fake.setContentScript(tab.id, answering("clicked"));
+    const sites: string[] = [];
+    const onSend = (site: string) => sites.push(site);
+    assert.equal(await pages.request("s1", tab.id, "click", {}, 0, onSend), "clicked");
+    assert.deepEqual(sites, [SITE]);
+    assert.deepEqual(
+      fake.tabMessages.map(({ message }) => (isRecord(message) ? message.site : undefined)),
+      [SITE],
+    );
+  });
+
+  it("refuses with the error an onSend throws, sending nothing", async () => {
+    const { fake, pages, open, grant } = setup();
+    await grant(SITE);
+    const tab = await open("s1", `${SITE}/page`);
+    fake.setContentScript(tab.id, answering("clicked"));
+    const refusal = new ToolError("page_changed", "Not this site.");
+    for (const type of ["click", "upload_file", "read_page"]) {
+      await assert.rejects(
+        pages.request("s1", tab.id, type, {}, 0, () => {
+          throw refusal;
+        }),
+        (error: unknown) => error === refusal,
+        type,
+      );
+    }
+    assert.deepEqual(fake.tabMessages, []);
   });
 
   it("does not run prepare when the gate refuses or the content script is not injected", async () => {
@@ -2279,6 +2312,11 @@ function setup() {
       request: () => Promise.reject(new Error("unused")),
       openPrompt: () => undefined,
       take: () => undefined,
+    },
+    uploadQuestions: {
+      join: () => undefined,
+      ask: () => Promise.reject(new Error("unused")),
+      openPrompt: () => undefined,
     },
     settle,
     views: createPageViews({ browser: fake.browser, groups, access }),

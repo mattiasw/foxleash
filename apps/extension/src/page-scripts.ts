@@ -3,6 +3,7 @@ import { mayReachAllSites } from "./all-sites.ts";
 import type { BrowserApi, Timers } from "./browser-api.ts";
 import { documentTag, MAX_TAG_NUMBER } from "./element-refs.ts";
 import {
+  actNeedsAllSites,
   allowedPage,
   NAVIGATION_WAIT_MS,
   pageLoading,
@@ -78,7 +79,8 @@ export interface PageScripts {
    * point or at the focused element is refused, unsent, when the tab began loading another page
    * since the request started or the request waited for one. Refused with `session_ended`, unsent, once the session ended
    * after `generation` was read. `onSend` runs right before each send of the request's message to
-   * the page, after the waits and the gate's checks. `prepare` runs with the checked site on each
+   * the page, after the waits and the gate's checks, with the site the message carries; an
+   * `onSend` that throws refuses the request with its error, unsent. `prepare` runs with the checked site on each
    * run, after the gate's checks and the content script's injection and before the message, within
    * the injection's time limit; its failure does not refuse the request.
    */
@@ -88,7 +90,7 @@ export interface PageScripts {
     type: string,
     params: Record<string, unknown>,
     generation: number,
-    onSend?: () => void,
+    onSend?: (site: string) => void,
     prepare?: (site: string) => Promise<void>,
   ): Promise<unknown>;
 }
@@ -108,7 +110,7 @@ export function createPageScripts<Handle>(deps: PageScriptsDeps<Handle>): PageSc
     type: string,
     params: Record<string, unknown>,
     generation: number,
-    onSend?: () => void,
+    onSend?: (site: string) => void,
     prepare?: (site: string) => Promise<void>,
   ): Promise<unknown> {
     const started = navigations.begun(tabId);
@@ -143,7 +145,7 @@ export function createPageScripts<Handle>(deps: PageScriptsDeps<Handle>): PageSc
     type: string,
     params: Record<string, unknown>,
     { started, late, generation }: { started: number; late: () => boolean; generation: number },
-    onSend: (() => void) | undefined,
+    onSend: ((site: string) => void) | undefined,
     prepare: ((site: string) => Promise<void>) | undefined,
   ): Promise<unknown> {
     const acting = ACTING_REQUEST_TYPES.includes(type);
@@ -171,7 +173,7 @@ export function createPageScripts<Handle>(deps: PageScriptsDeps<Handle>): PageSc
         refuseIfEnded(deps.access, session, generation);
         sent = true;
         // Here, not when the request starts: a navigation an act first waits for is not the act's.
-        onSend?.();
+        onSend?.(site);
         const message: PageRequest = {
           kind: PAGE_REQUEST_KIND,
           type,
@@ -524,13 +526,6 @@ function siteAccessWithheld(tabId: number): ToolError {
   return new ToolError(
     "site_access_withheld",
     `Firefox has not given Foxleash access to this site, so Foxleash cannot read or act in the page in tab ${tabId}. Ask the user to ${ALL_WEBSITES_ACCESS_STEPS}. Firefox lists this access as optional, but Foxleash needs it.`,
-  );
-}
-
-function actNeedsAllSites(tabId: number): ToolError {
-  return new ToolError(
-    "site_access_withheld",
-    `Foxleash needs access to all websites to act in the page in tab ${tabId}: an act can load a page or file from another site, which Firefox then hides from Foxleash. Ask the user to ${ALL_WEBSITES_ACCESS_STEPS}. Firefox lists this access as optional, but Foxleash needs it. Nothing was done in the page.`,
   );
 }
 

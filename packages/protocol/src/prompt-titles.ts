@@ -24,3 +24,6 @@ export function recipeLine(text: string): string {
 
 /** run.html's title and heading, which the page carries as static text. */
 export const RUN_PAGE_TITLE = "Allow Foxleash on these sites for this session?";
+
+/** confirm-upload.html's title and heading, which the page carries as static text. */
+export const UPLOAD_PAGE_TITLE = "Upload these files?";

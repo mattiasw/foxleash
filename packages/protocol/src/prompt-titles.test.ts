@@ -6,6 +6,7 @@ import {
   recipeLine,
   SAVE_RECIPE_TITLE,
   siteQuestionTitle,
+  UPLOAD_PAGE_TITLE,
   updateRecipeTitle,
 } from "./index.ts";
 
@@ -26,5 +27,6 @@ describe("prompt titles", () => {
     assert.equal(PROMPT_PAGE_TITLE, "Foxleash");
     assert.equal(SAVE_RECIPE_TITLE, "Save this recipe?");
     assert.equal(RUN_PAGE_TITLE, "Allow Foxleash on these sites for this session?");
+    assert.equal(UPLOAD_PAGE_TITLE, "Upload these files?");
   });
 });

@@ -17,6 +17,8 @@ apps/extension/src/approve.html
 apps/extension/src/approve.ts
 apps/extension/src/background.ts
 apps/extension/src/browser-api.ts
+apps/extension/src/confirm-upload.html
+apps/extension/src/confirm-upload.ts
 apps/extension/src/connection.ts
 apps/extension/src/console-messages.ts
 apps/extension/src/console-recorder.ts
@@ -84,6 +86,7 @@ apps/extension/src/site-access.ts
 apps/extension/src/site.ts
 apps/extension/src/tab-navigations.ts
 apps/extension/src/temporary-release.ts
+apps/extension/src/upload-questions.ts
 apps/extension/src/uploads.ts
 apps/extension/src/url-credentials.ts
 apps/extension/src/wait-for-load.ts

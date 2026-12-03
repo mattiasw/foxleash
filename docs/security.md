@@ -31,8 +31,9 @@ host itself instead of going through the MCP server and its tools, and then:
 It still gets no other session's tabs or answers, and the extension still enforces, on every
 request that reaches it: [site approval](#site-approval) and the refusal of clicks that lead to
 another site, [the blocklist](#the-blocklist), the hiding of
-[tabs on other sites](#tabs-on-other-sites), [protected fields](#protected-fields) and the limits
-on [downloads](#downloads). That holds for what reaches Firefox through Foxleash, not for what
+[tabs on other sites](#tabs-on-other-sites), [protected fields](#protected-fields), the limits
+on [downloads](#downloads) and, when you turned it on, the
+[question before each upload](#the-question-before-each-upload). That holds for what reaches Firefox through Foxleash, not for what
 such an agent does outside it: it can also change Foxleash's settings and files and your Firefox
 profile, or press keys on your desktop, which can answer a Foxleash prompt as your own key
 presses would.
@@ -331,6 +332,36 @@ page's upload control opens no picker either: the agent's files go into that fie
 An agent that can run programs on your computer can upload a file without these checks (see
 [The risk](#the-risk)).
 
+### The question before each upload
+
+The setting "Ask me in Firefox before the agent uploads files", on Foxleash's settings page, is
+off by default. When it is on, each `upload_file` call, also as a step of `batch`, asks you
+first:
+
+- The rules above still apply first: the MCP server refuses a file they do not allow before any
+  byte is sent, and the extension refuses a tab on a site the session may not act on, or may only
+  read, without asking you.
+- The question opens in a new tab of the agent's tab group, never in the agent's own tab, which
+  may hold a form you filled in. It shows the site of the agent's tab, that tab's title as the
+  page sets it, with characters that hide or reorder text replaced, and each file's name and size,
+  with the buttons Upload and Don't upload, which respond a moment after the window is focused.
+- Only your click on that page answers it: nothing the agent sends, no web page and no other
+  extension can. With the question before each upload turned on, the files reach the page only
+  after your click on Upload, and only while the agent's tab still shows a page of the site the
+  question named.
+- The files' bytes stay in the extension until you answer. Don't upload, closing the question's
+  tab, closing the agent's tab, the session ending and stopping the session each refuse the
+  upload and drop the bytes.
+- The agent's call waits for your answer as it does for a site prompt, and calls again when its
+  wait ends. An answer you give while no call waits is kept for the agent's next call with the
+  same tab, element and files, at most 10 minutes: Upload only for the same bytes, Don't upload
+  for any.
+- While the question is open, the agent cannot select another tab, close or load a page in the
+  question's tab, or resize the window, and no other question of the session opens beside it.
+
+Foxleash sets no limit on how often an agent asks again after you clicked Don't upload; you can
+stop the session on the settings page.
+
 ## Recipes and site requests
 
 - A recipe is saved only by your click on Foxleash's page in Firefox, after you read it: nothing
@@ -351,7 +382,8 @@ An agent that can run programs on your computer can upload a file without these 
 ## Questions stay in front of you
 
 While Foxleash is asking you something in a tab of the session's group (whether to allow a site,
-to save or run a recipe, or to allow the sites a task needs), the agent cannot select another tab:
+to save or run a recipe, to allow the sites a task needs, or to upload files), the agent cannot
+select another tab:
 `tab_select` of any other tab is refused, and a tab `tab_open` opens is not selected. The agent
 cannot close the question's tab either, or load another page in it before you answer, and cannot
 resize the window: `resize_window` is refused, also after you moved the question's tab out of the
@@ -359,8 +391,8 @@ session's group.
 
 If you turn on the desktop notification on Foxleash's settings page, Foxleash shows one desktop
 notification for a question about sites (whether to allow a site, a recipe's sites or the sites an
-agent asks for) whose window is still not in front about 2 seconds after the question showed, if
-your desktop allows it; the question whether to save a recipe gets none. Turning it on asks Firefox
+agent asks for) or about an upload whose window is still not in front about 2 seconds after the
+question showed, if your desktop allows it; the question whether to save a recipe gets none. Turning it on asks Firefox
 for the optional `notifications` permission, which Firefox asks you to confirm; the setting is that
 permission, which you can also switch in the add-ons manager, and no update asks for it. The
 notification names no site and shows nothing from the agent or the page: notification
@@ -422,7 +454,8 @@ nothing the agent sends can stop one or undo a stop. Other sessions work as befo
 What the stop does at once:
 
 - The session's open site question closes, and the call waiting on it fails. A recipe run or site
-  request page it had open ends. A page where it proposed a recipe stays, so you can still save
+  request page it had open ends, and so does its question before an upload, whose waiting call
+  fails. A page where it proposed a recipe stays, so you can still save
   what you read; one that was still opening at your click does not show the recipe.
 - The session's answers are forgotten, and what Foxleash recorded of its tabs (console messages,
   network requests, the views of pages it read) is dropped.

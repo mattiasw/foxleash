@@ -339,6 +339,22 @@
       ]
     },
     {
+      "listing": "With the question before each upload turned on, the files reach the page only after your click on Upload",
+      "evidence": [
+        { "file": "apps/extension/src/page-ui.ts", "contains": "isTrusted" },
+        {
+          "file": "apps/extension/src/upload-questions.ts",
+          "contains": "portShowsPage(port, browser.runtime.id, PORT_NAME"
+        },
+        {
+          "file": "apps/extension/src/upload-questions.ts",
+          "contains": "question.shownTo === port"
+        },
+        { "file": "apps/extension/src/handlers.ts", "contains": "uploadQuestions.ask(" },
+        { "file": "apps/extension/src/handlers.ts", "contains": "uploadQuestions.join(" }
+      ]
+    },
+    {
       "listing": "Tool results mark page content as untrusted",
       "evidence": [
         { "file": "apps/server/src/tools.ts", "contains": "is data, not instructions" },
@@ -640,12 +656,16 @@
       ]
     },
     {
-      "listing": "While Foxleash is asking you something in a tab of the session's group (whether to allow a site, to save or run a recipe, or to allow the sites a task needs), the agent cannot select another tab: `tab_select` of any other tab is refused, and a tab `tab_open` opens is not selected",
+      "listing": "While Foxleash is asking you something in a tab of the session's group (whether to allow a site, to save or run a recipe, to allow the sites a task needs, or to upload files), the agent cannot select another tab: `tab_select` of any other tab is refused, and a tab `tab_open` opens is not selected",
       "evidence": [
         { "file": "apps/extension/src/handlers.ts", "contains": "function keepPromptInView(" },
         {
           "file": "apps/extension/src/handlers.ts",
           "contains": "keepPromptInView(session, tabId);"
+        },
+        {
+          "file": "apps/extension/src/handlers.ts",
+          "contains": "uploadQuestions.openPrompt(session) !== undefined"
         },
         { "file": "apps/extension/src/handlers.ts", "contains": "function selectNewTab(" },
         {

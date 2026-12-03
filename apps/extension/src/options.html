@@ -113,12 +113,25 @@
             aria-describedby="notification-setting-help"> Show a desktop notification when a
           question's window stays behind other windows</label>
         <p id="notification-setting-help">When Foxleash asks you whether to allow a site, a
-          recipe's sites or the sites an agent asks for, and the question's window is not in front
+          recipe's sites, the sites an agent asks for, or whether to upload files, and the
+          question's window is not in front
           2 seconds later, Foxleash shows a desktop notification if your desktop allows it. The notification names no site and shows
           nothing from the agent or the page. Clicking it selects the question's tab and brings its
           window to the front if your desktop allows it. Firefox asks you to confirm when you turn
           this on.</p>
         <p id="notification-setting-status" role="status" aria-live="polite"></p>
+      </section>
+      <section aria-labelledby="uploads-heading">
+        <h2 id="uploads-heading" tabindex="-1">Uploads</h2>
+        <label class="check"><input type="checkbox" id="confirm-uploads"
+            aria-describedby="confirm-uploads-help"> Ask me in Firefox before the agent uploads
+          files</label>
+        <p id="confirm-uploads-help">Before each upload, Foxleash opens a question in a new tab of
+          the agent's tab group. It shows the site, the agent's tab and each file's name and size,
+          with the buttons Upload and Don't upload. Only your click there answers. The agent's
+          upload waits for your answer, and the files reach the page only after you click Upload.
+          The rules for which files can be uploaded still apply first. Off by default.</p>
+        <p id="confirm-uploads-status" role="status" aria-live="polite"></p>
       </section>
       <section aria-labelledby="activity-heading">
         <h2 id="activity-heading" tabindex="-1">Activity log</h2>

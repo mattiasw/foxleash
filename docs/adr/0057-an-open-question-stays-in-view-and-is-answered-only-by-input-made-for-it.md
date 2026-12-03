@@ -66,11 +66,16 @@ whether Firefox on macOS or Windows reports a window kept behind as not focused,
 on any system are unmeasured. Why: the end-to-end tests now also run on macOS and Windows, headless,
 which shows neither Firefox's menus, a desktop's window focus nor a screen reader.
 
+Amended 2026-12-03: the question whether to upload files
+([0112](0112-an-optional-question-before-each-upload.md)) is one of the questions that stay in view
+and are answered only by input made for it. Why: with the setting on, an upload waits for a click
+on that page as a site waits for the site prompt.
+
 ## Context
 
 Foxleash asks the user in a page of its own, in a tab of the session's group: the site prompt
-(`approve.html`), the propose page (`propose.html`) and the run page (`run.html`, for a recipe or
-`request_sites`). The question must reach the user, also in the session's own window
+(`approve.html`), the propose page (`propose.html`), the run page (`run.html`, for a recipe or
+`request_sites`) and, with its setting on, the upload question (`confirm-upload.html`). The question must reach the user, also in the session's own window
 ([0044](0044-each-agent-session-in-its-own-window.md)); its buttons must answer only input made for
 it, not keys typed for another window, a click aimed at what the page showed before, or keys a
 Firefox menu took unseen; and the agent must not hide it. Firefox's own focus, menus and dialogs
@@ -87,7 +92,8 @@ work against each.
   focus Firefox gives it anyway is accepted; the setting's help text, `docs/tools.md` and the
   listing say so.
 - `SessionGroups.showPromptWindow` gets the window a question was just selected in, from `show`
-  (`site-access.ts`) and `propose` and `askForSites` (`recipe-prompts.ts`). For the window Foxleash
+  (`site-access.ts`), `propose` and `askForSites` (`recipe-prompts.ts`) and `ask`
+  (`upload-questions.ts`). For the window Foxleash
   opened for the session, whatever the setting is now, it calls `focusWindow` (`session-groups.ts`):
   `windows.update` with `focused: true`, plus `state: "normal"` only when `windows.get` reports it
   minimized (a failed read still focuses); otherwise `drawAttention`. Never both, and neither for a
@@ -95,10 +101,12 @@ work against each.
 - A request that joins an open question (`join`) only draws attention and selects no tab: nothing
   limits joins. Its `approval_timeout` while the question is still open carries
   `data: { join: true }`, and the MCP server repeats such a call of `tab_open`, `navigate`,
-  `start_recipe` or `request_sites` for up to `JOIN_WAIT_MS` (10 minutes, at most 60 calls). A
-  call the client cancels keeps a site prompt's one waiter until its current 30 s wait ends.
-- After `showPromptWindow`, for a live session and a question still waiting on that call, `show` and
-  `askForSites` arm one check `FRONT_CHECK_MS` (2 s) later, run once the page has connected.
+  `start_recipe`, `request_sites` or `upload_file` for up to `JOIN_WAIT_MS` (10 minutes, at most
+  60 calls). A call the client cancels keeps a site prompt's one waiter until its current 30 s
+  wait ends.
+- After `showPromptWindow`, for a live session and a question still waiting on that call, `show`,
+  `askForSites` and the upload question's `ask` arm one check `FRONT_CHECK_MS` (2 s) later, run
+  once the page has connected.
   `SessionGroups.windowInFront` answers `focused !== false` from `windows.get`, true when the read
   fails. A window not in front, with the same call still waiting and no answer being handled, ends
   that call with `approval_timeout`; the question stays open, and nothing is granted, refused,
@@ -176,9 +184,9 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
 
 ### The selected tab
 
-- While the session's site prompt or recipe page is open, `keepPromptInView` (`handlers.ts`)
-  refuses `tabSelect` of any other tab and, called with no tab by `resizeWindow`, every
-  `resize_window`, with `approval_pending` or `recipe_prompt_open`. `selectNewTab` selects a tab
+- While the session's site prompt, recipe page or upload question is open, `keepPromptInView`
+  (`handlers.ts`) refuses `tabSelect` of any other tab and, called with no tab by `resizeWindow`,
+  every `resize_window`, with `approval_pending` or `recipe_prompt_open`. `selectNewTab` selects a tab
   `tab_open` opened, the blank one included, only when no question is open. `keepPrompt` refuses
   `navigate` and `tab_close` of the question's tab. Each check runs in the same turn as its call; a
   question a parallel request shows later selects its own tab again (assumed: Firefox applies
@@ -191,8 +199,8 @@ k Tabs away, k + 1 while the warning about Firefox's access shows (Save from the
   such a tab it moves to another window is not measured); `drawAttention` selects nothing. The
   settings page opens on the user's click, and the welcome page (`first-run.ts`) only at install,
   before any session. The page naming removed downloads (`removed-files.ts`) is selected, by
-  `tabs.create` or `tabs.update`, only while no site prompt or recipe page of any session is open
-  or opening (`anyPromptOpen`, `anyPageOpen`), and at most once per 60 s of its own selects, both
+  `tabs.create` or `tabs.update`, only while no site prompt, recipe page or upload question of any
+  session is open or opening (`anyPromptOpen`, `anyPageOpen`), and at most once per 60 s of its own selects, both
   read in the same turn as the call. It is created at the window's end (`index` past the last tab),
   where it joins no group also when Firefox opens new tabs next to the current one
   ([measured](../measurements/file-guard.md#where-firefox-puts-a-tab-an-extension-page-creates-beside-a-tab-group-2026-11-28));

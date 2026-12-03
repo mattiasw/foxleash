@@ -27,6 +27,9 @@ export const TEMPORARY_WARNING_KEY = "temporaryWarning";
 /** The activity log setting: only off is stored, as `false`. */
 export const ACTIVITY_LOG_KEY = "activityLog";
 
+/** The question before each upload: only on is stored, as `true`. */
+export const CONFIRM_UPLOADS_KEY = "confirmUploads";
+
 const BLOCKLIST_KEY = "blocklist";
 const SESSION_WINDOW_KEY = "sessionWindow";
 
@@ -43,11 +46,14 @@ export interface Settings {
   sessionWindow: boolean;
   /** Whether Foxleash keeps the activity log; true unless `false` is stored. */
   activityLog: boolean;
+  /** Whether each upload waits for the user's answer in Firefox; false unless `true` is stored. */
+  confirmUploads: boolean;
 }
 
 /**
- * Reads the site grants, the blocklist and the session window and activity log settings,
- * ignoring recipes, and ignoring (and warning about) every other key and every malformed one.
+ * Reads the site grants, the blocklist and the session window, activity log and upload question
+ * settings, ignoring recipes, and ignoring (and warning about) every other key and every
+ * malformed one.
  */
 export async function readSettings(browser: SettingsBrowser): Promise<Settings> {
   const items = await browser.storage.local.get(null);
@@ -56,6 +62,7 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
   let blocklist: string[] | undefined;
   let sessionWindow = false;
   let activityLog = true;
+  let confirmUploads = false;
   for (const key of Object.keys(items)) {
     if (key === BLOCKLIST_KEY) {
       blocklist = storedBlocklist(items[key]);
@@ -68,6 +75,10 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
     }
     if (key === ACTIVITY_LOG_KEY) {
       activityLog = activityLogOn(items[key]);
+      continue;
+    }
+    if (key === CONFIRM_UPLOADS_KEY) {
+      confirmUploads = confirmUploadsOn(items[key]);
       continue;
     }
     if (
@@ -92,6 +103,7 @@ export async function readSettings(browser: SettingsBrowser): Promise<Settings> 
     blocklist,
     sessionWindow,
     activityLog,
+    confirmUploads,
   };
 }
 
@@ -100,6 +112,19 @@ export function activityLogOn(value: unknown): boolean {
   if (value === false) return false;
   if (value !== undefined) warn({ event: "ignored_setting", key: ACTIVITY_LOG_KEY });
   return true;
+}
+
+/** Reads only the upload question setting; rejects when the settings cannot be read. */
+export async function readConfirmUploads(browser: SettingsBrowser): Promise<boolean> {
+  const items = await browser.storage.local.get(CONFIRM_UPLOADS_KEY);
+  return confirmUploadsOn(items[CONFIRM_UPLOADS_KEY]);
+}
+
+/** The upload question setting's stored value read: only `true` is on; any other value warns. */
+export function confirmUploadsOn(value: unknown): boolean {
+  if (value === true) return true;
+  if (value !== undefined) warn({ event: "ignored_setting", key: CONFIRM_UPLOADS_KEY });
+  return false;
 }
 
 /** The user's blocklist when one is stored, else the built-in one. */
@@ -161,6 +186,12 @@ export function saveSessionWindow(browser: SettingsBrowser, on: boolean): Promis
 export function saveActivityLog(browser: SettingsBrowser, on: boolean): Promise<void> {
   if (on) return browser.storage.local.remove(ACTIVITY_LOG_KEY);
   return browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });
+}
+
+/** Stores the upload question setting; off is stored as no key. */
+export function saveConfirmUploads(browser: SettingsBrowser, on: boolean): Promise<void> {
+  if (!on) return browser.storage.local.remove(CONFIRM_UPLOADS_KEY);
+  return browser.storage.local.set({ [CONFIRM_UPLOADS_KEY]: true });
 }
 
 /**

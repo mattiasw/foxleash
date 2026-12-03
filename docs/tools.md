@@ -788,6 +788,29 @@ A file from such a load that Foxleash could not remove is refused while it stays
 saved it, until you delete it, Firefox restarts or the add-on is updated, whatever path the agent
 names it by; [Security](security.md#files-a-page-loads-in-the-agents-tabs) gives the details.
 
+With "Ask me in Firefox before the agent uploads files" turned on in Foxleash's settings (off by
+default), each `upload_file` call, also as a step of `batch`, asks you before the files reach the
+page; [Security](security.md#the-question-before-each-upload) describes the question.
+
+- The checks above come first, and so does the check that the session may act on the tab's site:
+  a tab on a site the session may not use, may only read, or that Firefox keeps Foxleash out of,
+  is refused without a question.
+- The question opens in a new tab of the session's group. The call waits up to 30 seconds for
+  your answer, less when the question's window is not in front about 2 seconds after it showed,
+  and then fails with a message that says where the question is and to call `upload_file` again
+  with the same arguments. That call waits for the same question, up to 10 minutes.
+- A second call for the same tab, element and files with the same bytes waits instead of the
+  first, which then fails at once; any other `upload_file` call while the question is open is
+  refused with a message that says where the question is.
+- Upload hands the files to the page as without the question, but only while the tab still shows
+  a page of the site the question named; otherwise the call is refused and nothing is handed
+  over. Don't upload refuses the call with a message that says to ask you before trying again.
+  Closing the question's tab or the agent's tab, the session ending, or stopping the session
+  refuses it too, with nothing handed over.
+- An answer you give while no call waits is kept for the next call with the same tab, element and
+  files, at most 10 minutes: Upload for the same bytes, Don't upload for any.
+- If Firefox cannot read Foxleash's settings, the call is refused and nothing is handed over.
+
 ### `download`
 
 `download` saves a file from the web, given its whole URL (with the page's site in front of a

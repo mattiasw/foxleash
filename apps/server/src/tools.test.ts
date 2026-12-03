@@ -313,7 +313,7 @@ describe("tools", () => {
       "and so is a file that holds a PEM, OpenSSH, PuTTY, PGP or age private key, whatever its name",
       "A file saved or changed in the last 5 seconds is refused too; try it again a moment later.",
       "At most 100 files and 10 MB in total per call.",
-      "upload_file never asks",
+      "upload_file never asks to allow one. When the user has turned on Foxleash's question before each upload, the call first waits for the user's answer in Firefox, and when it stops waiting first, its result says what to do.",
     ]) {
       assert.ok(uploadFile?.description?.includes(words), words);
     }
@@ -4316,6 +4316,99 @@ describe("upload_file", () => {
     });
     assert.equal(other.isError, undefined, text(other));
     assert.equal(JSON.stringify([other, logs]).includes("kept-elsewhere"), false);
+  });
+
+  describe("waiting for the user's answer to the upload question", () => {
+    const STILL_ASKING = "Foxleash is still asking the user whether to upload these files.";
+
+    it(
+      "repeats a joining upload_file with the same upload id, sending no chunk again",
+      LIMIT,
+      async () => {
+        await writeFile(join(folder, "asked.txt"), "hi");
+        const { client, calls } = await startUpload(markedTimeoutsThen(2, () => {}));
+        const output = await client.callTool({
+          name: "upload_file",
+          arguments: { tabId: 3, ref: REF, paths: ["asked.txt"] },
+        });
+        assert.equal(output.isError, undefined, text(output));
+        assert.deepEqual(
+          calls.map(({ method }) => method),
+          ["unremoved_files", "upload_chunk", "upload_file", "upload_file", "upload_file"],
+        );
+        const upload = record(calls[1]?.params).upload;
+        const call = {
+          method: "upload_file",
+          params: {
+            tabId: 3,
+            ref: REF,
+            upload,
+            files: [{ name: "asked.txt", type: "text/plain", size: 2 }],
+          },
+        };
+        assert.deepEqual(calls.slice(2), [call, call, call]);
+      },
+    );
+
+    it("returns an approval_timeout without the mark after one call", LIMIT, async () => {
+      await writeFile(join(folder, "asked.txt"), "hi");
+      const { client, calls } = await startUpload((method) => {
+        if (method === "upload_file") throw new HostError("approval_timeout", STILL_ASKING);
+        return {};
+      });
+      const output = await client.callTool({
+        name: "upload_file",
+        arguments: { tabId: 3, ref: REF, paths: ["asked.txt"] },
+      });
+      assert.equal(output.isError, true);
+      assert.equal(unframed(output), STILL_ASKING);
+      assert.equal(calls.filter(({ method }) => method === "upload_file").length, 1);
+    });
+
+    for (const batched of [false, true]) {
+      it(
+        `stops repeating once the client cancels the ${batched ? "batch" : "call"}`,
+        LIMIT,
+        async () => {
+          await writeFile(join(folder, "asked.txt"), "hi");
+          const controller = new AbortController();
+          const { client, calls } = await startUpload(
+            markedTimeoutsThen(2, async () => {
+              if (calls.filter(({ method }) => method === "upload_file").length !== 2) return;
+              controller.abort();
+              await settled();
+            }),
+          );
+          const args = { tabId: 3, ref: REF, paths: ["asked.txt"] };
+          await assert.rejects(
+            client.callTool(
+              batched
+                ? { name: "batch", arguments: { steps: [{ tool: "upload_file", args }] } }
+                : { name: "upload_file", arguments: args },
+              undefined,
+              { signal: controller.signal },
+            ),
+          );
+          await settled();
+          assert.equal(calls.filter(({ method }) => method === "upload_file").length, 2);
+        },
+      );
+    }
+
+    /**
+     * An answer that throws the marked approval_timeout for the first `count` upload_file calls,
+     * each after `before`, and answers every other call as a file field that took the files.
+     */
+    function markedTimeoutsThen(count: number, before: () => void | Promise<void>): Answer {
+      let made = 0;
+      return async (method) => {
+        if (method !== "upload_file") return {};
+        made += 1;
+        await before();
+        if (made > count) return { target: "input" };
+        throw new HostError("approval_timeout", STILL_ASKING, JOIN_MARK);
+      };
+    }
   });
 
   /**

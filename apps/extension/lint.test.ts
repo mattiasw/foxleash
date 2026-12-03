@@ -364,6 +364,7 @@ describe("the extension's source", () => {
       "settings.ts: return browser.storage.local.set({ [BLOCKLIST_KEY]: [...patterns] });",
       "settings.ts: return browser.storage.local.set({ [SESSION_WINDOW_KEY]: true });",
       "settings.ts: return browser.storage.local.set({ [ACTIVITY_LOG_KEY]: false });",
+      "settings.ts: return browser.storage.local.set({ [CONFIRM_UPLOADS_KEY]: true });",
     ]);
   });
 

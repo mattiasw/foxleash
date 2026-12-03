@@ -189,7 +189,7 @@ function nameOf(path: string): string {
  * Untrusted text with every character that hides or reorders text replaced; past MAX_NAME_CHARS
  * code points, cut in the middle to … so that its last KEPT_END_CHARS stay.
  */
-function cleaned(text: string): string {
+export function cleaned(text: string): string {
   // A page sets its title: only the units of the code points kept, and one more on each side for
   // HIDDEN's look-around, are read. A code point takes at most two units.
   const headUnits = 2 * (MAX_NAME_CHARS - KEPT_END_CHARS) + 2;

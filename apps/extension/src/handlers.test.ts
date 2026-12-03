@@ -14,6 +14,7 @@ import {
   type Result,
   RUN_PAGE_TITLE,
   type TabInfo,
+  UPLOAD_PAGE_TITLE,
 } from "@foxleash/protocol";
 import { createActSettle, MIN_SETTLE_MS } from "./act-settle.ts";
 import type {
@@ -83,6 +84,7 @@ import {
   type SessionState,
 } from "./site-access.ts";
 import { createTabNavigations } from "./tab-navigations.ts";
+import { createUploadQuestions, type UploadQuestions } from "./upload-questions.ts";
 import { createUploads } from "./uploads.ts";
 import { WAIT_POLL_MS } from "./wait-for.ts";
 import {
@@ -10638,6 +10640,253 @@ describe("upload_file", { timeout: 10000 }, () => {
     }
   });
 
+  it("asks nothing with the question setting off or stored malformed", async () => {
+    const { call, fake, pageCalls, replyWith, uploadQuestions } = setup();
+    replyWith(async () => ({ target: "input" }));
+    for (const stored of [undefined, false, "yes"]) {
+      if (stored !== undefined) await fake.browser.storage.local.set({ confirmUploads: stored });
+      await call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQ==" });
+      assert.deepEqual(await call("s1", "upload_file", valid()), {
+        target: "input",
+        files: [{ name: "a.txt", size: 1 }],
+        after: UNKNOWN,
+      });
+      assert.equal(uploadQuestions.openPrompt("s1"), undefined);
+    }
+    assert.equal(pageCalls.length, 3);
+    assert.equal(questionTabsOf(fake).length, 0);
+  });
+
+  it("refuses an upload when Firefox cannot read the settings, handing nothing", async () => {
+    const { call, fake, pageCalls, uploads } = setup();
+    await call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQ==" });
+    fake.failNextGet();
+    await assert.rejects(call("s1", "upload_file", valid()), {
+      code: "settings_read_failed",
+      message:
+        "Firefox could not read Foxleash's settings, so Foxleash uploaded nothing. Call upload_file again.",
+    });
+    assert.deepEqual(pageCalls, []);
+    assert.equal(uploads.take("s1", "u1"), undefined);
+  });
+
+  describe("with the question before each upload", () => {
+    it("hands the bytes to the page only after the user's Upload", async () => {
+      const env = await asking();
+      const { call, pageCalls, uploads, replyWith } = env;
+      replyWith(async () => ({ target: "input" }));
+      await call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const result = call("s1", "upload_file", upload(env.tab.id));
+      const page = await questionPage(env);
+      assert.deepEqual(page.posted[0], {
+        type: "ask",
+        site: PAGE_SITE,
+        tab: env.tab.title,
+        files: [{ name: "a.txt", size: "2 bytes" }],
+      });
+      assert.equal(pageCalls.length, 0);
+      assert.equal(uploads.take("s1", "u1"), undefined);
+      page.deliver({ type: "answer", answer: "upload" });
+      assert.deepEqual(await result, {
+        target: "input",
+        files: [{ name: "a.txt", size: 2 }],
+        after: UNKNOWN,
+      });
+      assert.deepEqual(
+        pageCalls.map(({ params }) => params.files),
+        [[{ name: "a.txt", type: "text/plain", bytes: new Uint8Array([1, 2]) }]],
+      );
+    });
+
+    it("hands nothing on Don't upload", async () => {
+      const env = await asking();
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const result = env.call("s1", "upload_file", upload(env.tab.id));
+      const page = await questionPage(env);
+      page.deliver({ type: "answer", answer: "no" });
+      await assert.rejects(result, { code: "upload_refused" });
+      assert.deepEqual(env.pageCalls, []);
+    });
+
+    it("asks about an upload of only empty files, which a repeated call joins", async () => {
+      const env = await asking();
+      env.replyWith(async () => ({ target: "input" }));
+      const empty = { ...upload(env.tab.id), files: [{ name: "e.txt", type: "", size: 0 }] };
+      const first = track(env.call("s1", "upload_file", empty));
+      const page = await questionPage(env);
+      const second = env.call("s1", "upload_file", { ...empty, upload: "u2" });
+      await flush();
+      assert.equal(first.state, "rejected");
+      page.deliver({ type: "answer", answer: "upload" });
+      assert.deepEqual(await second, {
+        target: "input",
+        files: [{ name: "e.txt", size: 0 }],
+        after: UNKNOWN,
+      });
+      assert.equal(env.pageCalls.length, 1);
+    });
+
+    it("lets a repeated call wait for the answer with the same bytes under a new upload id", async () => {
+      const env = await asking();
+      env.replyWith(async () => ({ target: "input" }));
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const first = env.call("s1", "upload_file", upload(env.tab.id));
+      const page = await questionPage(env);
+      env.timers.advance(APPROVAL_WAIT_MS);
+      await assert.rejects(first, { code: "approval_timeout" });
+      await env.call("s1", "upload_chunk", { upload: "u2", index: 0, data: "AQI=" });
+      const again = env.call("s1", "upload_file", { ...upload(env.tab.id), upload: "u2" });
+      await flush();
+      env.timers.advance(APPROVAL_WAIT_MS);
+      await assert.rejects(again, (error: unknown) => {
+        assert.ok(error instanceof ToolError);
+        assert.deepEqual([error.code, error.data], ["approval_timeout", { join: true }]);
+        return true;
+      });
+      // The server's repeat of a join stages nothing.
+      const repeat = env.call("s1", "upload_file", { ...upload(env.tab.id), upload: "u2" });
+      await flush();
+      await assert.rejects(env.call("s1", "upload_file", upload(env.tab.id)), {
+        code: "approval_pending",
+      });
+      page.deliver({ type: "answer", answer: "upload" });
+      assert.deepEqual(await repeat, {
+        target: "input",
+        files: [{ name: "a.txt", size: 2 }],
+        after: UNKNOWN,
+      });
+      assert.equal(env.pageCalls.length, 1);
+    });
+
+    it("refuses a call with nothing staged for files that are not empty, asking nothing", async () => {
+      const env = await asking();
+      await assert.rejects(env.call("s1", "upload_file", upload(env.tab.id)), {
+        code: "invalid_params",
+        message:
+          "The files of upload_file add up to 2 bytes, but Foxleash holds 0 for that upload.",
+      });
+      assert.equal(env.uploadQuestions.openPrompt("s1"), undefined);
+    });
+
+    it("refuses a tab the session may not act on without asking", async () => {
+      const env = await asking();
+      const other = await env.open("s1");
+      env.fake.setAllUrls(false);
+      const cases: [number, string][] = [
+        [other.id, "page_not_web"],
+        [999, "tab_not_found"],
+        [env.tab.id, "site_access_withheld"],
+      ];
+      for (const [tabId, code] of cases) {
+        await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+        await assert.rejects(env.call("s1", "upload_file", upload(tabId)), { code }, code);
+      }
+      env.fake.setAllUrls(true);
+      await revokeSite(env.fake.browser, PAGE_SITE);
+      await grantSites(env.fake.browser, [{ site: PAGE_SITE, readOnly: true }]);
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      await assert.rejects(env.call("s1", "upload_file", upload(env.tab.id)), {
+        code: "site_read_only",
+      });
+      await revokeSite(env.fake.browser, PAGE_SITE);
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      await assert.rejects(env.call("s1", "upload_file", upload(env.tab.id)), {
+        code: "site_not_approved",
+      });
+      assert.equal(questionTabsOf(env.fake).length, 0);
+      assert.deepEqual(env.pageCalls, []);
+    });
+
+    it("refuses the hand-over, unsent, once the tab shows another site than the one asked about", async () => {
+      const env = await asking();
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const result = env.call("s1", "upload_file", upload(env.tab.id));
+      const page = await questionPage(env);
+      env.pageOn("https://b.example");
+      page.deliver({ type: "answer", answer: "upload" });
+      await assert.rejects(result, {
+        code: "page_changed",
+        message: `The page in tab ${env.tab.id} is no longer on ${PAGE_SITE}, the site the user allowed this upload for, so Foxleash uploaded nothing.`,
+      });
+      assert.deepEqual(env.pageCalls, []);
+    });
+
+    it("refuses a session that ended while the upload was checked, asking nothing", async () => {
+      const env = await asking();
+      await env.call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const contains = env.fake.browser.permissions.contains;
+      env.fake.browser.permissions.contains = async (permissions) => {
+        if (permissions.origins?.includes("<all_urls>") === true) {
+          env.fake.browser.permissions.contains = contains;
+          env.access.endSession("s1");
+          env.fake.removeTab(env.tab.id);
+        }
+        return contains(permissions);
+      };
+      await assert.rejects(env.call("s1", "upload_file", upload(env.tab.id)), {
+        code: "session_ended",
+      });
+      assert.equal(questionTabsOf(env.fake).length, 0);
+      assert.deepEqual(env.pageCalls, []);
+    });
+
+    it("keeps the question in view and its tab open while it is open", async () => {
+      const env = await asking();
+      const { call, fake } = env;
+      await call("s1", "upload_chunk", { upload: "u1", index: 0, data: "AQI=" });
+      const result = track(call("s1", "upload_file", upload(env.tab.id)));
+      await questionPage(env);
+      const tabId = env.uploadQuestions.openPrompt("s1")?.tabId;
+      assert.ok(tabId !== undefined);
+      const pending = `Foxleash is waiting for the user to answer whether to upload files to ${PAGE_SITE} ${placeIn(tabId, UPLOAD_PAGE_TITLE)}. Try again after the user has answered.`;
+      await assert.rejects(call("s1", "tab_select", { tabId: env.tab.id }), {
+        code: "approval_pending",
+        message: pending,
+      });
+      await assert.rejects(call("s1", "tab_close", { tabId }), { code: "approval_pending" });
+      await assert.rejects(call("s1", "navigate", { tabId, url: `${PAGE_SITE}/` }), {
+        code: "approval_pending",
+        message: pending,
+      });
+      await assert.rejects(call("s1", "resize_window", { width: 900, height: 700 }), {
+        code: "approval_pending",
+        message: pending,
+      });
+      await assert.rejects(
+        call("s1", "navigate", { tabId: env.tab.id, url: "https://b.example/" }),
+        {
+          code: "approval_pending",
+          message: pending,
+        },
+      );
+      const opened = await call("s1", "tab_open", { url: `${PAGE_SITE}/other` });
+      assert.ok("tab" in opened);
+      assert.equal(fake.tabs.get(opened.tab.id)?.active, false);
+      assert.equal(fake.tabs.get(tabId)?.active, true);
+      const selected = await call("s1", "tab_select", { tabId });
+      assert.ok("tab" in selected);
+      assert.equal(result.state, "pending");
+    });
+
+    /** A session whose tab shows an approved page, with the question turned on. */
+    async function asking() {
+      const env = setup();
+      await env.grant(PAGE_SITE);
+      const tab = await env.open("s1", `${PAGE_SITE}/form`);
+      await env.fake.browser.storage.local.set({ confirmUploads: true });
+      return { ...env, tab };
+    }
+
+    function upload(tabId: number): Record<string, unknown> {
+      return {
+        tabId,
+        ref: REF,
+        upload: "u1",
+        files: [{ name: "a.txt", type: "text/plain", size: 2 }],
+      };
+    }
+  });
+
   function valid(): Record<string, unknown> {
     return {
       tabId: 3,
@@ -10647,6 +10896,49 @@ describe("upload_file", { timeout: 10000 }, () => {
     };
   }
 });
+
+/** The upload question pages in the fake's tabs. */
+function questionTabsOf(fake: FakeBrowser): number[] {
+  return [...fake.tabs.values()]
+    .filter(({ url }) => url.includes("confirm-upload.html"))
+    .map(({ id }) => id);
+}
+
+/** The session s1's upload question page once it opened, connected and shown the question. */
+async function questionPage(env: {
+  fake: FakeBrowser;
+  uploadQuestions: UploadQuestions;
+}): Promise<FakePort> {
+  for (let turn = 0; turn < 50; turn += 1) {
+    const tabId = env.uploadQuestions.openPrompt("s1")?.tabId;
+    if (tabId !== undefined && env.fake.tabs.get(tabId)?.active === true) {
+      await flush();
+      const page = env.fake.connectPage("upload", {
+        id: FAKE_EXTENSION_ID,
+        url: env.fake.tabs.get(tabId)?.url ?? "",
+        tab: { id: tabId },
+      });
+      page.deliver({ type: "ready" });
+      return page;
+    }
+    await flush();
+  }
+  assert.fail("no upload question");
+}
+
+/** The promise's state, kept up to date as it settles. */
+function track(promise: Promise<unknown>): { state: "pending" | "resolved" | "rejected" } {
+  const tracked: { state: "pending" | "resolved" | "rejected" } = { state: "pending" };
+  promise.then(
+    () => {
+      tracked.state = "resolved";
+    },
+    () => {
+      tracked.state = "rejected";
+    },
+  );
+  return tracked;
+}
 
 describe("download", { timeout: 10000 }, () => {
   const BAD_NAME =
@@ -12004,20 +12296,26 @@ function setup({
 } = {}) {
   const fake = createFakeBrowser();
   const timers = createFakeTimers();
-  const groups = createSessionGroups(fake.browser, undefined, (url) => recipes.isBlankPage(url));
+  const groups = createSessionGroups(
+    fake.browser,
+    undefined,
+    (url) => recipes.isBlankPage(url) || uploadQuestions.isBlankPage(url),
+  );
   const sessions: SessionMemory = new Map();
+  // Wired as the background script wires them.
   const access = createSiteAccess({
     browser: fake.browser,
     groups,
     sessions,
     timers,
-    otherPrompt: (session) => recipes.openPrompt(session),
+    otherPrompt: (session) => recipes.openPrompt(session) ?? uploadQuestions.openPrompt(session),
   });
   const recipes: RecipePrompts = createRecipePrompts({
     browser: fake.browser,
     groups,
     access,
     timers,
+    otherPrompt: (session) => uploadQuestions.openPrompt(session),
   });
   const probe = async function probe(_site: string): Promise<ProbeResult | null> {
     return null;
@@ -12034,22 +12332,31 @@ function setup({
       type: string,
       params: Record<string, unknown>,
       generation: number,
-      onSend?: () => void,
+      onSend?: (site: string) => void,
       prepare?: (site: string) => Promise<void>,
     ) {
       // As the real page scripts prepare, after the gate, going on after a failure.
       try {
-        await prepare?.(PAGE_SITE);
+        await prepare?.(pageSite);
       } catch (error: unknown) {
         prepareErrors.push(error);
       }
       // As the real page scripts refuse, right before they send.
       refuseIfEnded(access, session, generation);
+      onSend?.(pageSite);
       pageCalls.push({ session, tabId, type, params });
-      onSend?.();
       return pageReply(type);
     },
   };
+  // The site the fake page gate finds in every tab.
+  let pageSite = PAGE_SITE;
+  const uploadQuestions: UploadQuestions = createUploadQuestions({
+    browser: fake.browser,
+    groups,
+    access,
+    timers,
+    otherPrompt: (session) => recipes.openPrompt(session),
+  });
   let live: Live = () => undefined;
   const recordings = {
     liveRecording: (session: string, tabId: number) => live(session, tabId),
@@ -12113,6 +12420,7 @@ function setup({
     hops,
     downloads,
     recipes,
+    uploadQuestions,
     settle,
     views,
     now: () => timers.now(),
@@ -12205,6 +12513,11 @@ function setup({
     networkResult = result;
   }
 
+  /** The site the fake page gate finds from now on. */
+  function pageOn(site: string): void {
+    pageSite = site;
+  }
+
   return {
     fake,
     timers,
@@ -12212,6 +12525,8 @@ function setup({
     access,
     groups,
     recipes,
+    uploadQuestions,
+    pageOn,
     probe,
     uploads,
     files,

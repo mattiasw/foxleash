@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it from the settings page, or from a running session there to see only that session; save it as
   a JSON file or clear it there. The new setting "Keep a log of what agent sessions do" turns it
   off.
+- The setting "Ask me in Firefox before the agent uploads files", off by default, makes each
+  upload wait for your answer on a page that opens in a new tab of the agent's tab group. It shows
+  the site, the agent's tab and each file's name and size, and the files reach the page only after
+  you click Upload there. Don't upload, or closing the page, refuses the upload.
 
 ## [0.9.1] - 2026-12-02
 

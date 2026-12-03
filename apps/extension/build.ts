@@ -16,6 +16,7 @@ export const esbuildOptions: BuildOptions = {
     join(root, "src", "approve.ts"),
     join(root, "src", "propose.ts"),
     join(root, "src", "run.ts"),
+    join(root, "src", "confirm-upload.ts"),
     join(root, "src", "content.ts"),
     join(root, "src", "welcome.ts"),
     join(root, "src", "removed.ts"),

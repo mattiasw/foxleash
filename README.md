@@ -245,6 +245,9 @@ The extension's settings page, in the Firefox add-ons manager, has:
   it is,
 - the setting "Show a desktop notification when a question's window stays behind other windows",
   off until you turn it on, when Firefox asks you to confirm. The notification names no site,
+- the setting "Ask me in Firefox before the agent uploads files", off by default. When it is on,
+  each upload waits until you click Upload on a page in a new tab of the agent's tab group,
+  which shows the site, the agent's tab and each file's name and size,
 - a link to the activity log, a page that lists what each agent session did, newest first:
   each tool call with its tab and that tab's address without its query, whether it was done,
   refused or failed, and your answers to its questions, but never what was typed or filled in.
@@ -286,7 +289,8 @@ part of the name that only one recipe has is enough.
 Claude Code asks for permission before each Foxleash call unless `"mcp__foxleash"` is listed
 under `permissions.allow` in your Claude Code settings. Foxleash still asks in Firefox before
 it opens a site you have not approved, but uploads from the upload folders then happen without
-a prompt. [docs/claude-code.md](docs/claude-code.md) says how to keep that prompt, and lists
+a prompt, unless you turn on "Ask me in Firefox before the agent uploads files" in Foxleash's
+settings. [docs/claude-code.md](docs/claude-code.md) says how to keep that prompt, and lists
 other settings that make browser tasks faster.
 
 ## Security

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Upload these files?</title>
+    <link rel="stylesheet" href="pages.css">
+  </head>
+  <body>
+    <main>
+      <h1 id="heading" tabindex="-1">Upload these files?</h1>
+      <p id="intro" hidden>The agent asks to upload these files to a page on <span id="site"></span>,
+        in its tab titled “<span id="tab"></span>”.</p>
+      <ul id="files"></ul>
+      <p id="title-note" hidden>The tab's title comes from the page itself.</p>
+      <div id="answers" class="answers">
+        <button type="button" data-answer="no" aria-disabled="true">Don't upload</button>
+        <button type="button" data-answer="upload" aria-disabled="true">Upload</button>
+      </div>
+      <p id="status" role="status" aria-live="polite" tabindex="-1"></p>
+      <div id="after" hidden><p>You can close this tab.</p></div>
+    </main>
+    <script src="confirm-upload.js"></script>
+  </body>
+</html>

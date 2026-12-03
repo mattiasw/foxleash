@@ -99,8 +99,9 @@ export interface SiteAccessDeps<Handle> {
   sessions: SessionMemory;
   timers: Timers<Handle>;
   /**
-   * The session's open recipe page, which no site prompt may open beside; `question` says what it
-   * asks, such as "whether to save a recipe", and `place` where it is, as `promptPlace` says it.
+   * The session's open recipe page or upload question, which no site prompt may open beside;
+   * `question` says what it asks, such as "whether to save a recipe", and `place` where it is, as
+   * `promptPlace` says it.
    */
   otherPrompt?: (session: string) => { tabId: number; question: string; place: string } | undefined;
   /** Desktop notifications for questions whose window stayed behind other windows. */

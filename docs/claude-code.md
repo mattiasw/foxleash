@@ -13,7 +13,9 @@ these rules, so you add them yourself.
 - Foxleash's own approval still applies: a session still asks in Firefox before it opens a site
   you have not approved.
 - Uploads from the upload folders then happen without a prompt; to keep one, also list
-  `"mcp__foxleash__upload_file"` and `"mcp__foxleash__batch"` under `permissions.ask`.
+  `"mcp__foxleash__upload_file"` and `"mcp__foxleash__batch"` under `permissions.ask`, or turn
+  on "Ask me in Firefox before the agent uploads files" in Foxleash's settings, which asks you in
+  Firefox before each upload, also inside `batch`.
 - A rule that denies or asks for one tool does not cover that tool inside `batch`, which can
   run every Foxleash tool: deny or ask for `batch` too to keep it.
 

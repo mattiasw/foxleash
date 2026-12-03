@@ -83,7 +83,7 @@ import {
   screenshotFailed,
 } from "./screenshot.ts";
 import type { SessionGroups } from "./session-groups.ts";
-import { isRecord } from "./settings.ts";
+import { isRecord, readConfirmUploads } from "./settings.ts";
 import { hasPlainHost, siteOf, withoutFragment } from "./site.ts";
 import {
   type Approval,
@@ -98,6 +98,7 @@ import {
   siteReadOnly,
 } from "./site-access.ts";
 import type { TabNavigations } from "./tab-navigations.ts";
+import type { UploadAnswer, UploadCall, UploadQuestions } from "./upload-questions.ts";
 import type { Uploads } from "./uploads.ts";
 import { waitForNavigation, waitForPage } from "./wait-for.ts";
 import { waitForLoad } from "./wait-for-load.ts";
@@ -148,6 +149,8 @@ export interface HandlerDeps<Handle> {
   hops: Pick<LoadHops, "watch">;
   /** The session's recipe pages; `import type`, since it imports this file. */
   recipes: Pick<RecipePrompts, "propose" | "run" | "openPrompt" | "request" | "take">;
+  /** The session's question before an upload; `import type`, since it imports this file. */
+  uploadQuestions: Pick<UploadQuestions, "join" | "ask" | "openPrompt">;
   /** Watches the page after an act; `import type`, since it imports this file. */
   settle: Pick<ActSettle, "begin">;
   /** The views of the page that results end with, and each session's last one per tab. */
@@ -304,6 +307,7 @@ export function createHandlers<Handle>({
   files,
   hops,
   recipes,
+  uploadQuestions,
   settle,
   views,
   now,
@@ -619,9 +623,13 @@ export function createHandlers<Handle>({
     return (await access.view(session)).tabInfo(tab);
   }
 
-  /** Whether the session's site prompt or recipe page is open. */
+  /** Whether the session's site prompt, recipe page or upload question is open. */
   function asking(session: string): boolean {
-    return access.openPrompt(session) !== undefined || recipes.openPrompt(session) !== undefined;
+    return (
+      access.openPrompt(session) !== undefined ||
+      recipes.openPrompt(session) !== undefined ||
+      uploadQuestions.openPrompt(session) !== undefined
+    );
   }
 
   /**
@@ -1502,7 +1510,8 @@ export function createHandlers<Handle>({
   /**
    * Hands the bytes staged for the upload to the element `ref` names, through the content
    * script, which runs only after the site gate. The bytes are taken first, so any failure
-   * leaves nothing staged.
+   * leaves nothing staged. With the upload question on, the bytes go only after the user's click
+   * on Upload, and only to a page on the site the question named.
    */
   async function uploadFile(
     session: string,
@@ -1513,7 +1522,7 @@ export function createHandlers<Handle>({
     if (typeof upload !== "string") {
       throw new ToolError("invalid_params", "upload_file needs upload to be a string.");
     }
-    const staged = uploads.take(session, upload) ?? new Uint8Array(0);
+    const staged = uploads.take(session, upload);
     const started = now();
     const viewed = viewParam(params, "upload_file");
     const tabId = tabIdParam(params, "upload_file");
@@ -1523,28 +1532,38 @@ export function createHandlers<Handle>({
     }
     const files = uploadFiles(own(params, "files"));
     const total = files.reduce((sum, file) => sum + file.size, 0);
-    if (total !== staged.length) {
-      throw new ToolError(
-        "invalid_params",
-        `The files of upload_file add up to ${total} bytes, but Foxleash holds ${staged.length} for that upload.`,
-      );
-    }
-    let offset = 0;
-    const handed = files.map(({ name, type, size }) => {
-      const bytes = staged.subarray(offset, offset + size);
-      offset += size;
-      return { name, type, bytes };
-    });
+    if (staged !== undefined && total !== staged.length)
+      throw uploadSizeMismatch(total, staged.length);
+    // An upload of only empty files sends no chunk, so nothing is staged for it.
+    const bytes = staged ?? (total === 0 ? new Uint8Array(0) : undefined);
+    const call: UploadCall = { upload, tabId, ref, files };
+    const asked = uploadQuestions.join(session, call, bytes) ?? bytes;
+    if (asked === undefined) throw uploadSizeMismatch(total, 0);
+    // From the call's start, as the settle's deadline counts, also across the user's answer.
     const watch = settle.begin(session, tabId, generation);
     let result: Result<"upload_file"> & { after: ActAfter };
     try {
+      const given =
+        asked instanceof Uint8Array
+          ? await confirmedUpload(session, generation, call, asked)
+          : await asked;
+      let offset = 0;
+      const handed = files.map(({ name, type, size }) => {
+        const slice = given.bytes.subarray(offset, offset + size);
+        offset += size;
+        return { name, type, bytes: slice };
+      });
       const reply = await pages.request(
         session,
         tabId,
         "upload_file",
         { ref, files: handed },
         generation,
-        () => {
+        (site) => {
+          // The bytes go only to a document of the site the user was asked about.
+          if (given.site !== undefined && site !== given.site) {
+            throw uploadSiteChanged(tabId, given.site);
+          }
           navigations.acted(session, tabId);
           watch.sent();
         },
@@ -1577,6 +1596,32 @@ export function createHandlers<Handle>({
       watch.stop();
     }
     return viewed ? withActView(session, tabId, result, [ref], started, generation) : result;
+  }
+
+  /**
+   * The bytes to hand, with the site the user allowed them for: at once with no site when the
+   * upload question is off, else after the user's Upload. The question opens only on a tab the
+   * hand-over would not refuse.
+   */
+  async function confirmedUpload(
+    session: string,
+    generation: number,
+    call: UploadCall,
+    bytes: Uint8Array,
+  ): Promise<UploadAnswer | { bytes: Uint8Array; site: undefined }> {
+    // Fails closed: a setting that cannot be read may be on.
+    const on = await readConfirmUploads(browser).catch(() => {
+      throw new ToolError(
+        "settings_read_failed",
+        "Firefox could not read Foxleash's settings, so Foxleash uploaded nothing. Call upload_file again.",
+      );
+    });
+    if (!on) return { bytes, site: undefined };
+    const { site, readOnly } = await allowedPage({ browser, groups, access }, session, call.tabId);
+    if (readOnly) throw siteReadOnly(site, "upload_file");
+    if (!(await mayReachAllSites(browser))) throw actNeedsAllSites(call.tabId);
+    refuseIfEnded(access, session, generation);
+    return uploadQuestions.ask(session, generation, call, site, bytes);
   }
 
   /**
@@ -2090,10 +2135,10 @@ export function createHandlers<Handle>({
   }
 
   /**
-   * Refuses a load over the session's open prompt or recipe page, or closing its tab, which would
-   * dismiss the user's question and count against the session's prompts; a parallel request may
-   * have shown the prompt in the tab meanwhile. Called right before the load or the removal
-   * starts, with no await in between.
+   * Refuses a load over the session's open prompt, recipe page or upload question, or closing its
+   * tab, which would dismiss the user's question and count against the session's prompts; a
+   * parallel request may have shown the prompt in the tab meanwhile. Called right before the load
+   * or the removal starts, with no await in between.
    */
   function keepPrompt(session: string, tabId: number): void {
     const shown = access.openPrompt(session);
@@ -2106,13 +2151,15 @@ export function createHandlers<Handle>({
         `Foxleash is asking the user ${page.question} ${page.place}; leave that tab open.`,
       );
     }
+    const upload = uploadQuestions.openPrompt(session);
+    if (upload?.tabId === tabId) throw approvalPending(upload.place, upload.question);
   }
 
   /**
-   * Refuses selecting any tab but the one showing the session's open prompt or recipe page, which
-   * would hide the user's question behind a page the agent chose. With no tab, for resize_window,
-   * refuses while either question is open. Called right before the select or resize starts, with
-   * no await in between.
+   * Refuses selecting any tab but the one showing the session's open prompt, recipe page or upload
+   * question, which would hide the user's question behind a page the agent chose. With no tab, for
+   * resize_window, refuses while any question is open. Called right before the select or resize
+   * starts, with no await in between.
    */
   function keepPromptInView(session: string, tabId?: number): void {
     const shown = access.openPrompt(session);
@@ -2124,6 +2171,10 @@ export function createHandlers<Handle>({
         "recipe_prompt_open",
         `Foxleash is still asking the user ${page.question} ${page.place}. Try again after the user has answered there.`,
       );
+    }
+    const upload = uploadQuestions.openPrompt(session);
+    if (upload !== undefined && upload.tabId !== tabId) {
+      throw approvalPending(upload.place, upload.question);
     }
   }
 
@@ -2559,6 +2610,28 @@ function screenshotNeedsAllSites(tabId: number): ToolError {
   return new ToolError(
     "site_access_withheld",
     `Foxleash needs access to all websites to take a screenshot of tab ${tabId}. Ask the user to ${ALL_WEBSITES_ACCESS_STEPS}. Firefox lists this access as optional, but Foxleash needs it.`,
+  );
+}
+
+function uploadSizeMismatch(total: number, held: number): ToolError {
+  return new ToolError(
+    "invalid_params",
+    `The files of upload_file add up to ${total} bytes, but Foxleash holds ${held} for that upload.`,
+  );
+}
+
+function uploadSiteChanged(tabId: number, site: string): ToolError {
+  return new ToolError(
+    "page_changed",
+    `The page in tab ${tabId} is no longer on ${site}, the site the user allowed this upload for, so Foxleash uploaded nothing.`,
+  );
+}
+
+/** The refusal of an act, before anything is done in the page, without access to all websites. */
+export function actNeedsAllSites(tabId: number): ToolError {
+  return new ToolError(
+    "site_access_withheld",
+    `Foxleash needs access to all websites to act in the page in tab ${tabId}: an act can load a page or file from another site, which Firefox then hides from Foxleash. Ask the user to ${ALL_WEBSITES_ACCESS_STEPS}. Firefox lists this access as optional, but Foxleash needs it. Nothing was done in the page.`,
   );
 }
 

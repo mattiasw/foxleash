@@ -315,6 +315,8 @@ group("recording calls", () => {
       ["cross_site_navigation", "the act would leave for a site the session may not use"],
       ["protected_get_form", "the form would put a protected field's value in the page's address"],
       ["site_read_only", "you allowed the site for reading only"],
+      ["upload_refused", "you did not allow the upload"],
+      ["upload_question_closed", "the question was closed without an answer"],
     ];
     const context = await setup(t);
     for (const [code] of reasons) {
