@@ -456,6 +456,14 @@
       ]
     },
     {
+      "listing": "READ instead on the tabs of a site you allowed for reading only",
+      "evidence": [
+        { "file": "apps/extension/src/indicator.ts", "contains": "BADGE_READ = \"READ\"" },
+        { "file": "apps/extension/src/background.ts", "contains": "view.readOnly(url)" },
+        { "file": "apps/extension/src/background.ts", "contains": "access.onModeChange(" }
+      ]
+    },
+    {
       "listing": "It does not run in Firefox's private windows",
       "evidence": [
         { "file": "apps/extension/manifest.json", "contains": "\"incognito\": \"not_allowed\"" }

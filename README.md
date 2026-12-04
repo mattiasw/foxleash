@@ -227,9 +227,10 @@ When the session ends, Foxleash closes its group if the group holds only blank t
 you may still be reading stay open. Subagents started from one agent session share its tab
 group and the sites you approved for it.
 
-The Foxleash button in the toolbar shows ON on the tabs an agent session can use, and ! on tabs
-outside an agent session's group when the program is too old for the add-on or newer than it;
-clicking it opens Foxleash's settings.
+The Foxleash button in the toolbar shows ON on the tabs an agent session can use, READ instead on
+such a tab whose site the session may only read, and ! on tabs outside an agent session's group
+when the program is too old for the add-on or newer than it; clicking it opens Foxleash's
+settings.
 
 ### Settings
 

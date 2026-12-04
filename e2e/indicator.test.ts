@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { type Firefox, isRecord, pollUntil } from "./firefox.ts";
-import { type FixtureServer, startFixtureServer } from "./fixture-server.ts";
-import { createHarness, EXTENSION_DIST, type Harness, type Session, tabOf } from "./harness.ts";
+import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
+import {
+  createHarness,
+  EXTENSION_DIST,
+  type Harness,
+  type Session,
+  tabOf,
+  titledTab,
+} from "./harness.ts";
 
 const TITLE_ON = "Foxleash: an agent session can use this tab";
+const TITLE_READ = "Foxleash: an agent session can read this tab, but not act in it";
 const TITLE_OFF = "Foxleash";
 const WAIT_MS = 10_000;
 
@@ -23,12 +31,16 @@ describe("toolbar badge in real Firefox", () => {
   let settings: string;
   let agentTabId = -1;
   let userTabId = -1;
+  // Another site: the fixture server binds 127.0.0.1.
+  let other = "";
+  let readTabId = -1;
 
   before(
     async () => {
       harness = createHarness();
       harness.install();
       fixtures = await startFixtureServer();
+      other = `http://localhost:${fixtures.port}`;
       firefox = await harness.startFirefox(EXTENSION_DIST);
       await harness.seedSettings({
         [`site:${fixtures.site}`]: { grantedAt: new Date().toISOString() },
@@ -123,6 +135,82 @@ describe("toolbar badge in real Firefox", () => {
     await expectIndicator(userTabId, "ON", TITLE_ON);
     await expectIndicator(tab.id, "", TITLE_OFF);
   });
+
+  test("a tab the agent opens on a site it may only read shows READ", async () => {
+    await harness.seedSettings({
+      [`site:${other}`]: { grantedAt: new Date().toISOString(), readOnly: true },
+    });
+    const read = tabOf(await harness.ok(session, "tab_open", { url: `${other}/a` }));
+    const full = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/a") }));
+    // Loaded, so no late update of either tab shows it again in a later test.
+    await titledTab(harness, session, read, TITLES.a);
+    await titledTab(harness, session, full, TITLES.a);
+    readTabId = read.id;
+    const tabs = await queryTabs();
+    const readGroup = tabs.find((tab) => tab.id === read.id)?.groupId;
+    assert.ok(readGroup !== undefined && readGroup !== -1, "the read tab is in no group");
+    assert.equal(tabs.find((tab) => tab.id === full.id)?.groupId, readGroup);
+    await expectIndicator(readTabId, "READ", TITLE_READ);
+    await expectIndicator(full.id, "ON", TITLE_ON);
+  });
+
+  test("the tab shows ON once its site is allowed in full, without navigating", async () => {
+    await harness.seedSettings({ [`site:${other}`]: { grantedAt: new Date().toISOString() } });
+    await expectIndicator(readTabId, "ON", TITLE_ON);
+  });
+
+  test("a tab on a site shows READ once the session is allowed to only read it", async () => {
+    const removed = await firefox.evaluate(
+      settings,
+      `browser.storage.local.remove(${JSON.stringify(`site:${other}`)}).then(() => true)`,
+    );
+    assert.equal(removed, true);
+    // A site not approved shows ON.
+    await expectIndicator(readTabId, "ON", TITLE_ON);
+    const opening = harness.ok(session, "tab_open", { url: `${other}/b` });
+    opening.catch(() => undefined);
+    const prompt = await harness.promptContext();
+    await firefox.click(prompt, "#read-only");
+    await harness.waitForArmed(prompt);
+    await firefox.click(prompt, 'button[data-answer="once"]');
+    await titledTab(harness, session, tabOf(await opening), TITLES.b);
+    // An answer once writes no setting: only the grant can show the earlier tab again.
+    await expectIndicator(readTabId, "READ", TITLE_READ);
+  });
+
+  test("a tab shows ON once the session's site is switched to acting on the settings page, without navigating", async () => {
+    const tab = tabOf(await harness.ok(session, "tab_open", { url: `${other}/a?switched` }));
+    await titledTab(harness, session, tab, TITLES.a);
+    await expectIndicator(tab.id, "READ", TITLE_READ);
+    assert.equal(await sendForSession({ type: "mode", readOnly: false }), true);
+    await expectIndicator(tab.id, "ON", TITLE_ON);
+  });
+
+  test("a tab shows ON once the session's read-only site is forgotten, without navigating", async () => {
+    assert.equal(await sendForSession({ type: "mode", readOnly: true }), true);
+    const tab = tabOf(await harness.ok(session, "tab_open", { url: `${other}/a?forgotten` }));
+    await titledTab(harness, session, tab, TITLES.a);
+    await expectIndicator(tab.id, "READ", TITLE_READ);
+    assert.equal(await sendForSession({ type: "forget" }), true);
+    await expectIndicator(tab.id, "ON", TITLE_ON);
+  });
+
+  /**
+   * Sends `fields` from the settings page as it does, for the session that holds the other site
+   * and that site; false when no session holds it.
+   */
+  async function sendForSession(fields: Record<string, unknown>): Promise<unknown> {
+    const site = JSON.stringify(other);
+    return firefox.evaluate(
+      settings,
+      `browser.runtime.sendMessage({ type: "session_answers" }).then((answers) => {
+        const held = answers.find((entry) => entry.allowed.includes(${site}));
+        return held === undefined
+          ? false
+          : browser.runtime.sendMessage({ ...${JSON.stringify(fields)}, session: held.session, site: ${site} });
+      })`,
+    );
+  }
 
   async function queryTabs(): Promise<TabState[]> {
     const json = await firefox.evaluate(

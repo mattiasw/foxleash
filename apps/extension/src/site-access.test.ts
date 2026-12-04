@@ -4170,6 +4170,150 @@ describe("onGrant", () => {
   });
 });
 
+describe("onModeChange", () => {
+  const SITE = "https://a.example";
+
+  /** The mode changes the listener heard, each with the mode the session held then. */
+  function listen(access: SiteAccess, sessions: SessionMemory): string[] {
+    const heard: string[] = [];
+    access.onModeChange((session, site) => {
+      const readOnly = sessions.get(session)?.readOnly?.has(site) === true;
+      heard.push(`${session} ${site} readOnly:${readOnly}`);
+    });
+    return heard;
+  }
+
+  function heldReadOnly(sites: string[]): SessionState {
+    return { ...state(sites), readOnly: new Set(sites) };
+  }
+
+  it("tells of an upgrade of a site the session held read only, after onGrant", async () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", heldReadOnly([SITE]));
+    const heard: string[] = [];
+    access.onGrant((session, site) => heard.push(`grant ${session} ${site}`));
+    access.onModeChange((session, site) => heard.push(`mode ${session} ${site}`));
+    const granted = await access.allowForSession("s1", [SITE], () => true, {
+      upgrade: new Set([SITE]),
+    });
+    assert.deepEqual(granted, [SITE]);
+    assert.deepEqual(heard, [`grant s1 ${SITE}`, `mode s1 ${SITE}`]);
+  });
+
+  it("tells of setMode changing a held site's mode, both ways, in the order listeners were added", () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", state([SITE]));
+    const heard = listen(access, sessions);
+    const second: string[] = [];
+    access.onModeChange((session, site) => {
+      second.push(`${session} ${site}`);
+      assert.equal(heard.length, second.length);
+    });
+    assert.equal(access.setMode("s1", SITE, true), true);
+    assert.equal(access.setMode("s1", SITE, false), true);
+    assert.deepEqual(heard, [`s1 ${SITE} readOnly:true`, `s1 ${SITE} readOnly:false`]);
+    assert.deepEqual(second, [`s1 ${SITE}`, `s1 ${SITE}`]);
+  });
+
+  it("tells of an answer once that changes a held site's mode, and fires no onGrant", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    await ask();
+    const heard = listen(access, sessions);
+    const grants: string[] = [];
+    access.onGrant((session, site) => grants.push(`${session} ${site}`));
+    sessions.set("s1", state([SITE]));
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: true });
+    await flush();
+    assert.deepEqual(heard, [`s1 ${SITE} readOnly:true`]);
+    assert.deepEqual(grants, []);
+  });
+
+  it("tells of an answer always that changes a held site's mode once it is saved", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    await ask();
+    const heard = listen(access, sessions);
+    sessions.set("s1", heldReadOnly([SITE]));
+    const writes = holdWrites(fake);
+    connect(fake, tab.id).deliver({ type: "answer", answer: "always", readOnly: false });
+    await flush();
+    assert.deepEqual(heard, []);
+    writes.release();
+    await flush();
+    assert.deepEqual(heard, [`s1 ${SITE} readOnly:false`]);
+  });
+
+  it("tells of a held site an answer always narrows while its prompt was dropped", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    await ask();
+    const heard = listen(access, sessions);
+    sessions.set("s1", state([SITE]));
+    const writes = holdWrites(fake);
+    connect(fake, tab.id).deliver({ type: "answer", answer: "always", readOnly: true });
+    fake.removeTab(tab.id);
+    writes.release();
+    await flush();
+    assert.deepEqual(heard, [`s1 ${SITE} readOnly:true`]);
+  });
+
+  it("tells of nothing for a site an answer once gives the session, read only", async () => {
+    const { fake, access, sessions, tab, ask } = setup();
+    await ask();
+    const heard = listen(access, sessions);
+    connect(fake, tab.id).deliver({ type: "answer", answer: "once", readOnly: true });
+    await flush();
+    assert.deepEqual(sessions.get("s1")?.readOnly, new Set([SITE]));
+    assert.deepEqual(heard, []);
+  });
+
+  it("tells of nothing for sites allowForSession gives the session", async () => {
+    const { fake, access, sessions } = setup();
+    const STORED_READ = "https://stored-read.example";
+    const STORED_FULL = "https://stored-full.example";
+    await grantSites(fake.browser, [
+      { site: STORED_READ, readOnly: true },
+      { site: STORED_FULL, readOnly: false },
+    ]);
+    const heard = listen(access, sessions);
+    assert.deepEqual(
+      await access.allowForSession("s1", [SITE, STORED_FULL], () => true, {
+        readOnly: new Set([SITE, STORED_FULL]),
+      }),
+      [SITE, STORED_FULL],
+    );
+    assert.deepEqual(
+      await access.allowForSession("s1", [STORED_READ], () => true, {
+        upgrade: new Set([STORED_READ]),
+      }),
+      [STORED_READ],
+    );
+    assert.deepEqual(sessions.get("s1")?.readOnly, new Set([SITE, STORED_FULL]));
+    assert.deepEqual(heard, []);
+  });
+
+  it("tells of nothing when setMode keeps the mode or the session does not hold the site", () => {
+    const { access, sessions } = setup();
+    sessions.set("s1", heldReadOnly([SITE]));
+    const heard = listen(access, sessions);
+    assert.equal(access.setMode("s1", SITE, true), true);
+    assert.equal(access.setMode("s1", "https://other.example", false), false);
+    assert.equal(access.setMode("s2", SITE, false), false);
+    assert.deepEqual(heard, []);
+  });
+
+  for (const given of ["once", "always"] as const) {
+    it(`tells of nothing when an answer ${given} keeps a held site's mode`, async () => {
+      const { fake, access, sessions, tab, ask } = setup();
+      await ask();
+      const heard = listen(access, sessions);
+      sessions.set("s1", heldReadOnly([SITE]));
+      connect(fake, tab.id).deliver({ type: "answer", answer: given, readOnly: true });
+      await flush();
+      assert.equal(access.openPrompt("s1"), undefined);
+      assert.deepEqual(heard, []);
+    });
+  }
+});
+
 describe("onAnswer", () => {
   /** What the answer listeners heard, with whether the prompt was closed then. */
   function listen(access: SiteAccess): string[] {

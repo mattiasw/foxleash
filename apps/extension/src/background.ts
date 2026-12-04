@@ -18,6 +18,7 @@ import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { createRemovedFiles } from "./removed-files.ts";
 import { answerAs } from "./served-protocols.ts";
 import { createSessionGroups } from "./session-groups.ts";
+import { onSettingsChanged } from "./settings.ts";
 import { createSiteAccess } from "./site-access.ts";
 import { createTabNavigations } from "./tab-navigations.ts";
 import { createUploadQuestions, type UploadQuestions } from "./upload-questions.ts";
@@ -41,6 +42,7 @@ const indicator = createIndicator({
   groups,
   stopped: (session) => access.stopped(session),
   running: (session) => access.running(session),
+  readOnly: (session, url) => access.view(session).then((view) => view.readOnly(url)),
 });
 const notices = createQuestionNotices({ browser });
 const access = createSiteAccess({
@@ -73,6 +75,11 @@ access.onStop((session) => {
   void indicator.refreshSession(session);
 });
 access.onRunningChange((session) => void indicator.refreshSession(session));
+access.onGrant((session) => void indicator.refreshSession(session));
+access.onWithdraw((session) => void indicator.refreshSession(session));
+access.onModeChange((session) => void indicator.refreshSession(session));
+// A stored grant decides for any session.
+onSettingsChanged(browser, () => void indicator.refreshAll());
 const activity = createActivityLog({ browser, access, groups, timers, now: () => Date.now() });
 const recordings = createConsoleRecording({
   browser,

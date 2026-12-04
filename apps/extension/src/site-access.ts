@@ -239,6 +239,14 @@ export interface SiteAccess {
    */
   onGrant(listener: (session: string, site: string) => void): void;
   /**
+   * Calls `listener` each time the mode, read only or full, of a site the session already held
+   * changes: an upgrade in `allowForSession`, `setMode`, or an answer to a site question for a
+   * site the session held. Synchronously, at the end of `allowForSession`, `setMode` or `answer`,
+   * once the mode is set, in the order added. Never for a site the session gains, which `onGrant`
+   * tells of.
+   */
+  onModeChange(listener: (session: string, site: string) => void): void;
+  /**
    * Calls `listener` each time the user answers a site question of the session, and once more for
    * the http site's https twin when the answer allowed it too, or when a question the session's
    * budget counts is closed without an answer (`"closed"`). An "always" whose question was closed
@@ -338,6 +346,7 @@ export function createSiteAccess<Handle>({
   const generations = new Map<string, number>();
   const withdrawals = new Set<(session: string, site: string, cause: WithdrawCause) => void>();
   const grants = new Set<(session: string, site: string) => void>();
+  const modeChanges = new Set<(session: string, site: string) => void>();
   const stops = new Set<(session: string) => void>();
   const runningChanges = new Set<(session: string) => void>();
   const answers = new Set<(session: string, site: string, answer: SiteAnswer) => void>();
@@ -399,6 +408,7 @@ export function createSiteAccess<Handle>({
     onStop,
     onRunningChange,
     onGrant,
+    onModeChange,
     onAnswer,
   };
 
@@ -608,6 +618,7 @@ export function createSiteAccess<Handle>({
     // An ended session's memory must not come back: a session reconnecting with its id asks again.
     if (!stillOpen()) return [];
     const granted: string[] = [];
+    const changed: string[] = [];
     for (const site of sites) {
       const siteState = states.get(site);
       const readOnly = options?.readOnly?.has(site) === true;
@@ -624,12 +635,13 @@ export function createSiteAccess<Handle>({
       ) {
         continue;
       }
-      stateOf(session).allowed.add(site);
       // The session's own answer decides the mode: an upgrade clears a read-only mode it held.
-      setReadOnly(stateOf(session), site, readOnly);
+      if (changeMode(stateOf(session), site, readOnly)) changed.push(site);
+      stateOf(session).allowed.add(site);
       granted.push(site);
     }
     for (const site of granted) grantedSite(session, site);
+    for (const site of changed) modeChanged(session, site);
     return granted;
   }
 
@@ -652,7 +664,7 @@ export function createSiteAccess<Handle>({
   function setMode(session: string, site: string, readOnly: boolean): boolean {
     const state = sessions.get(session);
     if (state === undefined || !state.allowed.has(site)) return false;
-    setReadOnly(state, site, readOnly);
+    if (changeMode(state, site, readOnly)) modeChanged(session, site);
     return true;
   }
 
@@ -684,6 +696,14 @@ export function createSiteAccess<Handle>({
 
   function grantedSite(session: string, site: string): void {
     for (const listener of grants) listener(session, site);
+  }
+
+  function onModeChange(listener: (session: string, site: string) => void): void {
+    modeChanges.add(listener);
+  }
+
+  function modeChanged(session: string, site: string): void {
+    for (const listener of modeChanges) listener(session, site);
   }
 
   function onAnswer(listener: (session: string, site: string, answer: SiteAnswer) => void): void {
@@ -1092,20 +1112,22 @@ export function createSiteAccess<Handle>({
       // Dropped while saving: the grant stays, as it was the user's click. The session's memory
       // may only narrow here: a memory this click was not for must not gain a full grant.
       if (prompts.get(prompt.session) !== prompt) {
-        if (readOnly && holdsSite) setReadOnly(state, prompt.site, true);
+        const narrowed = readOnly && holdsSite && changeMode(state, prompt.site, true);
         answerGiven(prompt, given, writtenTwin);
+        if (narrowed) modeChanged(prompt.session, prompt.site);
         return;
       }
       // The latest click on the site's own prompt sets the session's mode for it.
-      if (holdsSite) setReadOnly(state, prompt.site, readOnly);
+      const changed = holdsSite && changeMode(state, prompt.site, readOnly);
       settle(prompt, given, readOnly, writtenTwin);
       grantedSite(prompt.session, prompt.site);
       if (twinState === "askable" && twin !== undefined) grantedSite(prompt.session, twin);
+      if (changed) modeChanged(prompt.session, prompt.site);
     } else {
       const state = stateOf(prompt.session);
       const fresh = !state.allowed.has(prompt.site);
+      const changed = changeMode(state, prompt.site, readOnly);
       state.allowed.add(prompt.site);
-      setReadOnly(state, prompt.site, readOnly);
       const twinGranted = twinState === "askable" && twin !== undefined;
       if (twinGranted) {
         state.allowed.add(twin);
@@ -1114,6 +1136,7 @@ export function createSiteAccess<Handle>({
       settle(prompt, given, readOnly, twinGranted ? twin : undefined);
       if (fresh) grantedSite(prompt.session, prompt.site);
       if (twinGranted) grantedSite(prompt.session, twin);
+      if (changed) modeChanged(prompt.session, prompt.site);
     }
   }
 
@@ -1190,6 +1213,14 @@ function siteStateIn(
   if (current.allowed(site)) return current.readOnly(site) ? "read_only" : "allowed";
   if (refused?.has(site) === true) return "refused";
   return "askable";
+}
+
+/** Sets the mode as `setReadOnly` does; returns whether a site the session already held changed mode. */
+function changeMode(state: SessionState, site: string, readOnly: boolean): boolean {
+  const held = state.allowed.has(site);
+  const was = state.readOnly?.has(site) === true;
+  setReadOnly(state, site, readOnly);
+  return held && was !== readOnly;
 }
 
 /** Sets the mode of a site the session holds: read-only, or full. */

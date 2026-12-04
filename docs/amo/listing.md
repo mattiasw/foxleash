@@ -84,7 +84,7 @@ The main risk: Foxleash acts in your logged-in browser, and a web page can conta
 What protects you:
 
 - the agent reads and acts in pages only on sites you approved with your own click, and Foxleash asks you before the agent opens a site you have not approved,
-- Foxleash acts only on tabs in the agent's own orange tab group, and the Foxleash button in the toolbar shows ON on the tabs an agent session can use,
+- Foxleash acts only on tabs in the agent's own orange tab group, and the Foxleash button in the toolbar shows ON on the tabs an agent session can use, and READ instead on the tabs of a site you allowed for reading only,
 - a built-in list of common financial and health sites is blocked by default,
 - the pages the agent reads and the screenshots it takes do not show it the values of password fields, or of the text fields that Firefox fills in from your saved logins, addresses and cards,
 - when you tick the box to allow a site for reading only, on the question for that site or on the page that asks you to allow a task's sites, or click Make read only for it in the extension's settings, the agent can read its pages but cannot click, type, fill in forms or upload files there,

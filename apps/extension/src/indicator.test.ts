@@ -5,6 +5,7 @@ import { createIndicator } from "./indicator.ts";
 import { createSessionGroups } from "./session-groups.ts";
 
 const TITLE_ON = "Foxleash: an agent session can use this tab";
+const TITLE_READ = "Foxleash: an agent session can read this tab, but not act in it";
 const TITLE_STOPPED = "Foxleash: the agent session of this tab was stopped";
 const TITLE_TOO_OLD =
   "Foxleash: the program on this computer is too old for this add-on. Open the settings to see what to do.";
@@ -305,6 +306,186 @@ describe("indicator", { timeout: 10000 }, () => {
     assert.equal(fake.badgeText.get(tab.id), "ON");
   });
 
+  it("shows READ on a session's tab whose site it may only read, and ON on its other tabs", async () => {
+    const { fake, groups, reads } = setup(undefined, async (_session, url) =>
+      url.startsWith("https://read.example/"),
+    );
+    const read = fake.openTab({ url: "https://read.example/" });
+    const groupId = await groups.ensureGroup("s1", read);
+    const full = fake.openTab({ url: "https://example.com/", groupId });
+    await flush();
+    assert.equal(fake.badgeText.get(read.id), "READ");
+    assert.equal(fake.badgeTitle.get(read.id), TITLE_READ);
+    assert.equal(fake.badgeText.get(full.id), "ON");
+    assert.equal(fake.badgeTitle.get(full.id), TITLE_ON);
+    assert.deepEqual(
+      new Set(reads.map(({ session, url }) => `${session} ${url}`)),
+      new Set(["s1 https://read.example/", "s1 https://example.com/"]),
+    );
+  });
+
+  it("shows ON, and logs nothing, when the read of the site's mode fails", async (t) => {
+    const { fake, groups } = setup(undefined, async () => {
+      throw new Error("session_stopped");
+    });
+    const warnings = captureWarnings(t);
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    assert.equal(fake.badgeTitle.get(tab.id), TITLE_ON);
+    assert.deepEqual(warnings(), []);
+  });
+
+  it("shows ON on a session's tab with no URL, without reading the mode", async () => {
+    const { fake, groups, indicator, reads } = setup(undefined, async () => true);
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    assert.equal(fake.badgeText.get(tab.id), "READ");
+    const get = fake.browser.tabs.get;
+    fake.browser.tabs.get = async (tabId) => {
+      const { url: _url, ...rest } = await get(tabId);
+      return rest;
+    };
+    reads.length = 0;
+    await indicator.refresh(tab.id);
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    assert.equal(fake.badgeTitle.get(tab.id), TITLE_ON);
+    assert.deepEqual(reads, []);
+  });
+
+  it("reads no mode for a tab outside any group, or of a stopped or ended session", async () => {
+    const { fake, groups, stopped, ended, reads } = setup(undefined, async () => true);
+    const outside = fake.openTab({ url: "https://read.example/" });
+    stopped.add("s1");
+    const halted = fake.openTab({ url: "https://read.example/stopped" });
+    await groups.ensureGroup("s1", halted);
+    ended.add("s2");
+    const over = fake.openTab({ url: "https://read.example/ended" });
+    await groups.ensureGroup("s2", over);
+    await flush();
+    assert.equal(fake.badgeText.has(outside.id), false);
+    assert.equal(fake.badgeTitle.has(outside.id), false);
+    assert.equal(fake.badgeText.get(halted.id), "");
+    assert.equal(fake.badgeTitle.get(halted.id), TITLE_STOPPED);
+    assert.equal(fake.badgeText.has(over.id), false);
+    assert.equal(fake.badgeTitle.has(over.id), false);
+    assert.deepEqual(reads, []);
+  });
+
+  it("keeps a later update's badge when an earlier read of the mode finishes last", async () => {
+    let answer: () => Promise<boolean> = async () => false;
+    const { fake, groups, indicator } = setup(undefined, () => answer());
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    const first = Promise.withResolvers<boolean>();
+    answer = () => first.promise;
+    const earlier = indicator.refresh(tab.id);
+    await flush();
+    answer = async () => false;
+    await indicator.refresh(tab.id);
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    first.resolve(true);
+    await earlier;
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    assert.equal(fake.badgeTitle.get(tab.id), TITLE_ON);
+  });
+
+  it("drops an earlier update whose read finishes while a later one's read is pending", async () => {
+    let answer: () => Promise<boolean> = async () => false;
+    const { fake, groups, indicator } = setup(undefined, () => answer());
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    const first = Promise.withResolvers<boolean>();
+    answer = () => first.promise;
+    const earlier = indicator.refresh(tab.id);
+    await flush();
+    const second = Promise.withResolvers<boolean>();
+    answer = () => second.promise;
+    const later = indicator.refresh(tab.id);
+    await flush();
+    first.resolve(true);
+    await earlier;
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    second.resolve(false);
+    await later;
+    assert.equal(fake.badgeText.get(tab.id), "ON");
+    assert.equal(fake.badgeTitle.get(tab.id), TITLE_ON);
+  });
+
+  it("keeps a later update that read nothing when an earlier read finishes last", async () => {
+    let answer: () => Promise<boolean> = async () => false;
+    const { fake, groups, indicator } = setup(undefined, () => answer());
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    const first = Promise.withResolvers<boolean>();
+    answer = () => first.promise;
+    const earlier = indicator.refresh(tab.id);
+    await flush();
+    fake.ungroup(tab.id);
+    await flush();
+    assert.equal(fake.badgeText.has(tab.id), false);
+    first.resolve(true);
+    await earlier;
+    assert.equal(fake.badgeText.has(tab.id), false);
+    assert.equal(fake.badgeTitle.has(tab.id), false);
+  });
+
+  it("shows every tab again from its group and site on refreshAll", async () => {
+    let readOnly = (_session: string) => false;
+    const { fake, groups, indicator } = setup(undefined, async (session) => readOnly(session));
+    const read = fake.openTab({ url: "https://example.com/" });
+    await groups.ensureGroup("s1", read);
+    const full = fake.openTab({ url: "https://example.com/" });
+    await groups.ensureGroup("s2", full);
+    const outside = fake.openTab({ url: "https://example.com/" });
+    await flush();
+    assert.equal(fake.badgeText.get(read.id), "ON");
+    readOnly = (session) => session === "s1";
+    // Values only refreshAll can overwrite or clear.
+    fake.badgeText.set(full.id, "stale");
+    fake.badgeText.set(outside.id, "stale");
+    fake.badgeTitle.set(outside.id, "stale");
+    await indicator.refreshAll();
+    assert.equal(fake.badgeText.get(read.id), "READ");
+    assert.equal(fake.badgeTitle.get(read.id), TITLE_READ);
+    assert.equal(fake.badgeText.get(full.id), "ON");
+    assert.equal(fake.badgeTitle.get(full.id), TITLE_ON);
+    assert.equal(fake.badgeText.has(outside.id), false);
+    assert.equal(fake.badgeTitle.has(outside.id), false);
+  });
+
+  it("logs a failed refresh of every tab instead of rejecting", async (t) => {
+    const { fake, indicator } = setup();
+    const warnings = captureWarnings(t);
+    fake.browser.tabs.query = async () => {
+      throw new Error("no tabs");
+    };
+    await indicator.refreshAll();
+    assert.deepEqual(warnings(), [{ event: "indicator_failed", error: "Error: no tabs" }]);
+  });
+
+  it("logs a failed badge write on a read-only tab once", async (t) => {
+    const { fake, groups, indicator } = setup(undefined, async () => true);
+    const tab = fake.openTab({ url: "https://read.example/" });
+    await groups.ensureGroup("s1", tab);
+    await flush();
+    const warnings = captureWarnings(t);
+    fake.browser.action.setBadgeText = async () => {
+      throw new Error("no badge");
+    };
+    fake.badgeTitle.delete(tab.id);
+    await indicator.refresh(tab.id);
+    assert.deepEqual(warnings(), [
+      { event: "indicator_failed", tabId: tab.id, error: "Error: no badge" },
+    ]);
+    assert.equal(fake.badgeTitle.get(tab.id), TITLE_READ);
+  });
+
   for (const [state, title] of [
     ["too_old", TITLE_TOO_OLD],
     ["addon_older", TITLE_ADDON_OLDER],
@@ -345,20 +526,31 @@ describe("indicator", { timeout: 10000 }, () => {
   });
 });
 
-/** Wires the indicator as background.ts does; `before` runs on the fake first. */
-function setup(before: (fake: FakeBrowser) => void = () => {}) {
+/**
+ * Wires the indicator as background.ts does; `before` runs on the fake first, and `readOnly`
+ * answers whether the session may only read the URL's site. `reads` records its calls.
+ */
+function setup(
+  before: (fake: FakeBrowser) => void = () => {},
+  readOnly: (session: string, url: string) => Promise<boolean> = async () => false,
+) {
   const fake = createFakeBrowser();
   before(fake);
   const groups = createSessionGroups(fake.browser, (id) => indicator.refresh(id));
   const stopped = new Set<string>();
   const ended = new Set<string>();
+  const reads: { session: string; url: string }[] = [];
   const indicator = createIndicator({
     browser: fake.browser,
     groups,
     stopped: (session) => stopped.has(session),
     running: (session) => !ended.has(session),
+    readOnly: (session, url) => {
+      reads.push({ session, url });
+      return readOnly(session, url);
+    },
   });
-  return { fake, groups, indicator, stopped, ended };
+  return { fake, groups, indicator, stopped, ended, reads };
 }
 
 function captureWarnings(t: TestContext): () => unknown[] {
