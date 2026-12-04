@@ -725,10 +725,11 @@ export interface Methods {
   };
   /**
    * Asks the user to allow the sites an agent named for the session; each list in the request's
-   * order. `readOnly` lists the sites of `allowed` the session may only read.
+   * order. `readOnly` lists the sites of `allowed` the session may only read. In the params,
+   * `readOnly` names sites of `sites` whose Read only box the page opens ticked; it grants nothing.
    */
   sites_request: {
-    params: { sites: string[] };
+    params: { sites: string[]; readOnly?: string[] };
     result: {
       asked: boolean;
       allowed: string[];

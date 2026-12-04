@@ -11,14 +11,17 @@ type Answer = "allow" | "no";
 type SiteState = "allowed" | "read_only" | "blocked" | "refused" | "askable";
 type State = "waiting" | "asking" | "answering" | "done" | "ended";
 /**
- * A site as the page lists it; `also` is the https site allowing it also allows, and `upgrade`
- * marks a site allowed for reading only that the page asks to allow acting on.
+ * A site as the page lists it; `also` is the https site allowing it also allows, `upgrade`
+ * marks a site allowed for reading only that the page asks to allow acting on, and `ticked` an
+ * asked site whose Read only box the agent asked to start ticked.
  */
-type ShownSite = { site: string; state: SiteState; also?: string; upgrade?: true };
+type ShownSite = { site: string; state: SiteState; also?: string; upgrade?: true; ticked?: true };
 
 const PAGE = "run page";
 const REQUEST_INTRO =
   "The agent asks to use these sites for its task. Only the addresses come from the agent.";
+const REQUEST_HINTED_INTRO =
+  "The agent asks to use these sites for its task. Only the addresses, and which Read only boxes start ticked, come from the agent.";
 const UNARMED = "The buttons respond a moment after this window is focused.";
 const WORDS: Record<SiteState, string> = {
   askable: "will be allowed for this session",
@@ -136,7 +139,7 @@ function receive(received: unknown): void {
   if (message === undefined) return;
   if (message.type === "run") {
     const { name, description } = message;
-    const shown = sitesOf(message.sites);
+    const shown = sitesOf(message.sites, false);
     if (
       state === "waiting" &&
       typeof name === "string" &&
@@ -146,8 +149,13 @@ function receive(received: unknown): void {
       ask(`Recipe ${name}: ${description}`, shown);
     }
   } else if (message.type === "sites") {
-    const shown = sitesOf(message.sites);
-    if (state === "waiting" && shown !== undefined) ask(REQUEST_INTRO, shown);
+    const shown = sitesOf(message.sites, true);
+    if (state === "waiting" && shown !== undefined) {
+      ask(
+        shown.some(({ ticked }) => ticked === true) ? REQUEST_HINTED_INTRO : REQUEST_INTRO,
+        shown,
+      );
+    }
   } else if (message.type === "done") {
     const { answer, late } = message;
     if ((isAnswer(answer) || answer === "kept") && typeof late === "boolean") done(answer, late);
@@ -159,7 +167,7 @@ function receive(received: unknown): void {
 function ask(intro: string, shown: ShownSite[]): void {
   recipe.textContent = intro;
   sites.replaceChildren(
-    ...shown.map(({ site, state: siteState, also, upgrade }) => {
+    ...shown.map(({ site, state: siteState, also, upgrade, ticked }) => {
       const item = document.createElement("li");
       // In a span, so a long host wraps.
       const text = document.createElement("span");
@@ -172,7 +180,9 @@ function ask(intro: string, shown: ShownSite[]): void {
       }
       item.append(text);
       // On an upgrade row a ticked box keeps the site read only.
-      if (siteState === "askable" || upgrade === true) item.append(readOnlyBox(site));
+      if (siteState === "askable" || upgrade === true) {
+        item.append(readOnlyBox(site, ticked === true));
+      }
       return item;
     }),
   );
@@ -184,11 +194,13 @@ function ask(intro: string, shown: ShownSite[]): void {
 }
 
 /** An asked site's Read only box, in its label, recorded with its site. */
-function readOnlyBox(site: string): HTMLLabelElement {
+function readOnlyBox(site: string, ticked: boolean): HTMLLabelElement {
   const label = document.createElement("label");
   label.className = "check";
   const box = document.createElement("input");
   box.type = "checkbox";
+  // Before layout and before the buttons arm; set by script, it fires no change.
+  box.checked = ticked;
   box.setAttribute("aria-label", `Read only: ${site}`);
   box.setAttribute("aria-describedby", "read-only-hint");
   // The box changes what Allow grants: a click aimed before the change must not answer.
@@ -217,8 +229,11 @@ function done(answer: Answer | "kept", late: boolean): void {
   announce(status, text);
 }
 
-/** The sites with their states, or undefined when any entry is not one. */
-function sitesOf(value: unknown): ShownSite[] | undefined {
+/**
+ * The sites with their states, or undefined when any entry is not one; `tickable` when an asked
+ * site's box may start ticked, which only a request's page allows.
+ */
+function sitesOf(value: unknown, tickable: boolean): ShownSite[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const given: unknown[] = value;
   const entries: ShownSite[] = [];
@@ -227,12 +242,19 @@ function sitesOf(value: unknown): ShownSite[] | undefined {
     if (fields === undefined || typeof fields.site !== "string" || !isSiteState(fields.state)) {
       return undefined;
     }
-    const { site, state: siteState, also, upgrade } = fields;
+    const { site, state: siteState, also, upgrade, ticked } = fields;
+    if (also !== undefined && typeof also !== "string") return undefined;
     if (upgrade !== undefined && (upgrade !== true || siteState !== "read_only")) return undefined;
-    if (upgrade === true) entries.push({ site, state: siteState, upgrade });
-    else if (also === undefined) entries.push({ site, state: siteState });
-    else if (typeof also === "string") entries.push({ site, state: siteState, also });
-    else return undefined;
+    if (ticked !== undefined && (ticked !== true || siteState !== "askable" || !tickable)) {
+      return undefined;
+    }
+    entries.push({
+      site,
+      state: siteState,
+      ...(also === undefined ? {} : { also }),
+      ...(upgrade === undefined ? {} : { upgrade }),
+      ...(ticked === undefined ? {} : { ticked }),
+    });
   }
   return entries;
 }

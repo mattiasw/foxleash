@@ -2732,17 +2732,18 @@ describe("request_sites", () => {
       "Call it at the start of a task that spans several sites, before opening them.",
       "a URL is reduced to its site; at most 20.",
       "in this session's Foxleash tab group",
-      "shows nothing else from you",
+      "shows nothing else from you but which Read only boxes start ticked (readOnly).",
+      "readOnly names the ones of sites you only need to read: their Read only box starts ticked, the user can change that, and it never lets you do more.",
       "the blocklist and the user's earlier answers still win",
       "waits up to 30 seconds for the answer, or about 2 seconds when the page's window is not in front.",
-      "write the user one line saying to answer in the named tab, then, in the same turn, call request_sites with the same sites again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.",
+      "write the user one line saying to answer in the named tab, then, in the same turn, call request_sites with the same sites and readOnly again: that call waits up to 10 minutes for the answer. Do not end your turn to wait for the user.",
       "(asked)",
       "(allowed)",
       "(blocked)",
       "(refused)",
       "those of them the user allowed for reading only, where you can read pages but not click, drag, type, fill in forms or upload files, and only the user can change that (readOnly)",
       "Sites already allowed in full, on Foxleash's blocklist or refused in this session are not asked",
-      "A site the user allowed for reading only is asked again, so the user can let you act on it for this session or keep it read only; when an act fails with site_read_only and the task needs it, call request_sites with that site, but not for a site the user kept read only in this session unless the user asks.",
+      "A site the user allowed for reading only is asked again unless readOnly names it, so the user can let you act on it for this session or keep it read only; when an act fails with site_read_only and the task needs it, call request_sites with that site, without naming it in readOnly, but not for a site the user kept read only in this session unless the user asks.",
       "returns at once without a page",
       "If the user does not allow them, the call fails: each site not allowed yet still asks on its own when you open it, and a site allowed for reading only stays so; do not ask again unless the user asks.",
       "The call also fails when every site it asked about was allowed for reading only and the user kept them all so.",
@@ -2755,6 +2756,14 @@ describe("request_sites", () => {
     assert.deepEqual(tool.inputSchema.required, ["sites"]);
     const properties = record(tool.inputSchema.properties);
     assert.match(String(record(properties.sites).description), /at most 20 sites$/);
+    const readOnly = record(properties.readOnly);
+    assert.equal(
+      readOnly.description,
+      "The ones of sites you only need to read, such as https://example.com; the user sees them ticked as Read only on the page and can change that; at most 20",
+    );
+    assert.equal(readOnly.type, "array");
+    assert.equal(readOnly.maxItems, 20);
+    assert.equal(readOnly.minItems, undefined);
   });
 
   it("asks the extension and returns its answer as untrusted text", LIMIT, async () => {
@@ -2764,6 +2773,53 @@ describe("request_sites", () => {
     assert.equal(output.isError, undefined);
     assert.equal(unframed(output), pretty(RESULT));
     assert.deepEqual(calls, [{ method: "sites_request", params: { sites } }]);
+    assert.equal(Object.hasOwn(record(calls[0]?.params), "readOnly"), false);
+  });
+
+  it("passes readOnly on as given, an empty list too", LIMIT, async () => {
+    const sites = ["https://a.example/x", "https://b.example"];
+    for (const readOnly of [["https://a.example/y"], []]) {
+      const { client, calls } = await start(() => RESULT);
+      const output = await client.callTool({
+        name: "request_sites",
+        arguments: { sites, readOnly },
+      });
+      assert.equal(output.isError, undefined);
+      assert.equal(unframed(output), pretty(RESULT));
+      assert.deepEqual(calls, [{ method: "sites_request", params: { sites, readOnly } }]);
+    }
+  });
+
+  it("takes readOnly of at most 20 entries of 1 to 2048 characters each", LIMIT, async () => {
+    const sites = ["https://a.example"];
+    const long = `https://a.example/${"x".repeat(2048 - 18)}`;
+    const twenty = Array.from({ length: 20 }, () => "https://a.example");
+    for (const readOnly of [[long], twenty]) {
+      const { client, calls } = await start(() => RESULT);
+      const output = await client.callTool({
+        name: "request_sites",
+        arguments: { sites, readOnly },
+      });
+      assert.equal(output.isError, undefined);
+      assert.deepEqual(calls, [{ method: "sites_request", params: { sites, readOnly } }]);
+    }
+    for (const readOnly of [
+      [...twenty, "https://a.example"],
+      [`${long}x`],
+      [""],
+      "https://a.example",
+      null,
+      [1],
+    ]) {
+      const { client, calls } = await start(() => RESULT);
+      const output = await client.callTool({
+        name: "request_sites",
+        arguments: { sites, readOnly },
+      });
+      assert.equal(output.isError, true);
+      assert.ok(text(output).startsWith(INVALID), JSON.stringify(readOnly).slice(0, 40));
+      assert.deepEqual(calls, []);
+    }
   });
 
   it("returns a host error as untrusted text", LIMIT, async () => {

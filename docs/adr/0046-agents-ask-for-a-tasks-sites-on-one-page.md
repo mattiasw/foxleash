@@ -16,6 +16,11 @@ Amended 2026-12-04: the page also asks about a named site allowed for reading on
 unticked box there lets the agent act on it for the session only, never stored, so the agent has
 a way to ask after a `site_read_only` refusal.
 
+Amended 2026-12-04: `readOnly` names sites whose box starts ticked, and the intro then says so; a
+named site already allowed is not asked, so the hint only narrows. An extension without this
+change ignores `readOnly` without a word and asks as it did, so only the user's click on the page
+it shows grants, and the protocol version stays.
+
 ## Context
 
 [0007](0007-per-site-approval-and-tab-redaction.md) asks the user once per site, in the tab
@@ -43,7 +48,8 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
 - The request reuses the recipe run page (`run.html`, `apps/extension/src/recipe-prompts.ts`):
   one page in the session's tab group lists each site in full with its state and a fixed intro
   from Foxleash, and a Read only box beside each site it asks about; nothing else from the agent
-  reaches the page.
+  reaches the page but which boxes start ticked: those of the asked sites the call's `readOnly`
+  names, which must be sites of the list.
 - Only a trusted click on the page's armed Allow button grants anything: the page sends its
   answer only on an `isTrusted` click after the buttons armed, and the extension takes it only
   from the port `portShowsPage` ties to the page's URL and tab. Allow grants the askable sites
@@ -53,13 +59,13 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   ([0007](0007-per-site-approval-and-tab-redaction.md)); the answer's `readOnly` list must name
   only sites the page offered a box for, or the whole answer is ignored, so it can only keep a
   site from a grant the page offered. Sites already allowed in full, blocked or refused in the
-  session are not asked. A named site allowed for reading only is an upgrade row with a box: left
-  unticked, Allow grants it in full for the session only, only when the fresh read still finds it
-  read only, and never stores it; its https site is not touched. Otherwise the page only narrows a
-  mode: a ticked site that a stored grant allows in full by the time of the click is held for
-  reading only in the session, as a session's own answer decides the mode. When no site is askable
-  or an upgrade the call returns at once without a page. The result lists in `readOnly` the
-  allowed sites the session may only read.
+  session are not asked. A named site allowed for reading only that `readOnly` does not name is
+  an upgrade row with a box: left unticked, Allow grants it in full for the session only, only
+  when the fresh read still finds it read only, and never stores it; its https site is not
+  touched. Otherwise the page only narrows a mode: a ticked site that a stored grant allows in
+  full by the time of the click is held for reading only in the session, as a session's own
+  answer decides the mode. When no site is askable or an upgrade the call returns at once without
+  a page. The result lists in `readOnly` the allowed sites the session may only read.
 - Don't allow fails the call (`sites_refused`) and refuses no site: each not allowed yet still
   asks on its own when opened, as for a recipe, and a site allowed for reading only stays so. A
   page that asked only upgrades, answered with all of them kept or with Don't allow, fails the
@@ -67,7 +73,8 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
 - A request page shares every limit of the recipe pages: one page at a time per session, across
   propose, run and request pages; none beside an open site prompt; none once the session's site
   prompts stopped asking; and one budget of three pages discarded, refused or closed without an
-  answer. Two calls for the same set of sites share one page and one click; a recipe and a
+  answer. Two calls for the same set of sites and of `readOnly` sites share one page and one
+  click, so no call answers through a page that asks other than it did; a recipe and a
   request never join each other's page.
 - After Allow or Don't allow, the session's next `tab_open` on a site it may act on loads in the
   answered page's tab while that tab still shows the page, loaded, in the session's group, as
@@ -93,8 +100,8 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   the session, as a user who allows each site's prompt without reading does one at a time, and,
   since an upgrade's box starts unticked, lets the agent act on each named site allowed for
   reading only. The page shows every site in full, and grants end with the session.
-- A host's labels can still spell words; the page's intro says that only the addresses come
-  from the agent.
+- A host's labels can still spell words; the page's intro says that only the addresses, and
+  which boxes start ticked when `readOnly` ticked one, come from the agent.
 - Don't allow refuses nothing, so a fooled agent can still open each site not allowed yet and get
   its own prompt, and a site allowed for reading only stays so; after three refused or closed
   request pages the session gets no more pages.

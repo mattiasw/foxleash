@@ -12018,6 +12018,83 @@ describe("sites_request", { timeout: 10000 }, () => {
     assert.deepEqual(reads, []);
     assert.equal(env.fake.tabs.size, 0);
   });
+
+  /** Records the sites and the readOnly sites each call hands to the recipe pages. */
+  function recordHinted(env: ReturnType<typeof setup>): [string[], string[] | undefined][] {
+    const requested: [string[], string[] | undefined][] = [];
+    env.recipes.request = async (_session, sites, readOnly) => {
+      requested.push([sites, readOnly]);
+      return { asked: false, allowed: [], blocked: [], refused: [], readOnly: [] };
+    };
+    return requested;
+  }
+
+  it("hands on readOnly reduced to sites of sites, duplicates collapsed, in the agent's order", async () => {
+    const env = setup();
+    const requested = recordHinted(env);
+    const sites = ["https://A.example/x", "https://b.example", "http://c.example"];
+    await env.call("s1", "sites_request", { sites });
+    await env.call("s1", "sites_request", { sites, readOnly: [] });
+    await env.call("s1", "sites_request", {
+      sites,
+      readOnly: [" http://C.example/y ", "https://a.example", "http://c.example:80/"],
+    });
+    // Counted as given, so 20 entries naming one site are taken.
+    await env.call("s1", "sites_request", {
+      sites,
+      readOnly: Array.from({ length: 20 }, () => "https://b.example"),
+    });
+    const reduced = ["https://a.example", "https://b.example", "http://c.example"];
+    assert.deepEqual(requested, [
+      [reduced, []],
+      [reduced, []],
+      [reduced, ["http://c.example", "https://a.example"]],
+      [reduced, ["https://b.example"]],
+    ]);
+  });
+
+  it("refuses readOnly that is not a list of sites of sites, opening nothing", async () => {
+    const env = setup();
+    const requested = recordHinted(env);
+    const sites = ["https://a.example", "http://b.example"];
+    const notAList = "request_sites needs readOnly to be a list of addresses from sites.";
+    const notAnAddress = "this is not an http or https address.";
+    const holed: unknown[] = ["https://a.example"];
+    holed[2] = "https://a.example";
+    const twentyOne = Array.from({ length: 21 }, () => "https://a.example");
+    const cases: [unknown, string][] = [
+      ["https://a.example", notAList],
+      [null, notAList],
+      [{ 0: "https://a.example", length: 1 }, notAList],
+      [twentyOne, "request_sites was refused: readOnly has more than 20 entries."],
+      [[7], `request_sites was refused: readOnly entry 1: ${notAnAddress}`],
+      [
+        ["https://a.example", " "],
+        "request_sites was refused: readOnly entry 2: this entry is blank.",
+      ],
+      [holed, `request_sites was refused: readOnly entry 2: ${notAnAddress}`],
+      [
+        ["https://a.example", "https://c.example"],
+        "request_sites was refused: readOnly entry 2 is not one of the sites in sites.",
+      ],
+      [
+        ["https://b.example"],
+        "request_sites was refused: readOnly entry 1 is not one of the sites in sites.",
+      ],
+    ];
+    for (const [readOnly, message] of cases) {
+      await assert.rejects(env.call("s1", "sites_request", { sites, readOnly }), {
+        code: "invalid_params",
+        message,
+      });
+    }
+    await assert.rejects(env.call("s1", "sites_request", { sites: [""], readOnly: null }), {
+      code: "invalid_params",
+      message: "request_sites was refused: entry 1: this entry is blank.",
+    });
+    assert.deepEqual(requested, []);
+    assert.equal(env.fake.tabs.size, 0);
+  });
 });
 
 describe("tab_open after the user answered a run page", { timeout: 10000 }, () => {

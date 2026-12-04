@@ -46,6 +46,9 @@ const BUDGET =
   "Foxleash opens no more recipe pages or pages asking for sites in this session after three that were discarded, refused or closed without an answer. Start a new session to be asked again.";
 const SITES_INTRO =
   "The agent asks to use these sites for its task. Only the addresses come from the agent.";
+const SITES_HINTED_INTRO =
+  "The agent asks to use these sites for its task. Only the addresses, and which Read only boxes start ticked, come from the agent.";
+const RUN_INTRO = `document.getElementById("recipe").textContent`;
 const SITES_REFUSED =
   "The user did not allow these sites in this session. Each still asks on its own when opened.";
 // Refused on its own prompt; never loaded.
@@ -1343,6 +1346,78 @@ describe("recipes the agent proposes, in real Firefox", () => {
     assert.equal(untrustedContent(text), readOnlyRefusal(fresh.site, "click"), text);
   });
 
+  test("request_sites with readOnly opens that site's box ticked and says so, and Allow keeps it read only", async (t) => {
+    const fresh = await startFixtureServer();
+    t.after(() => fresh.close());
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", {
+        sites: [fixtures.site, fresh.site],
+        readOnly: [fresh.url("/act")],
+      }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, RUN_BOXES, JSON.stringify([boxOf(fixtures.site), boxOf(fresh.site, true)]));
+    assert.equal(await firefox.evaluate(page, RUN_INTRO), SITES_HINTED_INTRO);
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site, fresh.site],
+      blocked: [],
+      refused: [],
+      readOnly: [fresh.site],
+    });
+
+    const full = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/act") }));
+    await titledTab(harness, session, full, TITLES.act);
+    const fullRef = refOf(await pageTree(session, full.id), 'button "Toggle"');
+    await harness.ok(session, "click", { tabId: full.id, ref: fullRef });
+
+    const read = tabOf(await harness.ok(session, "tab_open", { url: fresh.url("/act") }));
+    await titledTab(harness, session, read, TITLES.act);
+    const readRef = refOf(await pageTree(session, read.id), 'button "Toggle"');
+    const text = await harness.refused(session, "click", { tabId: read.id, ref: readRef });
+    assert.equal(untrustedContent(text), readOnlyRefusal(fresh.site, "click"), text);
+  });
+
+  test("request_sites with readOnly lets the user untick the box, and Allow then lets the agent act there", async (t) => {
+    const fresh = await startFixtureServer();
+    t.after(() => fresh.close());
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(
+      harness.call(session, "request_sites", {
+        sites: [fixtures.site, fresh.site],
+        readOnly: [fresh.site],
+      }),
+    );
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, RUN_BOXES, JSON.stringify([boxOf(fixtures.site), boxOf(fresh.site, true)]));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, boxSelector(fresh.site));
+    assert.equal(await firefox.evaluate(page, boxChecked(fresh.site)), false);
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site, fresh.site],
+      blocked: [],
+      refused: [],
+      readOnly: [],
+    });
+
+    const tab = tabOf(await harness.ok(session, "tab_open", { url: fresh.url("/act") }));
+    await titledTab(harness, session, tab, TITLES.act);
+    const ref = refOf(await pageTree(session, tab.id), 'button "Toggle"');
+    await harness.ok(session, "click", { tabId: tab.id, ref });
+  });
+
   test("the Read only box is reached and ticked by keyboard, and Tab, Tab, Enter on Allow answers", async (t) => {
     const session = await connected(t);
     const existing = await runContexts();
@@ -2018,11 +2093,11 @@ function pending<T>(call: Promise<T>): Promise<T> {
   return call;
 }
 
-/** An asked row's box as RUN_BOXES reads it, unticked. */
-function boxOf(site: string): unknown {
+/** An asked row's box as RUN_BOXES reads it, unticked unless `checked`. */
+function boxOf(site: string, checked = false): unknown {
   return {
     type: "checkbox",
-    checked: false,
+    checked,
     label: "Read only",
     name: `Read only: ${site}`,
     check: true,

@@ -1902,7 +1902,8 @@ export function createHandlers<Handle>({
 
   /**
    * Asks the user to allow the sites an agent named for the session, on the run page; each entry
-   * reduced to its site as a recipe's are, duplicates collapsed, in the agent's order.
+   * reduced to its site as a recipe's are, duplicates collapsed, in the agent's order. `readOnly`
+   * entries are reduced the same way and must each name one of those sites.
    */
   async function sitesRequest(session: string, params: Params): Promise<Result<"sites_request">> {
     const given = own(params, "sites");
@@ -1934,7 +1935,7 @@ export function createHandlers<Handle>({
         "request_sites was refused: name at least one site, such as https://example.com.",
       );
     }
-    return recipes.request(session, [...sites]);
+    return recipes.request(session, [...sites], hintedSites(params, sites));
   }
 
   /** Records the site of every URL the tab moves to until `stop`. */
@@ -2572,6 +2573,48 @@ function uploadFiles(value: unknown): { name: string; type: string; size: number
     }
     return { name, type, size };
   });
+}
+
+/**
+ * The sites of a request_sites call's `readOnly`, each one of `sites`, duplicates collapsed, in the
+ * agent's order; none when it is absent.
+ */
+function hintedSites(params: Params, sites: ReadonlySet<string>): string[] {
+  const given = own(params, "readOnly");
+  if (given === undefined) return [];
+  if (!Array.isArray(given)) {
+    throw new ToolError(
+      "invalid_params",
+      "request_sites needs readOnly to be a list of addresses from sites.",
+    );
+  }
+  const entries: unknown[] = given;
+  // Counted as given: entries that collapse into one still count.
+  if (entries.length > MAX_RECIPE_SITES) {
+    throw new ToolError(
+      "invalid_params",
+      `request_sites was refused: readOnly has more than ${MAX_RECIPE_SITES} entries.`,
+    );
+  }
+  const hinted = new Set<string>();
+  // By index, so a hole reads as undefined and is refused.
+  for (let index = 0; index < entries.length; index++) {
+    const site = requestedSite(entries[index]);
+    if (typeof site !== "string") {
+      throw new ToolError(
+        "invalid_params",
+        `request_sites was refused: readOnly entry ${index + 1}: ${site.problem}`,
+      );
+    }
+    if (!sites.has(site)) {
+      throw new ToolError(
+        "invalid_params",
+        `request_sites was refused: readOnly entry ${index + 1} is not one of the sites in sites.`,
+      );
+    }
+    hinted.add(site);
+  }
+  return [...hinted];
 }
 
 /** A request_sites entry's site, or why it is refused. */

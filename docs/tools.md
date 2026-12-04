@@ -944,28 +944,35 @@ never always.
 Without a recipe, the agent can call `request_sites` at the start of a task with the sites the
 task needs, at most 20; each address is reduced to its site. Foxleash opens a page in the
 session's tab group that lists those sites and what allowing does for each, with nothing else
-from the agent, and when you click Allow there, they are allowed for that session only, never
-always.
+from the agent but which Read only boxes start ticked, and when you click Allow there, they are
+allowed for that session only, never always.
 
 - Each site the page asks about has a Read only box, as on the `start_recipe` page: Allow grants
   each ticked site for reading only and the others in full.
+- In `readOnly` the agent can name the sites of the list it only needs to read. Their Read only
+  boxes start ticked, and the page then says that the agent chose which boxes start ticked. You
+  can untick them: Allow grants as the boxes are when you click. The hint grants nothing: a site
+  it names that is already allowed, in full or for reading only, is not asked about, and a call
+  left with nothing to ask returns at once without a page. An entry that names no site of the
+  list, a `readOnly` that is not a list of addresses, or more than 20 entries fails the call with
+  `invalid_params`.
 - Sites already allowed in full, on the blocklist or refused in the session are not asked, and
   when no site needs asking the call returns at once without a page.
-- A site you allowed for reading only is asked again: the page lists it with what allowing does,
-  and with its Read only box unticked, Allow lets the agent act there for that session only, never
-  stored; a ticked box keeps it read only. The https site of such an http site is left as it is,
-  unlike an asked http site, whose https site the page names and allows with it. A page that
-  asked only about such sites, answered with every one kept read only or with Don't allow, fails
-  the call with `sites_refused` and counts toward the three pages; a page that also asked about
-  other sites lists the kept ones in `readOnly`. A site that is no longer allowed for reading only
-  when you click is left as it is.
+- A site you allowed for reading only is asked again, unless the agent named it in `readOnly`:
+  the page lists it with what allowing does, and with its Read only box unticked, Allow lets the
+  agent act there for that session only, never stored; a ticked box keeps it read only. The https
+  site of such an http site is left as it is, unlike an asked http site, whose https site the page
+  names and allows with it. A page that asked only about such sites, answered with every one kept
+  read only or with Don't allow, fails the call with `sites_refused` and counts toward the three
+  pages; a page that also asked about other sites lists the kept ones in `readOnly`. A site that is
+  no longer allowed for reading only when you click is left as it is.
 - The call waits up to 30 seconds for your answer, or returns after about 2 seconds when the page's
   window is not in front, for example when your desktop kept it behind another window, with a
   desktop notification if you turned it on (see [Sites and approval](#sites-and-approval)); the page
   stays open, and the result names its window and quotes its title, "Allow Foxleash on these sites
-  for this session?". The agent's next `request_sites` with the same sites waits up to 10 minutes
-  for your answer. It returns the sites now allowed, blocked and refused, and in `readOnly` those
-  of the allowed sites the agent may only read.
+  for this session?". The agent's next `request_sites` with the same sites and `readOnly` waits up
+  to 10 minutes for your answer. It returns the sites now allowed, blocked and refused, and in
+  `readOnly` those of the allowed sites the agent may only read.
 - Don't allow, or closing the page, fails the call and refuses nothing: each site not allowed yet
   still asks on its own when the agent opens it, and a site allowed for reading only stays so.
 - The same limits as for recipe pages apply: one such page or recipe page at a time, none beside

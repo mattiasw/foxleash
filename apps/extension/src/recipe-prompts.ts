@@ -75,10 +75,12 @@ export interface RecipePrompts {
   run(session: string, name: string): Promise<Result<"recipe_run">>;
   /**
    * Asks the user on the run page to allow the askable ones of the sites an agent named for the
-   * session, or joins the session's run page for the same sites; resolves at once, without a
-   * page, when no site is askable. Each list in the order of `sites`.
+   * session, or joins the session's run page for the same sites and `readOnly`; resolves at once,
+   * without a page, when no site is askable. Each list in the order of `sites`. The page opens
+   * the Read only box of each askable site of `readOnly` ticked, and asks nothing about one of
+   * them already allowed for reading only.
    */
-  request(session: string, sites: string[]): Promise<Result<"sites_request">>;
+  request(session: string, sites: string[], readOnly?: string[]): Promise<Result<"sites_request">>;
   /** The session's open recipe page, what it asks, and where it is, as `promptPlace` says it. */
   openPrompt(session: string): { tabId: number; question: string; place: string } | undefined;
   /** Whether a recipe page of any session, a detached propose page included, is open or opening. */
@@ -118,9 +120,15 @@ interface RunPrompt<Handle> extends PageState {
   /**
    * Each site's state when the page opened, in the sites' order; what the page shows. `also` is
    * the https site that allowing an askable http site also allows; `upgrade` marks a site of
-   * `upgrades`.
+   * `upgrades`; `ticked` marks an askable site the request named in `readOnly`, whose Read only
+   * box the page opens ticked.
    */
-  states: { site: string; state: SiteState; also?: string; upgrade?: true }[];
+  states: { site: string; state: SiteState; also?: string; upgrade?: true; ticked?: true }[];
+  /**
+   * Whether the request named sites to start ticked as Read only, which a call must name again to
+   * join.
+   */
+  hinted: boolean;
   /** The sites the page shows as allowed by its Allow button. */
   askable: string[];
   /**
@@ -144,6 +152,8 @@ interface SitesAsked {
   recipe: RecipeShown | undefined;
   key: string;
   sites: string[];
+  /** The sites whose Read only box opens ticked; always empty for a recipe. */
+  readOnly: readonly string[];
 }
 
 interface RunWaiter<Handle> {
@@ -307,15 +317,23 @@ export function createRecipePrompts<Handle>({
       recipe: { name: recipe.name, description: recipe.description },
       key: `recipe:${recipe.name}`,
       sites: recipe.sites,
+      readOnly: [],
     });
   }
 
-  async function request(session: string, sites: string[]): Promise<Result<"sites_request">> {
+  async function request(
+    session: string,
+    sites: string[],
+    readOnly: string[] = [],
+  ): Promise<Result<"sites_request">> {
+    const hinted = [...new Set(readOnly)].sort();
+    // A site never contains a space or a "|", so a hinted key never equals an unhinted one.
+    const key = `sites:${[...sites].sort().join(" ")}`;
     const answer = await askForSites(session, generationOf(session), {
       recipe: undefined,
-      // A site never contains a space.
-      key: `sites:${[...sites].sort().join(" ")}`,
+      key: hinted.length === 0 ? key : `${key}|read-only:${hinted.join(" ")}`,
       sites,
+      readOnly: hinted,
     });
     return inOrder(answer, sites);
   }
@@ -323,7 +341,7 @@ export function createRecipePrompts<Handle>({
   async function askForSites(
     session: string,
     generation: number,
-    { recipe, key, sites }: SitesAsked,
+    { recipe, key, sites, readOnly }: SitesAsked,
   ): Promise<Result<"recipe_run">> {
     const named = new Set(sites);
     const twinOf = new Map<string, string>();
@@ -336,9 +354,13 @@ export function createRecipePrompts<Handle>({
     // Results and the page's list keep to the named sites.
     const states = new Map([...read].filter(([site]) => named.has(site)));
     const askable = sites.filter((site) => states.get(site) === "askable");
-    // A recipe whose sites are all allowed, some for reading only, still starts at once.
+    const hinted = new Set(readOnly);
+    // A recipe whose sites are all allowed, some for reading only, still starts at once; so does
+    // a request whose read-only sites it named in readOnly.
     const upgrades =
-      recipe === undefined ? sites.filter((site) => states.get(site) === "read_only") : [];
+      recipe === undefined
+        ? sites.filter((site) => states.get(site) === "read_only" && !hinted.has(site))
+        : [];
     if (askable.length === 0 && upgrades.length === 0) return resultOf(states, false);
     const twins = [...twinOf]
       .filter(([site, twin]) => states.get(site) === "askable" && read.get(twin) === "askable")
@@ -378,8 +400,10 @@ export function createRecipePrompts<Handle>({
       states: [...states].map(([site, state]) => {
         const also = twins.find((entry) => entry.site === site)?.twin;
         if (upgrades.includes(site)) return { site, state, upgrade: true };
-        return also === undefined ? { site, state } : { site, state, also };
+        const shown = also === undefined ? { site, state } : { site, state, also };
+        return state === "askable" && hinted.has(site) ? { ...shown, ticked: true } : shown;
       }),
+      hinted: hinted.size > 0,
       askable,
       upgrades,
       twins,
@@ -570,9 +594,10 @@ export function createRecipePrompts<Handle>({
 
   /** The instruction after a run page's wait ended unanswered: the same call joins the page. */
   function askAgain(prompt: RunPrompt<Handle>): string {
+    const same = prompt.hinted ? "the same sites and readOnly" : "the same sites";
     const call =
       prompt.recipe === undefined
-        ? "call request_sites with the same sites again"
+        ? `call request_sites with ${same} again`
         : "call start_recipe with the same name again";
     return `Write the user one line saying where the question is and to answer it there. Then, in the same turn, ${call}: that call waits up to ${JOIN_WAIT} for the answer. Do not end your turn to wait for the user.`;
   }
@@ -861,7 +886,7 @@ export function createRecipePrompts<Handle>({
         new ToolError(
           "recipe_prompt_closed",
           prompt.recipe === undefined
-            ? "Firefox could not read Foxleash's settings, so the sites were not allowed. Call request_sites with the same sites again."
+            ? `Firefox could not read Foxleash's settings, so the sites were not allowed. Call request_sites with ${prompt.hinted ? "the same sites and readOnly" : "the same sites"} again.`
             : "Firefox could not read Foxleash's settings, so the recipe's sites were not allowed. Call start_recipe with the same name again.",
         ),
       );
