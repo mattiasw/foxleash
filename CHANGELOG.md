@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-04
+
 ### Added
 
 - An activity log page lists what each agent session did, newest first and as it happens: each
