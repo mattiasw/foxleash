@@ -122,10 +122,14 @@ The question whether to allow a site has a box, "Only let the agent read this si
 typing, forms or uploads". With it ticked, "Allow this session" and "Always allow" allow the site
 for reading only. The page that asks you to allow a recipe's sites, or the sites an agent asks for,
 has a Read only box for each site it asks about: Allow grants each ticked site for reading only,
-for the session only. A site already allowed, in either mode, is not asked there, and that page only
-ever narrows a site's mode: a ticked site that you allowed always, in full, while the page was open
-is allowed for reading only in that session, and an unticked one you allowed always for reading
-only stays so.
+for the session only. The recipe's page does not ask about a site already allowed, in either mode.
+The page `request_sites` opens can also ask you to let the agent act on a site allowed for reading
+only: that is granted only by your click on Allow there with the site's box unticked, for that
+session, and never stored, so a site you allowed always for reading only stays so for other
+sessions; the https site of such an http site is left as it is. Otherwise either page only narrows
+a site's mode: a ticked site that you allowed always, in full, while the page was open is allowed
+for reading only in that session, and an unticked one you allowed always for reading only while
+the page was open stays so.
 
 On a site the session may only read, Foxleash refuses these with the error code `site_read_only`,
 before anything reaches the page:
@@ -428,7 +432,9 @@ stop the session on the settings page.
   sites, at most 20, and for an http site on the default port the https site that allowing it
   also allows, with the same Read only choice. It grants them for the session only, never
   always, a ticked Read only box grants its site for reading only, and sites on your blocklist or
-  that you refused in the session stay so.
+  that you refused in the session stay so. The page can also list a site you allowed for reading
+  only: with its box unticked, your click lets the agent act there for that session only, never
+  stored, and a ticked box keeps it read only.
 - The pages that allow a recipe's sites or the sites an agent asks for show only sites whose host
   is a domain name of at most 253 characters or an IP address, as the site prompt does: Foxleash
   does not save a recipe with another site, `request_sites` refuses one, and a recipe saved

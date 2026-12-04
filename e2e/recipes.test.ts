@@ -1369,19 +1369,32 @@ describe("recipes the agent proposes, in real Firefox", () => {
     });
   });
 
-  test("a site allowed for reading only is listed as such and not asked; with every site allowed no page opens", async (t) => {
+  test("start_recipe lists a site allowed for reading only as such and does not ask; with every site allowed no page opens", async (t) => {
     const full = "https://b.example";
     const now = new Date().toISOString();
     await harness.seedSettings({
       [`site:${ALWAYS}`]: { grantedAt: now, readOnly: true },
       [`site:${full}`]: { grantedAt: now },
+      "recipe:Read trip": {
+        ...storedRecipe("Read trip", "Open it."),
+        sites: [fixtures.site, ALWAYS],
+      },
+      "recipe:Allowed read trip": {
+        ...storedRecipe("Allowed read trip", "Open it."),
+        sites: [full, ALWAYS],
+      },
     });
-    t.after(() => removeStored([`site:${ALWAYS}`, `site:${full}`]));
+    t.after(() =>
+      removeStored([
+        `site:${ALWAYS}`,
+        `site:${full}`,
+        "recipe:Read trip",
+        "recipe:Allowed read trip",
+      ]),
+    );
     const session = await connected(t);
     const existing = await runContexts();
-    const requesting = pending(
-      harness.call(session, "request_sites", { sites: [fixtures.site, ALWAYS] }),
-    );
+    const starting = pending(harness.call(session, "start_recipe", { name: "Read trip" }));
     const page = await harness.pageContext(RUN_PAGE, existing);
     await waitFor(
       page,
@@ -1389,7 +1402,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
       JSON.stringify({
         heading: "Allow Foxleash on these sites for this session?",
         title: "Allow Foxleash on these sites for this session?",
-        recipe: SITES_INTRO,
+        recipe: "Recipe Read trip: Download the latest receipt.",
         sites: [
           `${fixtures.site}: will be allowed for this session`,
           `${ALWAYS}: already allowed for reading only`,
@@ -1404,7 +1417,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     );
     await harness.waitForArmed(page, 2);
     await firefox.click(page, ALLOW);
-    const result = await requesting;
+    const result = await starting;
     assert.equal(result.isError, false, result.text);
     assert.deepEqual(parseResult(result.text), {
       asked: true,
@@ -1415,7 +1428,7 @@ describe("recipes the agent proposes, in real Firefox", () => {
     });
 
     const before = await runContexts();
-    assert.deepEqual(await harness.ok(session, "request_sites", { sites: [full, ALWAYS] }), {
+    assert.deepEqual(await harness.ok(session, "start_recipe", { name: "Allowed read trip" }), {
       asked: false,
       allowed: [full, ALWAYS],
       blocked: [],
@@ -1424,6 +1437,86 @@ describe("recipes the agent proposes, in real Firefox", () => {
     });
     await sleep(PENDING_MS);
     assert.deepEqual(await runContexts(), before);
+  });
+
+  test("request_sites asks to allow acting on a site allowed for reading only; Allow lets the agent act there for the session and stores nothing", async (t) => {
+    const grant = { grantedAt: new Date().toISOString(), readOnly: true };
+    await harness.seedSettings({ [`site:${fixtures.site}`]: grant });
+    t.after(() => removeStored([`site:${fixtures.site}`]));
+    const session = await connected(t);
+    const act = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/act") }));
+    await titledTab(harness, session, act, TITLES.act);
+    const readRef = refOf(await pageTree(session, act.id), 'button "Toggle"');
+    const text = await harness.refused(session, "click", { tabId: act.id, ref: readRef });
+    assert.equal(untrustedContent(text), readOnlyRefusal(fixtures.site, "click"), text);
+
+    const existing = await runContexts();
+    const requesting = pending(harness.call(session, "request_sites", { sites: [fixtures.site] }));
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(
+      page,
+      RUN_STATE,
+      JSON.stringify({
+        heading: "Allow Foxleash on these sites for this session?",
+        title: "Allow Foxleash on these sites for this session?",
+        recipe: SITES_INTRO,
+        sites: [
+          `${fixtures.site}: allowed for reading only; allowing lets the agent click, type, fill in forms and upload files there`,
+        ],
+        status: "",
+        after: false,
+      }),
+    );
+    assert.equal(await firefox.evaluate(page, RUN_BOXES), JSON.stringify([boxOf(fixtures.site)]));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(parseResult(result.text), {
+      asked: true,
+      allowed: [fixtures.site],
+      blocked: [],
+      refused: [],
+      readOnly: [],
+    });
+    await waitForStatus(page, "Allowed for this session. The agent is continuing.");
+
+    const full = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/act") }));
+    await titledTab(harness, session, full, TITLES.act);
+    const fullRef = refOf(await pageTree(session, full.id), 'button "Toggle"');
+    await harness.ok(session, "click", { tabId: full.id, ref: fullRef });
+    assert.deepEqual(await storedValue(`site:${fixtures.site}`), grant);
+  });
+
+  test("keeping every site read only on the request page fails request_sites and changes nothing", async (t) => {
+    await harness.seedSettings({
+      [`site:${fixtures.site}`]: { grantedAt: new Date().toISOString(), readOnly: true },
+    });
+    t.after(() => removeStored([`site:${fixtures.site}`]));
+    const session = await connected(t);
+    const existing = await runContexts();
+    const requesting = pending(harness.call(session, "request_sites", { sites: [fixtures.site] }));
+    const page = await harness.pageContext(RUN_PAGE, existing);
+    await waitFor(page, RUN_BOXES, JSON.stringify([boxOf(fixtures.site)]));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, boxSelector(fixtures.site));
+    await harness.waitForArmed(page, 2);
+    await firefox.click(page, ALLOW);
+    const result = await requesting;
+    assert.equal(result.isError, true, result.text);
+    assert.ok(
+      result.text.includes(
+        "The user kept these sites read only in this session. Do not ask again unless the user asks.",
+      ),
+      result.text,
+    );
+    await waitForStatus(page, "Kept read only. The agent was told.");
+
+    const act = tabOf(await harness.ok(session, "tab_open", { url: fixtures.url("/act") }));
+    await titledTab(harness, session, act, TITLES.act);
+    const ref = refOf(await pageTree(session, act.id), 'button "Toggle"');
+    const text = await harness.refused(session, "click", { tabId: act.id, ref });
+    assert.equal(untrustedContent(text), readOnlyRefusal(fixtures.site, "click"), text);
   });
 
   test("after an early end, request_sites called again waits past 30 seconds for the answer", {
@@ -1735,6 +1828,24 @@ describe("recipes the agent proposes, in real Firefox", () => {
         `browser.storage.local.remove(${JSON.stringify(keys)}).then(() => true)`,
       );
       assert.equal(removed, true);
+    } finally {
+      await firefox.closeContext(settings);
+    }
+  }
+
+  /** The stored value of `key`, null when none is stored, read from the settings page. */
+  async function storedValue(key: string): Promise<unknown> {
+    const json = JSON.stringify(key);
+    const settings = await harness.settingsPage();
+    try {
+      return JSON.parse(
+        String(
+          await firefox.evaluate(
+            settings,
+            `browser.storage.local.get(${json}).then((items) => JSON.stringify(items[${json}] ?? null))`,
+          ),
+        ),
+      );
     } finally {
       await firefox.closeContext(settings);
     }

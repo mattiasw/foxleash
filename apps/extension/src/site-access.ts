@@ -186,14 +186,16 @@ export interface SiteAccess {
    * returns them; allows nothing and returns [] when `stillOpen()` is false after the read.
    * The granted sites in `options.readOnly` are allowed for reading only, the others in full. A
    * site in `options.readOnly` that only a stored grant allows, in full, is also held for reading
-   * only and returned: the session's own answer decides the mode over a stored grant. Any other
-   * site not askable in the fresh read keeps its grant and mode. Stores nothing.
+   * only and returned: the session's own answer decides the mode over a stored grant. A site in
+   * `options.upgrade` and not in `options.readOnly` is allowed in full, and returned, only when
+   * the fresh read finds it allowed for reading only, also over a stored read-only grant. Any
+   * other site not askable in the fresh read keeps its grant and mode. Stores nothing.
    */
   allowForSession(
     session: string,
     sites: readonly string[],
     stillOpen: () => boolean,
-    options?: { readOnly?: ReadonlySet<string> },
+    options?: { readOnly?: ReadonlySet<string>; upgrade?: ReadonlySet<string> },
   ): Promise<string[]>;
   /**
    * Refuses once the session's refused and closed prompts reach the budget: from then on Foxleash
@@ -600,7 +602,7 @@ export function createSiteAccess<Handle>({
     session: string,
     sites: readonly string[],
     stillOpen: () => boolean,
-    options?: { readOnly?: ReadonlySet<string> },
+    options?: { readOnly?: ReadonlySet<string>; upgrade?: ReadonlySet<string> },
   ): Promise<string[]> {
     const states = await siteStates(session, sites);
     // An ended session's memory must not come back: a session reconnecting with its id asks again.
@@ -609,11 +611,13 @@ export function createSiteAccess<Handle>({
     for (const site of sites) {
       const siteState = states.get(site);
       const readOnly = options?.readOnly?.has(site) === true;
+      // A site also named read only is never widened.
+      const upgrades = options?.upgrade?.has(site) === true && !readOnly;
       // Allowed in full by a stored grant alone: the read-only answer still holds it, narrowed.
       const narrows =
         readOnly && siteState === "allowed" && sessions.get(session)?.allowed.has(site) !== true;
       if (
-        (siteState !== "askable" && !narrows) ||
+        (upgrades ? siteState !== "read_only" : siteState !== "askable" && !narrows) ||
         siteOf(site) !== site ||
         !hasPlainHost(site) ||
         granted.includes(site)
@@ -621,8 +625,8 @@ export function createSiteAccess<Handle>({
         continue;
       }
       stateOf(session).allowed.add(site);
-      // Only ever narrowed here: the site was not held, so no mode of it is left to clear.
-      if (readOnly) setReadOnly(stateOf(session), site, true);
+      // The session's own answer decides the mode: an upgrade clears a read-only mode it held.
+      setReadOnly(stateOf(session), site, readOnly);
       granted.push(site);
     }
     for (const site of granted) grantedSite(session, site);

@@ -12,6 +12,10 @@ click grants at most the listed sites and those https sites.
 Amended 2026-12-03: each asked site has a Read only box, so the click can grant a site for
 reading only; the result lists those sites in `readOnly`.
 
+Amended 2026-12-04: the page also asks about a named site allowed for reading only, and an
+unticked box there lets the agent act on it for the session only, never stored, so the agent has
+a way to ask after a `site_read_only` refusal.
+
 ## Context
 
 [0007](0007-per-site-approval-and-tab-redaction.md) asks the user once per site, in the tab
@@ -47,14 +51,19 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
   so the blocklist and the session's refusals still win. Each ticked site, and the https site
   of a ticked http site, is granted for reading only
   ([0007](0007-per-site-approval-and-tab-redaction.md)); the answer's `readOnly` list must name
-  only sites the page offered a box for, or the whole answer is ignored, so it can only narrow a
-  grant. Sites already allowed, in either mode, blocked or refused in the session are not asked.
-  The page only narrows a mode: a ticked site that a stored grant allows in full by the time of
-  the click is held for reading only in the session, as a session's own answer decides the mode.
-  When none is askable the call returns at once without a page. The result lists in `readOnly`
-  the allowed sites the session may only read.
-- Don't allow fails the call (`sites_refused`) and refuses no site: each still asks on its own
-  when opened, as for a recipe. Closing the page fails it (`recipe_prompt_closed`).
+  only sites the page offered a box for, or the whole answer is ignored, so it can only keep a
+  site from a grant the page offered. Sites already allowed in full, blocked or refused in the
+  session are not asked. A named site allowed for reading only is an upgrade row with a box: left
+  unticked, Allow grants it in full for the session only, only when the fresh read still finds it
+  read only, and never stores it; its https site is not touched. Otherwise the page only narrows a
+  mode: a ticked site that a stored grant allows in full by the time of the click is held for
+  reading only in the session, as a session's own answer decides the mode. When no site is askable
+  or an upgrade the call returns at once without a page. The result lists in `readOnly` the
+  allowed sites the session may only read.
+- Don't allow fails the call (`sites_refused`) and refuses no site: each not allowed yet still
+  asks on its own when opened, as for a recipe, and a site allowed for reading only stays so. A
+  page that asked only upgrades, answered with all of them kept or with Don't allow, fails the
+  same way and counts toward the budget. Closing the page fails it (`recipe_prompt_closed`).
 - A request page shares every limit of the recipe pages: one page at a time per session, across
   propose, run and request pages; none beside an open site prompt; none once the session's site
   prompts stopped asking; and one budget of three pages discarded, refused or closed without an
@@ -81,11 +90,13 @@ could ask for many sites at once, or keep asking, hoping for a click without rea
 ## Consequences
 
 - A user who clicks Allow without reading grants up to 20 sites the agent named for the rest of
-  the session, as a user who allows each site's prompt without reading does one at a time. The
-  page shows every site in full, and grants end with the session.
+  the session, as a user who allows each site's prompt without reading does one at a time, and,
+  since an upgrade's box starts unticked, lets the agent act on each named site allowed for
+  reading only. The page shows every site in full, and grants end with the session.
 - A host's labels can still spell words; the page's intro says that only the addresses come
   from the agent.
-- Don't allow refuses nothing, so a fooled agent can still open each site and get its own
-  prompt; after three refused or closed request pages the session gets no more pages.
+- Don't allow refuses nothing, so a fooled agent can still open each site not allowed yet and get
+  its own prompt, and a site allowed for reading only stays so; after three refused or closed
+  request pages the session gets no more pages.
 - Sites outside the list still ask one by one, except the https site of a listed http site on
   the default port, which the page names; nothing in the site prompts changes.

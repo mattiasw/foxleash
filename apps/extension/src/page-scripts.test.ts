@@ -2123,7 +2123,7 @@ describe("page script requests on a site allowed for reading only", { timeout: 1
     await assert.rejects(pages.request("s1", tab.id, "click", {}, 0), {
       code: "site_read_only",
       message:
-        "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+        "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. To act there, call request_sites with this site: it asks the user to allow acting on it.",
     });
   });
 

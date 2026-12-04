@@ -117,11 +117,17 @@ interface RunPrompt<Handle> extends PageState {
   sites: string[];
   /**
    * Each site's state when the page opened, in the sites' order; what the page shows. `also` is
-   * the https site that allowing an askable http site also allows.
+   * the https site that allowing an askable http site also allows; `upgrade` marks a site of
+   * `upgrades`.
    */
-  states: { site: string; state: SiteState; also?: string }[];
+  states: { site: string; state: SiteState; also?: string; upgrade?: true }[];
   /** The sites the page shows as allowed by its Allow button. */
   askable: string[];
+  /**
+   * The named sites allowed for reading only that the page asks to allow acting on; always empty
+   * on a recipe's page.
+   */
+  upgrades: string[];
   /** Each http site whose https site the page names, with that site. */
   twins: { site: string; twin: string }[];
   /** The start_recipe or request_sites calls waiting for the answer, each with its own clock. */
@@ -330,7 +336,10 @@ export function createRecipePrompts<Handle>({
     // Results and the page's list keep to the named sites.
     const states = new Map([...read].filter(([site]) => named.has(site)));
     const askable = sites.filter((site) => states.get(site) === "askable");
-    if (askable.length === 0) return resultOf(states, false);
+    // A recipe whose sites are all allowed, some for reading only, still starts at once.
+    const upgrades =
+      recipe === undefined ? sites.filter((site) => states.get(site) === "read_only") : [];
+    if (askable.length === 0 && upgrades.length === 0) return resultOf(states, false);
     const twins = [...twinOf]
       .filter(([site, twin]) => states.get(site) === "askable" && read.get(twin) === "askable")
       .map(([site, twin]) => ({ site, twin }));
@@ -368,9 +377,11 @@ export function createRecipePrompts<Handle>({
       sites,
       states: [...states].map(([site, state]) => {
         const also = twins.find((entry) => entry.site === site)?.twin;
+        if (upgrades.includes(site)) return { site, state, upgrade: true };
         return also === undefined ? { site, state } : { site, state, also };
       }),
       askable,
+      upgrades,
       twins,
       waiters: [],
       tabId: tab.id,
@@ -691,10 +702,15 @@ export function createRecipePrompts<Handle>({
               },
         );
       } else if (fields?.type === "answer" && fields.answer === "allow") {
-        const ticked = tickedOf(fields.readOnly, prompt.askable);
-        if (ticked !== undefined) void allow(prompt, ticked);
+        const ticked = tickedOf(fields.readOnly, [...prompt.askable, ...prompt.upgrades]);
+        if (ticked === undefined) return;
+        if (onlyUpgrades(prompt) && prompt.upgrades.every((site) => ticked.has(site))) {
+          refuse(prompt, true);
+        } else {
+          void allow(prompt, ticked);
+        }
       } else if (fields?.type === "answer" && fields.answer === "no") {
-        refuse(prompt);
+        refuse(prompt, onlyUpgrades(prompt));
       }
     } else if (fields?.type === "ready") {
       void showProposal(prompt, port);
@@ -810,11 +826,12 @@ export function createRecipePrompts<Handle>({
       timers.clearTimeout(waiter.timer);
       stopFront(waiter);
     }
-    // A twin gets its http site's choice, as the page says.
+    // A twin gets its http site's choice, as the page says. A ticked upgrade is kept, not granted.
     const readOnly = new Set([
-      ...ticked,
+      ...prompt.askable.filter((site) => ticked.has(site)),
       ...prompt.twins.filter(({ site }) => ticked.has(site)).map(({ twin }) => twin),
     ]);
+    const upgrade = new Set(prompt.upgrades.filter((site) => !ticked.has(site)));
     let before: Map<string, SiteState>;
     let granted: string[];
     try {
@@ -831,9 +848,9 @@ export function createRecipePrompts<Handle>({
         .map(({ twin }) => twin);
       granted = await access.allowForSession(
         prompt.session,
-        [...prompt.askable, ...shownTwins],
+        [...prompt.askable, ...shownTwins, ...upgrade],
         () => isLive(prompt),
-        { readOnly },
+        { readOnly, upgrade },
       );
     } catch {
       if (!isLive(prompt)) return;
@@ -866,26 +883,18 @@ export function createRecipePrompts<Handle>({
     postTo(prompt, { type: "done", answer: "allow", late });
   }
 
-  /** The sites are not refused in the session: each still asks on its own later. */
-  function refuse(prompt: RunPrompt<Handle>): void {
+  /**
+   * The sites are not refused in the session: each not allowed yet still asks on its own later, and
+   * one allowed for reading only stays so. `kept` when a page that asked only upgrades kept them.
+   */
+  function refuse(prompt: RunPrompt<Handle>, kept: boolean): void {
     if (prompt.answering) return;
     forget(prompt);
     charge(prompt);
     const late = prompt.waiters.length === 0;
-    rejectWaiters(
-      prompt,
-      prompt.recipe === undefined
-        ? new ToolError(
-            "sites_refused",
-            "The user did not allow these sites in this session. Each still asks on its own when opened.",
-          )
-        : new ToolError(
-            "recipe_refused",
-            "The user did not allow the recipe's sites in this session.",
-          ),
-    );
+    rejectWaiters(prompt, refusalOf(prompt, kept));
     remember(prompt);
-    postTo(prompt, { type: "done", answer: "no", late });
+    postTo(prompt, { type: "done", answer: kept ? "kept" : "no", late });
   }
 
   /** Records an answered run page, before any waiting call resumes, for the next tab_open. */
@@ -948,6 +957,32 @@ export function createRecipePrompts<Handle>({
       else answered.set(session, kept);
     }
   }
+}
+
+/** Whether the run page asks only to allow acting on sites allowed for reading only. */
+function onlyUpgrades(prompt: RunPrompt<unknown>): boolean {
+  return prompt.askable.length === 0 && prompt.upgrades.length > 0;
+}
+
+function refusalOf(prompt: RunPrompt<unknown>, kept: boolean): ToolError {
+  if (prompt.recipe !== undefined) {
+    return new ToolError(
+      "recipe_refused",
+      "The user did not allow the recipe's sites in this session.",
+    );
+  }
+  if (kept) {
+    return new ToolError(
+      "sites_refused",
+      "The user kept these sites read only in this session. Do not ask again unless the user asks.",
+    );
+  }
+  return new ToolError(
+    "sites_refused",
+    prompt.upgrades.length === 0
+      ? "The user did not allow these sites in this session. Each still asks on its own when opened."
+      : "The user did not allow these sites in this session. Each site not allowed yet still asks on its own when opened, and a site allowed for reading only stays so.",
+  );
 }
 
 function recipePromptOpen(page: RecipePage<unknown>, place: string): ToolError {

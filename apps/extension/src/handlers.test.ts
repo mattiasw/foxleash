@@ -5949,7 +5949,7 @@ describe("probe_input", { timeout: 10000 }, () => {
     await assert.rejects(call("s1", "probe_input", { tabId: tab.id }), {
       code: "site_read_only",
       message:
-        "The user allowed Foxleash on https://a.example for reading only, so probe_input was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+        "The user allowed Foxleash on https://a.example for reading only, so probe_input was refused and nothing was done in the page. To act there, call request_sites with this site: it asks the user to allow acting on it.",
     });
     assert.deepEqual(fake.injections, []);
   });

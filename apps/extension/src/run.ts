@@ -10,8 +10,11 @@ declare const browser: {
 type Answer = "allow" | "no";
 type SiteState = "allowed" | "read_only" | "blocked" | "refused" | "askable";
 type State = "waiting" | "asking" | "answering" | "done" | "ended";
-/** A site as the page lists it; `also` is the https site allowing it also allows. */
-type ShownSite = { site: string; state: SiteState; also?: string };
+/**
+ * A site as the page lists it; `also` is the https site allowing it also allows, and `upgrade`
+ * marks a site allowed for reading only that the page asks to allow acting on.
+ */
+type ShownSite = { site: string; state: SiteState; also?: string; upgrade?: true };
 
 const PAGE = "run page";
 const REQUEST_INTRO =
@@ -24,6 +27,8 @@ const WORDS: Record<SiteState, string> = {
   blocked: "blocked by your blocklist, stays blocked",
   refused: "refused earlier in this session, stays refused",
 };
+const UPGRADE_WORDS =
+  "allowed for reading only; allowing lets the agent click, type, fill in forms and upload files there";
 
 // Wrapped: Firefox's setTimeout throws when called on anything but the window.
 const timers: Timers<ReturnType<typeof setTimeout>> = {
@@ -145,7 +150,7 @@ function receive(received: unknown): void {
     if (state === "waiting" && shown !== undefined) ask(REQUEST_INTRO, shown);
   } else if (message.type === "done") {
     const { answer, late } = message;
-    if (isAnswer(answer) && typeof late === "boolean") done(answer, late);
+    if ((isAnswer(answer) || answer === "kept") && typeof late === "boolean") done(answer, late);
   } else if (message.type === "ended") {
     end();
   }
@@ -154,16 +159,20 @@ function receive(received: unknown): void {
 function ask(intro: string, shown: ShownSite[]): void {
   recipe.textContent = intro;
   sites.replaceChildren(
-    ...shown.map(({ site, state: siteState, also }) => {
+    ...shown.map(({ site, state: siteState, also, upgrade }) => {
       const item = document.createElement("li");
       // In a span, so a long host wraps.
       const text = document.createElement("span");
-      text.textContent =
-        siteState === "askable" && also !== undefined
-          ? `${site}: ${WORDS[siteState]}. Allowing it also allows ${also}, the secure version of the same site, with the same Read only choice.`
-          : `${site}: ${WORDS[siteState]}`;
+      if (upgrade === true) text.textContent = `${site}: ${UPGRADE_WORDS}`;
+      else {
+        text.textContent =
+          siteState === "askable" && also !== undefined
+            ? `${site}: ${WORDS[siteState]}. Allowing it also allows ${also}, the secure version of the same site, with the same Read only choice.`
+            : `${site}: ${WORDS[siteState]}`;
+      }
       item.append(text);
-      if (siteState === "askable") item.append(readOnlyBox(site));
+      // On an upgrade row a ticked box keeps the site read only.
+      if (siteState === "askable" || upgrade === true) item.append(readOnlyBox(site));
       return item;
     }),
   );
@@ -189,7 +198,7 @@ function readOnlyBox(site: string): HTMLLabelElement {
   return label;
 }
 
-function done(answer: Answer, late: boolean): void {
+function done(answer: Answer | "kept", late: boolean): void {
   if (state === "done" || state === "ended") return;
   state = "done";
   answers.remove();
@@ -200,6 +209,8 @@ function done(answer: Answer, late: boolean): void {
     text = late
       ? "Allowed for this session. Ask the agent to try again."
       : "Allowed for this session. The agent is continuing.";
+  } else if (answer === "kept") {
+    text = late ? "Kept read only." : "Kept read only. The agent was told.";
   } else {
     text = late ? "Not allowed." : "Not allowed. The agent was told.";
   }
@@ -216,8 +227,10 @@ function sitesOf(value: unknown): ShownSite[] | undefined {
     if (fields === undefined || typeof fields.site !== "string" || !isSiteState(fields.state)) {
       return undefined;
     }
-    const { site, state: siteState, also } = fields;
-    if (also === undefined) entries.push({ site, state: siteState });
+    const { site, state: siteState, also, upgrade } = fields;
+    if (upgrade !== undefined && (upgrade !== true || siteState !== "read_only")) return undefined;
+    if (upgrade === true) entries.push({ site, state: siteState, upgrade });
+    else if (also === undefined) entries.push({ site, state: siteState });
     else if (typeof also === "string") entries.push({ site, state: siteState, also });
     else return undefined;
   }

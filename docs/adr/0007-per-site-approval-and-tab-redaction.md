@@ -17,6 +17,11 @@ Amended 2026-12-04: the settings page switches a stored grant's mode and a sessi
 site it holds, widening only on a trusted click. Why: changing a mode meant revoking or
 forgetting the site and approving it again.
 
+Amended 2026-12-04: the page `request_sites` opens can also let the agent act on a site it may
+only read, for the session only, on a trusted click
+([0046](0046-agents-ask-for-a-tasks-sites-on-one-page.md)). Why: a `site_read_only` refusal left
+the agent no way to ask.
+
 ## Context
 
 Foxleash acts in the user's logged-in Firefox, and a page can carry instructions aimed at the
@@ -94,7 +99,9 @@ answer read-only; ticking or clearing it restarts the arming delay. On such a si
 refuses click, drag, type, fill_form, upload_file and press_key but for a few reading keys
 (`site_read_only`), before anything is sent; frames need no rule, since no act reaches another
 site's document. The session's own answer decides the mode over a stored grant, and the latest
-click on the site's own prompt, or on its mode button on the settings page, sets it. A plain load
+click on the site's own prompt, on the page that allows a recipe's or a task's sites
+([0046](0046-agents-ask-for-a-tasks-sites-on-one-page.md)), or on its mode button on the settings
+page, sets it. A plain load
 still sends requests with the user's cookies, the agent still reads the whole site, and a page's
 scripts still react to hover, scroll and those keys. A build before this one reads a stored
 read-only grant as full; that is accepted, since an add-on is never downgraded.

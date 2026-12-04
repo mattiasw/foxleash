@@ -30,7 +30,7 @@ import {
 import { createRecipePrompts, type RecipePrompts } from "./recipe-prompts.ts";
 import { deleteRecipe, readRecipes } from "./recipes.ts";
 import { createSessionGroups } from "./session-groups.ts";
-import { grantSite, grantSites, SESSION_GROUPS_KEY } from "./settings.ts";
+import { grantSite, grantSites, revokeSite, SESSION_GROUPS_KEY } from "./settings.ts";
 import {
   APPROVAL_WAIT_MS,
   createSiteAccess,
@@ -3385,41 +3385,37 @@ describe("the Read only box on a run page", { timeout: 10000 }, () => {
     }
   });
 
-  it("sends the page read_only for a site allowed for reading only, asks nothing about it, and lists it", async () => {
-    for (const kind of KINDS) {
-      const opened = await open(kind, [A, B, C], async ({ fake, sessions }) => {
-        await grantSites(fake.browser, [{ site: A, readOnly: true }]);
-        sessions.set("s1", {
-          allowed: new Set([B]),
-          readOnly: new Set([B]),
-          refused: new Set(),
-          closed: 0,
-        });
+  it("sends a recipe's page read_only for a site allowed for reading only, asks nothing about it, and lists it", async () => {
+    const opened = await open("run", [A, B, C], async ({ fake, sessions }) => {
+      await grantSites(fake.browser, [{ site: A, readOnly: true }]);
+      sessions.set("s1", {
+        allowed: new Set([B]),
+        readOnly: new Set([B]),
+        refused: new Set(),
+        closed: 0,
       });
-      assert.deepEqual(
-        fieldsOfMessage(opened.page.posted[0]).sites,
-        [
-          { site: A, state: "read_only" },
-          { site: B, state: "read_only" },
-          { site: C, state: "askable" },
-        ],
-        kind,
-      );
-      // A or B named: no box was offered for them.
-      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
-      await flush();
-      assert.equal(opened.answer.state, "pending", kind);
-      opened.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
-      await flush();
-      assert.deepEqual(
-        opened.answer.value,
-        { asked: true, allowed: [A, B, C], blocked: [], refused: [], readOnly: [A, B] },
-        kind,
-      );
-    }
+    });
+    assert.deepEqual(fieldsOfMessage(opened.page.posted[0]).sites, [
+      { site: A, state: "read_only" },
+      { site: B, state: "read_only" },
+      { site: C, state: "askable" },
+    ]);
+    // A or B named: no box was offered for them.
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+    await flush();
+    assert.equal(opened.answer.state, "pending");
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
+    await flush();
+    assert.deepEqual(opened.answer.value, {
+      asked: true,
+      allowed: [A, B, C],
+      blocked: [],
+      refused: [],
+      readOnly: [A, B],
+    });
   });
 
-  it("returns at once without a page when every site is allowed, some for reading only", async () => {
+  it("returns at once without a page when every site is allowed, a recipe's also when some only for reading", async () => {
     const { fake, recipes, sessions } = setup();
     await grantSites(fake.browser, [
       { site: A, readOnly: true },
@@ -3440,19 +3436,14 @@ describe("the Read only box on a run page", { timeout: 10000 }, () => {
       refused: [],
       readOnly: [B, A],
     });
-    assert.deepEqual(await recipes.request("s1", [A]), {
+    // A request asks about a site allowed for reading only, so it names only sites allowed in full.
+    sessions.set("s1", { allowed: new Set([B]), refused: new Set(), closed: 0 });
+    assert.deepEqual(await recipes.request("s1", [C, B]), {
       asked: false,
-      allowed: [A],
+      allowed: [C, B],
       blocked: [],
       refused: [],
-      readOnly: [A],
-    });
-    assert.deepEqual(await recipes.request("s1", [A, C, B]), {
-      asked: false,
-      allowed: [A, C, B],
-      blocked: [],
-      refused: [],
-      readOnly: [A, B],
+      readOnly: [],
     });
     assert.deepEqual(created, []);
   });
@@ -3538,6 +3529,278 @@ describe("the Read only box on a run page", { timeout: 10000 }, () => {
     assert.deepEqual(first.value?.readOnly, [A, C]);
     assert.deepEqual(second.value?.readOnly, [C, A]);
     assert.deepEqual(second.value?.allowed, [C, B, A]);
+  });
+});
+
+describe("an upgrade row on the request page", { timeout: 10000 }, () => {
+  const A = "https://a.example";
+  const B = "https://b.example";
+  const C = "https://c.example";
+  const D = "https://d.example";
+  const KEPT =
+    "The user kept these sites read only in this session. Do not ask again unless the user asks.";
+  const MIXED_REFUSED =
+    "The user did not allow these sites in this session. Each site not allowed yet still asks on its own when opened, and a site allowed for reading only stays so.";
+
+  /**
+   * Opens a request page in session s1 for `sites`, with A stored read only and B held read only
+   * by the session, and connects it.
+   */
+  async function open(sites: string[]) {
+    const context = setup();
+    const { fake, recipes, sessions } = context;
+    await grantSites(fake.browser, [{ site: A, readOnly: true }]);
+    sessions.set("s1", {
+      allowed: new Set([B]),
+      readOnly: new Set([B]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const opened = await shownRequest(fake, recipes, "s1", sites);
+    const before = await storedSettings(fake);
+    return { ...context, ...opened, before };
+  }
+
+  /** Whether session s1 can still open a page after `spent` more charged pages. */
+  async function opensAfter(opened: Awaited<ReturnType<typeof open>>, spent: number) {
+    await spend(opened.fake, opened.recipes, spent);
+    const answer = track(opened.recipes.request("s1", [D]));
+    for (let turn = 0; turn < 10; turn += 1) await flush();
+    return answer.state === "pending" && opened.recipes.openPrompt("s1") !== undefined;
+  }
+
+  it("marks each named site allowed for reading only as an upgrade, with no https site", async () => {
+    const opened = await open([A, B, C]);
+    assert.deepEqual(fieldsOfMessage(opened.page.posted[0]).sites, [
+      { site: A, state: "read_only", upgrade: true },
+      { site: B, state: "read_only", upgrade: true },
+      { site: C, state: "askable" },
+    ]);
+  });
+
+  it("allows an unticked upgrade in full for the session only and stores nothing", async () => {
+    const opened = await open([A, B]);
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [] });
+    await flush();
+    assert.deepEqual(opened.answer.value, {
+      asked: true,
+      allowed: [A, B],
+      blocked: [],
+      refused: [],
+      readOnly: [],
+    });
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "allow", late: false });
+    assert.deepEqual(
+      await opened.access.siteStates("s1", [A, B]),
+      new Map([
+        [A, "allowed"],
+        [B, "allowed"],
+      ]),
+    );
+    assert.deepEqual(opened.sessions.get("s1"), {
+      allowed: new Set([B, A]),
+      readOnly: new Set(),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    assert.equal((await opened.access.siteStates("s2", [A])).get(A), "read_only");
+    // Not charged: the session's three pages are all left.
+    assert.equal(await opensAfter(opened, 2), true);
+  });
+
+  it("allows the unticked upgrades and keeps the ticked ones on a page of only upgrades", async () => {
+    const opened = await open([A, B]);
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [B] });
+    await flush();
+    assert.deepEqual(opened.answer.value, {
+      asked: true,
+      allowed: [A, B],
+      blocked: [],
+      refused: [],
+      readOnly: [B],
+    });
+    assert.deepEqual(opened.sessions.get("s1"), {
+      allowed: new Set([B, A]),
+      readOnly: new Set([B]),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+  });
+
+  it("refuses the call when Allow keeps every upgrade on a page of only upgrades, charging it", async () => {
+    const opened = await open([A, B]);
+    const joined = track(opened.recipes.request("s1", [B, A]));
+    await flush();
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [B, A] });
+    await flush();
+    assertRejected(opened.answer, "sites_refused", KEPT);
+    assertRejected(joined, "sites_refused", KEPT);
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "kept", late: false });
+    assert.deepEqual(opened.sessions.get("s1"), {
+      allowed: new Set([B]),
+      readOnly: new Set([B]),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    assert.equal(await opensAfter(opened, 1), true);
+    opened.recipes.endSession("s1");
+  });
+
+  it("charges a page of only upgrades that kept them all toward the session's three", async () => {
+    const opened = await open([A]);
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+    await flush();
+    assertRejected(opened.answer, "sites_refused", KEPT);
+    await spend(opened.fake, opened.recipes, 2);
+    await assert.rejects(opened.recipes.request("s1", [A]), {
+      code: "recipe_prompt_refused",
+      message: BUDGET,
+    });
+  });
+
+  it("refuses with the kept text when Don't allow answers a page of only upgrades", async () => {
+    const opened = await open([A, B]);
+    opened.page.deliver({ type: "answer", answer: "no" });
+    await flush();
+    assertRejected(opened.answer, "sites_refused", KEPT);
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "kept", late: false });
+    assert.deepEqual(opened.sessions.get("s1")?.readOnly, new Set([B]));
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    await spend(opened.fake, opened.recipes, 2);
+    await assert.rejects(opened.recipes.request("s1", [A]), { code: "recipe_prompt_refused" });
+  });
+
+  it("says a site allowed for reading only stays so when Don't allow answers a page that also asked others", async () => {
+    const opened = await open([A, C]);
+    opened.page.deliver({ type: "answer", answer: "no" });
+    await flush();
+    assertRejected(opened.answer, "sites_refused", MIXED_REFUSED);
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "no", late: false });
+    assert.deepEqual(
+      await opened.access.siteStates("s1", [A, C]),
+      new Map([
+        [A, "read_only"],
+        [C, "askable"],
+      ]),
+    );
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    await spend(opened.fake, opened.recipes, 2);
+    await assert.rejects(opened.recipes.request("s1", [A]), { code: "recipe_prompt_refused" });
+  });
+
+  it("takes Allow keeping every upgrade on a page that also asked others as an Allow", async () => {
+    const opened = await open([A, C]);
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+    await flush();
+    assert.deepEqual(opened.answer.value, {
+      asked: true,
+      allowed: [A, C],
+      blocked: [],
+      refused: [],
+      readOnly: [A],
+    });
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "allow", late: false });
+    assert.deepEqual(opened.sessions.get("s1"), {
+      allowed: new Set([B, C]),
+      readOnly: new Set([B]),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await storedSettings(opened.fake), opened.before);
+    assert.equal(await opensAfter(opened, 2), true);
+  });
+
+  it("skips an upgrade no longer allowed for reading only when the user answers", async () => {
+    const E = "https://e.example";
+    const context = setup();
+    const { fake, recipes, sessions, access } = context;
+    await grantSites(fake.browser, [
+      { site: A, readOnly: true },
+      { site: C, readOnly: true },
+      { site: D, readOnly: true },
+    ]);
+    sessions.set("s1", {
+      allowed: new Set([B, E]),
+      readOnly: new Set([B, E]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const { page, answer } = await shownRequest(fake, recipes, "s1", [A, B, C, D, E]);
+    // Revoked, made full by the session, blocked, stored in full, forgotten by the session.
+    await revokeSite(fake.browser, A);
+    assert.equal(access.setMode("s1", B, false), true);
+    await fake.browser.storage.local.set({ blocklist: ["c.example"] });
+    await grantSites(fake.browser, [{ site: D, readOnly: false }]);
+    access.forget("s1", E);
+    const stored = await storedSettings(fake);
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
+    await flush();
+    assert.deepEqual(answer.value, {
+      asked: true,
+      allowed: [B, D],
+      blocked: [C],
+      refused: [],
+      readOnly: [],
+    });
+    assert.deepEqual(sessions.get("s1"), {
+      allowed: new Set([B]),
+      readOnly: new Set(),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await storedSettings(fake), stored);
+  });
+
+  it("leaves the https site of an http upgrade as it is", async () => {
+    const HTTP_H = "http://h.example";
+    const H = "https://h.example";
+    const { fake, recipes, sessions, access } = setup();
+    await grantSites(fake.browser, [{ site: HTTP_H, readOnly: true }]);
+    const { page, answer } = await shownRequest(fake, recipes, "s1", [HTTP_H]);
+    assert.deepEqual(fieldsOfMessage(page.posted[0]).sites, [
+      { site: HTTP_H, state: "read_only", upgrade: true },
+    ]);
+    page.deliver({ type: "answer", answer: "allow", readOnly: [] });
+    await flush();
+    assert.deepEqual(answer.value, {
+      asked: true,
+      allowed: [HTTP_H],
+      blocked: [],
+      refused: [],
+      readOnly: [],
+    });
+    assert.deepEqual(sessions.get("s1")?.allowed, new Set([HTTP_H]));
+    assert.equal((await access.siteStates("s1", [H])).get(H), "askable");
+  });
+
+  it("ignores an Allow whose readOnly names a site without a box, and takes an upgrade's", async () => {
+    const { fake, recipes, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: A, readOnly: true },
+      { site: B, readOnly: false },
+    ]);
+    await fake.browser.storage.local.set({ blocklist: ["c.example"] });
+    const { page, answer } = await shownRequest(fake, recipes, "s1", [A, B, C]);
+    for (const readOnly of [[B], [C], [D], [A, B]]) {
+      page.deliver({ type: "answer", answer: "allow", readOnly });
+    }
+    await flush();
+    assert.equal(answer.state, "pending");
+    assert.equal(page.posted.length, 1);
+    page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+    await flush();
+    assertRejected(answer, "sites_refused", KEPT);
+    assert.equal(sessions.has("s1"), false);
+  });
+
+  it("tells the page a kept answer was late once every call timed out", async () => {
+    const opened = await open([A]);
+    opened.timers.advance(APPROVAL_WAIT_MS);
+    opened.page.deliver({ type: "answer", answer: "allow", readOnly: [A] });
+    assert.deepEqual(opened.page.posted.at(-1), { type: "done", answer: "kept", late: true });
   });
 });
 

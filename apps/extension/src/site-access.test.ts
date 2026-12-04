@@ -3449,6 +3449,100 @@ describe("allowForSession", () => {
     );
   });
 
+  it("allows an upgrade allowed for reading only in full for the session only, storing nothing", async () => {
+    const { fake, access, sessions } = setup();
+    const STORED_READ = "https://stored-read.example";
+    const HELD_READ = "https://held-read.example";
+    await grantSites(fake.browser, [{ site: STORED_READ, readOnly: true }]);
+    sessions.set("s1", {
+      allowed: new Set([HELD_READ]),
+      readOnly: new Set([HELD_READ]),
+      refused: new Set(),
+      closed: 0,
+    });
+    const heard: string[] = [];
+    access.onGrant((session, site) => heard.push(`${session} ${site}`));
+    const stored = await fake.browser.storage.local.get(null);
+    const sites = [STORED_READ, HELD_READ];
+    const granted = await access.allowForSession("s1", [...sites, STORED_READ], () => true, {
+      upgrade: new Set(sites),
+    });
+    assert.deepEqual(granted, sites);
+    assert.deepEqual(heard, [`s1 ${STORED_READ}`, `s1 ${HELD_READ}`]);
+    assert.deepEqual(sessions.get("s1"), {
+      allowed: new Set([HELD_READ, STORED_READ]),
+      readOnly: new Set(),
+      refused: new Set(),
+      closed: 0,
+    });
+    assert.deepEqual(await fake.browser.storage.local.get(null), stored);
+    assert.deepEqual(
+      [...(await access.siteStates("s1", sites))],
+      [
+        [STORED_READ, "allowed"],
+        [HELD_READ, "allowed"],
+      ],
+    );
+    assert.equal((await access.view("s2")).readOnly(`${STORED_READ}/a`), true);
+    assert.equal((await access.view("s2")).allowed(`${HELD_READ}/a`), false);
+  });
+
+  it("allows no upgrade that is not allowed for reading only, or that is also in readOnly", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [
+      { site: "https://stored-full.example", readOnly: false },
+      { site: "https://blocked.example", readOnly: true },
+      { site: "https://both.example", readOnly: true },
+    ]);
+    await fake.browser.storage.local.set({ blocklist: ["blocked.example"] });
+    sessions.set("s1", {
+      allowed: new Set(["https://held-full.example"]),
+      refused: new Set(["https://refused.example"]),
+      closed: 0,
+    });
+    const before = structuredClone(sessions.get("s1"));
+    const stored = await fake.browser.storage.local.get(null);
+    const heard: string[] = [];
+    access.onGrant((session, site) => heard.push(`${session} ${site}`));
+    const sites = [
+      "https://askable.example",
+      "https://stored-full.example",
+      "https://held-full.example",
+      "https://blocked.example",
+      "https://refused.example",
+      "https://both.example",
+    ];
+    const granted = await access.allowForSession("s1", sites, () => true, {
+      upgrade: new Set(sites),
+      readOnly: new Set(["https://both.example"]),
+    });
+    assert.deepEqual(granted, []);
+    assert.deepEqual(heard, []);
+    assert.deepEqual(sessions.get("s1"), before);
+    assert.deepEqual(await fake.browser.storage.local.get(null), stored);
+    assert.deepEqual(
+      [...(await access.siteStates("s1", sites))],
+      [
+        ["https://askable.example", "askable"],
+        ["https://stored-full.example", "allowed"],
+        ["https://held-full.example", "allowed"],
+        ["https://blocked.example", "blocked"],
+        ["https://refused.example", "refused"],
+        ["https://both.example", "read_only"],
+      ],
+    );
+  });
+
+  it("allows no upgrade when the session ended while the settings were read", async () => {
+    const { fake, access, sessions } = setup();
+    await grantSites(fake.browser, [{ site: "https://a.example", readOnly: true }]);
+    const granted = await access.allowForSession("s1", ["https://a.example"], () => false, {
+      upgrade: new Set(["https://a.example"]),
+    });
+    assert.deepEqual(granted, []);
+    assert.equal(sessions.has("s1"), false);
+  });
+
   it("never allows a site whose host is not plain", async () => {
     const { access, sessions } = setup();
     const granted = await access.allowForSession(

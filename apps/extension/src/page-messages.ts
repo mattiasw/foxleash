@@ -144,7 +144,7 @@ export function readOnlyRefusal(site: string, tool: string): string {
     tool === "press_key"
       ? " On such a site press_key sends only PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down or an editable area. To scroll, use scroll."
       : "";
-  return `The user allowed Foxleash on ${site} for reading only, so ${tool} was refused and nothing was done in the page.${keys} Only the user can allow acting on this site: tell the user if the task needs it.`;
+  return `The user allowed Foxleash on ${site} for reading only, so ${tool} was refused and nothing was done in the page.${keys} To act there, call request_sites with this site: it asks the user to allow acting on it.`;
 }
 
 /**

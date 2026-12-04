@@ -4,6 +4,7 @@ import {
   capText,
   handlePageMessage,
   isPageTag,
+  MAX_ERROR_MESSAGE,
   MAX_PAGE_REPLY_CHARS,
   MAX_TAG_LETTERS,
   ownField,
@@ -592,22 +593,33 @@ describe("the page constants", () => {
 });
 
 describe("readOnlyRefusal", () => {
-  it("names the site and the refused act, and sends the agent to the user", () => {
+  it("names the site and the refused act, and sends the agent to request_sites", () => {
     assert.equal(
       readOnlyRefusal("https://a.example", "click"),
-      "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+      "The user allowed Foxleash on https://a.example for reading only, so click was refused and nothing was done in the page. To act there, call request_sites with this site: it asks the user to allow acting on it.",
     );
     assert.equal(
       readOnlyRefusal("http://127.0.0.1:4567", "probe_input"),
-      "The user allowed Foxleash on http://127.0.0.1:4567 for reading only, so probe_input was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.",
+      "The user allowed Foxleash on http://127.0.0.1:4567 for reading only, so probe_input was refused and nothing was done in the page. To act there, call request_sites with this site: it asks the user to allow acting on it.",
     );
   });
 
   it("tells which keys press_key sends on such a site", () => {
     assert.equal(
       readOnlyRefusal("https://a.example", "press_key"),
-      "The user allowed Foxleash on https://a.example for reading only, so press_key was refused and nothing was done in the page. On such a site press_key sends only PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down or an editable area. To scroll, use scroll. Only the user can allow acting on this site: tell the user if the task needs it.",
+      "The user allowed Foxleash on https://a.example for reading only, so press_key was refused and nothing was done in the page. On such a site press_key sends only PageUp, PageDown, Home, End, the arrow keys and Escape, without modifiers, and only to an element that is not a field, a drop-down or an editable area. To scroll, use scroll. To act there, call request_sites with this site: it asks the user to allow acting on it.",
     );
+  });
+
+  it("keeps a long site whole and alone in a press_key refusal cut as a page error", () => {
+    const site = `https://${"a".repeat(84)}.example`;
+    assert.equal(site.length, 100);
+    const { text, truncated } = capText(readOnlyRefusal(site, "press_key"), MAX_ERROR_MESSAGE);
+    assert.equal(truncated, true);
+    assert.ok(text.includes(site));
+    // A second, cut copy would name a different host.
+    assert.equal(text.split("https://").length, 2);
+    assert.ok(text.includes(" To act there, call request_sites with this site"), text);
   });
 });
 

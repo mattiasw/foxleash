@@ -501,7 +501,7 @@ describe("sites allowed always, in real Firefox", () => {
     const text = await harness.refused(agent, "click", { tabId: act.tabId, ref: act.ref });
     assert.equal(
       untrustedContent(text),
-      `The user allowed Foxleash on ${site} for reading only, so click was refused and nothing was done in the page. Only the user can allow acting on this site: tell the user if the task needs it.`,
+      `The user allowed Foxleash on ${site} for reading only, so click was refused and nothing was done in the page. To act there, call request_sites with this site: it asks the user to allow acting on it.`,
       text,
     );
   }

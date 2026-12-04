@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reading only. The page that asks you to allow a recipe's sites, or the sites a task needs, has a
   Read only box for each site it asks about, and the agent learns which sites you allowed for
   reading only. On the settings page, a button on each allowed site, in the list of sites allowed
-  always and under each running session, switches it between reading only and acting.
+  always and under each running session, switches it between reading only and acting. The agent
+  can also ask, on the page for a task's sites, to act on a site you allowed for reading only, for
+  that session; ticking Read only there keeps it read only.
 
 ## [0.9.1] - 2026-12-02
 
