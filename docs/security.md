@@ -135,7 +135,7 @@ mode: a ticked site that you allowed always, in full, while the page was open is
 reading only in that session, and an unticked one you allowed always for reading only while the
 page was open stays so.
 
-The Foxleash button in the toolbar shows READ instead of ON on a session's tabs on a site that
+The Foxleash button in the toolbar shows RO instead of ON on a session's tabs on a site that
 session may only read.
 
 On a site the session may only read, Foxleash refuses these with the error code `site_read_only`,
@@ -529,7 +529,7 @@ What the stop does at once:
   what you read; one that was still opening at your click does not show the recipe.
 - The session's answers are forgotten, and what Foxleash recorded of its tabs (console messages,
   network requests, the views of pages it read) is dropped.
-- Its tabs stay open in their group, and the toolbar button shows neither ON nor READ on them; its
+- Its tabs stay open in their group, and the toolbar button shows neither ON nor RO on them; its
   title says the session was stopped.
 
 Exceptions:

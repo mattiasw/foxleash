@@ -5,7 +5,8 @@ import type { SessionGroups } from "./session-groups.ts";
 
 const BADGE_ON = "ON";
 const TITLE_ON = "Foxleash: an agent session can use this tab";
-const BADGE_READ = "READ";
+// Firefox cuts a toolbar badge to a fixed width that four capital letters overflow.
+const BADGE_READ = "RO";
 const TITLE_READ = "Foxleash: an agent session can read this tab, but not act in it";
 const TITLE_STOPPED = "Foxleash: the agent session of this tab was stopped";
 const BADGE_PROGRAM = "!";
@@ -29,7 +30,7 @@ export interface Indicator {
 }
 
 /**
- * Shows ON on the toolbar button for tabs in a running session's group, or READ on such a tab
+ * Shows ON on the toolbar button for tabs in a running session's group, or RO on such a tab
  * whose site the session may only read, unless the user stopped that session, and ! elsewhere
  * while the program needs the user, and opens the settings on a click. Registers its listeners at
  * once, so the event page can be started for them.

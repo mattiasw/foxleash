@@ -306,7 +306,7 @@ describe("indicator", { timeout: 10000 }, () => {
     assert.equal(fake.badgeText.get(tab.id), "ON");
   });
 
-  it("shows READ on a session's tab whose site it may only read, and ON on its other tabs", async () => {
+  it("shows RO on a session's tab whose site it may only read, and ON on its other tabs", async () => {
     const { fake, groups, reads } = setup(undefined, async (_session, url) =>
       url.startsWith("https://read.example/"),
     );
@@ -314,7 +314,7 @@ describe("indicator", { timeout: 10000 }, () => {
     const groupId = await groups.ensureGroup("s1", read);
     const full = fake.openTab({ url: "https://example.com/", groupId });
     await flush();
-    assert.equal(fake.badgeText.get(read.id), "READ");
+    assert.equal(fake.badgeText.get(read.id), "RO");
     assert.equal(fake.badgeTitle.get(read.id), TITLE_READ);
     assert.equal(fake.badgeText.get(full.id), "ON");
     assert.equal(fake.badgeTitle.get(full.id), TITLE_ON);
@@ -342,7 +342,7 @@ describe("indicator", { timeout: 10000 }, () => {
     const tab = fake.openTab({ url: "https://read.example/" });
     await groups.ensureGroup("s1", tab);
     await flush();
-    assert.equal(fake.badgeText.get(tab.id), "READ");
+    assert.equal(fake.badgeText.get(tab.id), "RO");
     const get = fake.browser.tabs.get;
     fake.browser.tabs.get = async (tabId) => {
       const { url: _url, ...rest } = await get(tabId);
@@ -451,7 +451,7 @@ describe("indicator", { timeout: 10000 }, () => {
     fake.badgeText.set(outside.id, "stale");
     fake.badgeTitle.set(outside.id, "stale");
     await indicator.refreshAll();
-    assert.equal(fake.badgeText.get(read.id), "READ");
+    assert.equal(fake.badgeText.get(read.id), "RO");
     assert.equal(fake.badgeTitle.get(read.id), TITLE_READ);
     assert.equal(fake.badgeText.get(full.id), "ON");
     assert.equal(fake.badgeTitle.get(full.id), TITLE_ON);

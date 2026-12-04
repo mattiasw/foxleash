@@ -136,7 +136,7 @@ describe("toolbar badge in real Firefox", () => {
     await expectIndicator(tab.id, "", TITLE_OFF);
   });
 
-  test("a tab the agent opens on a site it may only read shows READ", async () => {
+  test("a tab the agent opens on a site it may only read shows RO", async () => {
     await harness.seedSettings({
       [`site:${other}`]: { grantedAt: new Date().toISOString(), readOnly: true },
     });
@@ -150,7 +150,7 @@ describe("toolbar badge in real Firefox", () => {
     const readGroup = tabs.find((tab) => tab.id === read.id)?.groupId;
     assert.ok(readGroup !== undefined && readGroup !== -1, "the read tab is in no group");
     assert.equal(tabs.find((tab) => tab.id === full.id)?.groupId, readGroup);
-    await expectIndicator(readTabId, "READ", TITLE_READ);
+    await expectIndicator(readTabId, "RO", TITLE_READ);
     await expectIndicator(full.id, "ON", TITLE_ON);
   });
 
@@ -159,7 +159,7 @@ describe("toolbar badge in real Firefox", () => {
     await expectIndicator(readTabId, "ON", TITLE_ON);
   });
 
-  test("a tab on a site shows READ once the session is allowed to only read it", async () => {
+  test("a tab on a site shows RO once the session is allowed to only read it", async () => {
     const removed = await firefox.evaluate(
       settings,
       `browser.storage.local.remove(${JSON.stringify(`site:${other}`)}).then(() => true)`,
@@ -175,13 +175,13 @@ describe("toolbar badge in real Firefox", () => {
     await firefox.click(prompt, 'button[data-answer="once"]');
     await titledTab(harness, session, tabOf(await opening), TITLES.b);
     // An answer once writes no setting: only the grant can show the earlier tab again.
-    await expectIndicator(readTabId, "READ", TITLE_READ);
+    await expectIndicator(readTabId, "RO", TITLE_READ);
   });
 
   test("a tab shows ON once the session's site is switched to acting on the settings page, without navigating", async () => {
     const tab = tabOf(await harness.ok(session, "tab_open", { url: `${other}/a?switched` }));
     await titledTab(harness, session, tab, TITLES.a);
-    await expectIndicator(tab.id, "READ", TITLE_READ);
+    await expectIndicator(tab.id, "RO", TITLE_READ);
     assert.equal(await sendForSession({ type: "mode", readOnly: false }), true);
     await expectIndicator(tab.id, "ON", TITLE_ON);
   });
@@ -190,7 +190,7 @@ describe("toolbar badge in real Firefox", () => {
     assert.equal(await sendForSession({ type: "mode", readOnly: true }), true);
     const tab = tabOf(await harness.ok(session, "tab_open", { url: `${other}/a?forgotten` }));
     await titledTab(harness, session, tab, TITLES.a);
-    await expectIndicator(tab.id, "READ", TITLE_READ);
+    await expectIndicator(tab.id, "RO", TITLE_READ);
     assert.equal(await sendForSession({ type: "forget" }), true);
     await expectIndicator(tab.id, "ON", TITLE_ON);
   });

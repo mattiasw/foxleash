@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can also ask, on the page for a task's sites, to act on a site you allowed for reading only, for
   that session; ticking Read only there keeps it read only. It can also ask for some of the sites
   on that page to start with their Read only box ticked, and you can untick them before you allow.
-  The Foxleash button in the toolbar shows READ instead of ON on the agent's tabs on a site it may
+  The Foxleash button in the toolbar shows RO instead of ON on the agent's tabs on a site it may
   only read.
 
 ## [0.9.1] - 2026-12-02
