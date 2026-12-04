@@ -331,6 +331,9 @@ describe("the extension's source", () => {
   // docs/amo/listing.md tells Mozilla's reviewers which scripts run in the page's own world:
   // another one changes that sentence too.
   const MAIN_WORLD = /\bworld: "MAIN"/;
+  // docs/amo/listing.md says which of the user's answers the agent learns: a code that tells of
+  // another one changes that sentence too. "file_refused" is Foxleash's own refusal.
+  const ANSWER_CODE = /"[a-z_]+_(refused|declined|closed|stopped)"/;
 
   // The one exception: the welcome and settings pages read the operating system to show the
   // Flatpak step only on Linux, and it never leaves the page (ADR 0104).
@@ -373,6 +376,25 @@ describe("the extension's source", () => {
     assert.deepEqual(await sourceLines(MAIN_WORLD), [
       'console-recording.ts: world: "MAIN",',
       'handlers.ts: world: "MAIN",',
+    ]);
+  });
+
+  test("tells the agent of the user's answers only in the codes the listing covers", async () => {
+    const codes = (await sourceLines(ANSWER_CODE)).flatMap(
+      (line) => line.match(new RegExp(ANSWER_CODE, "g")) ?? [],
+    );
+    assert.deepEqual([...new Set(codes)].sort(), [
+      '"approval_closed"',
+      '"close_declined"',
+      '"file_refused"',
+      '"recipe_prompt_closed"',
+      '"recipe_prompt_refused"',
+      '"recipe_refused"',
+      '"session_stopped"',
+      '"site_refused"',
+      '"sites_refused"',
+      '"upload_question_closed"',
+      '"upload_refused"',
     ]);
   });
 });

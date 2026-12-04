@@ -39,6 +39,11 @@ Amended 2026-12-02: the last rejected alternative also names a question closed w
 and a page's question whether to leave it when the agent closes its tab, which the agent learned of
 all along, and the listing's data section now says both.
 
+Amended 2026-12-04: the last rejected alternative also names whether the user allowed a site for
+reading only and the user's answer to the question before an upload. The listing's data section
+said the first and now says the second, and a test in `apps/extension/lint.test.ts` fails when
+the extension's source gains an error code that tells of another answer.
+
 ## Context
 
 Mozilla's Extension Workshop page "Firefox built-in consent for data collection and
@@ -118,8 +123,10 @@ response text and console messages.
   requests is request information, which `websiteContent` covers.
 - Declaring `technicalAndInteraction` for what the connection and the tools need to work: the
   extension's version, protocol numbers and whether it may access all websites, sent at each
-  connect; the user's answers about sites and whether a site is on the blocklist, in the results
-  and errors of the calls that asked; where a question that waits for the user is and whether its
+  connect; the user's answers about sites, whether a site is allowed for reading only and whether
+  it is on the blocklist, in the results and errors of the calls that asked; the user's answer to
+  the question before an upload, in the result or error of that upload; where a question that
+  waits for the user is and whether its
   window is in front; that such a question closed without an answer; that the user stopped the
   session; that a page waits for Firefox's sign-in dialog; that a page asked the user to confirm
   leaving it when `tab_close` closed its tab, and that the user chose to stay; the window's size

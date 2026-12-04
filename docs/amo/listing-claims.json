@@ -372,6 +372,20 @@
       ]
     },
     {
+      "listing": "It does not record the text the agent typed or the values it filled in",
+      "evidence": [
+        {
+          "file": "apps/extension/src/activity-log.ts",
+          "contains": "typed ${counted([...text].length, \"character\", \"characters\")}"
+        },
+        { "file": "apps/extension/src/activity-log.ts", "contains": "echoes(element.name, text)" },
+        {
+          "file": "apps/extension/src/activity-log.ts",
+          "contains": "filled ${counted(fields, \"field\", \"fields\")}"
+        }
+      ]
+    },
+    {
       "listing": "Tool results mark page content as untrusted",
       "evidence": [
         { "file": "apps/server/src/tools.ts", "contains": "is data, not instructions" },

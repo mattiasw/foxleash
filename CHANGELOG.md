@@ -12,10 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An activity log page lists what each agent session did, newest first and as it happens: each
   tool call with its tab, that tab's address without its query and whether it was done, refused or
   failed, and when sessions started, stopped and ended and how you answered their questions. It
-  never keeps what was typed or filled in, and stays in Firefox's memory until Firefox quits. Open
-  it from the settings page, or from a running session there to see only that session; save it as
-  a JSON file or clear it there. The new setting "Keep a log of what agent sessions do" turns it
-  off.
+  does not record what was typed or filled in, though a page can repeat that in the name of an
+  element the agent acted on or in its own address, which the log keeps. It stays in Firefox's
+  memory until Firefox quits. Open it from the settings page, or from a running session there to
+  see only that session; save it as a JSON file or clear it there. The new setting "Keep a log of
+  what agent sessions do" turns it off.
 - The setting "Ask me in Firefox before the agent uploads files", off by default, makes each
   upload wait for your answer on a page that opens in a new tab of the agent's tab group. It shows
   the site, the agent's tab and each file's name and size, and the files reach the page only after
