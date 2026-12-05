@@ -600,6 +600,9 @@ Tool results mark page content as untrusted, and the agent is told not to follow
 found in pages. An agent that can run programs on your computer can get page content without
 this marking (see [The risk](#the-risk)).
 
+An error message from Firefox is marked untrusted too. Its error code is given outside the marking
+only when it is a lowercase word of at most 64 letters and underscores, starting with a letter.
+
 ## Protected fields
 
 Text results never return the values of these fields, only whether they are filled:

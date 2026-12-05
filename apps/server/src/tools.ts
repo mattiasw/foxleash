@@ -126,6 +126,9 @@ const RESIZE_WINDOW =
 const NESTED = "The result from Firefox is nested too deeply to return.";
 const TOO_LARGE = "The result from Firefox is too large to return.";
 const ERROR_TOO_LARGE = "The error message from Firefox is too large to return.";
+// The activity log's rule for an error code: the agent gets no other code outside the frame,
+// since Foxleash cannot vouch for its text.
+const ERROR_CODE = /^[a-z][a-z_]{0,63}$/;
 const UNREADABLE_TREE = "Firefox returned a page tree Foxleash cannot read.";
 const TREE_MAX = READ_PAGE_MAX_CHARS.toLocaleString("en-US");
 const NARROW_FIND_OR_ROLE = "Narrow find, add role, or read one element with ref.";
@@ -1609,9 +1612,9 @@ function omittedNote(count: number): string {
 }
 
 /**
- * The bridge's result, or the error result for a bridge or host error. With a signal, a call that
- * joined a question still open is repeated until the user answers, the client cancels, or the
- * join's wait ends.
+ * The bridge's result, or the error result for a bridge or host error, a host error's with its
+ * code after the framed message. With a signal, a call that joined a question still open is
+ * repeated until the user answers, the client cancels, or the join's wait ends.
  */
 async function callBridge<M extends MethodName>(
   bridge: ToolBridge,
@@ -1631,8 +1634,7 @@ async function callBridge<M extends MethodName>(
       return { ok: false, error: errorResult(error.message) };
     }
     if (error instanceof HostError) {
-      const text = untrusted(error.message);
-      return { ok: false, error: errorResult(tooLarge(text) ? ERROR_TOO_LARGE : text) };
+      return { ok: false, error: hostErrorResult(error) };
     }
     throw error;
   }
@@ -1664,6 +1666,17 @@ async function callUntilAnswered<M extends MethodName>(
       if (!repeat) throw error;
     }
   }
+}
+
+/**
+ * The message framed as untrusted, then its code as Foxleash's own line when it has the shape of
+ * one.
+ */
+function hostErrorResult(error: HostError): CallToolResult {
+  const text = untrusted(error.message);
+  const content = [note(tooLarge(text) ? ERROR_TOO_LARGE : text)];
+  if (ERROR_CODE.test(error.code)) content.push(note(`Error code: ${error.code}`));
+  return { content, isError: true };
 }
 
 function errorResult(text: string): CallToolResult {

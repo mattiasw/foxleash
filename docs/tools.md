@@ -3,6 +3,10 @@
 What each Foxleash tool does, with its limits and timings. The [README](../README.md) has the
 overview, and [security.md](security.md) describes the safeguards.
 
+When Firefox refuses or fails a call, the result gives the reason, marked untrusted like page
+content, followed by a line `Error code: <code>`, such as `site_read_only`, `no_effect` or
+`not_editable`, which the tool descriptions refer to.
+
 ## Sites and approval
 
 Before a session opens a page on a site you have not approved, with `tab_open` or `navigate`,

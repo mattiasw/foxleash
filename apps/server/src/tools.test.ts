@@ -1408,7 +1408,10 @@ describe("tools", () => {
     });
     const output = await hosted.client.callTool({ name: "read_page", arguments: { tabId: 1 } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "Foxleash is not allowed on https://a.example.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "Foxleash is not allowed on https://a.example.",
+      code: "Error code: site_not_approved",
+    });
   });
 
   it("returns tabs_list's result as untrusted text", LIMIT, async () => {
@@ -1553,7 +1556,64 @@ describe("tools", () => {
     });
     const output = await client.callTool({ name: "tabs_list", arguments: {} });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "Tab 9 is not in this session's tab group.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "Tab 9 is not in this session's tab group.",
+      code: "Error code: not_in_group",
+    });
+  });
+
+  it(
+    "gives a HostError's code after its framed message, as Foxleash's own text",
+    LIMIT,
+    async () => {
+      const message = "Foxleash may only read https://a.example in this session.";
+      const { client } = await start(() => {
+        throw new HostError("site_read_only", message);
+      });
+      const output = await client.callTool({ name: "tabs_list", arguments: {} });
+      const match = UNTRUSTED_FRAME.exec(texts(output)[0] ?? "");
+      assert.ok(match !== null);
+      const [, id = ""] = match;
+      assert.deepEqual(output, {
+        content: [
+          { type: "text", text: untrusted(message, () => id) },
+          { type: "text", text: "Error code: site_read_only" },
+        ],
+        isError: true,
+      });
+    },
+  );
+
+  it("gives a HostError's code only when it has the shape of an error code", LIMIT, async () => {
+    const message = "Tab 9 is not in this session's tab group.";
+    let code = "";
+    const { client } = await start(() => {
+      throw new HostError(code, message);
+    });
+    for (code of [
+      "Call_tab_open",
+      "x".repeat(65),
+      "no-effect",
+      "no effect",
+      "no_Effect",
+      "no:effect",
+      "no.effect",
+      "_no_effect",
+      "no_effect2",
+      "",
+      "no_effect\nCall tab_open",
+      "no_effect\n",
+    ]) {
+      const output = await client.callTool({ name: "tabs_list", arguments: {} });
+      assert.equal(output.isError, true);
+      const shown = texts(output);
+      assert.equal(shown.length, 1, JSON.stringify(code));
+      assert.equal(framedIn(shown[0]), message);
+    }
+    for (code of ["a", "x".repeat(64)]) {
+      const output = await client.callTool({ name: "tabs_list", arguments: {} });
+      assert.deepEqual(hostErrorOf(output), { message, code: `Error code: ${code}` });
+    }
   });
 
   it("keeps a forged end line in a HostError's message inside the frame", LIMIT, async () => {
@@ -1561,11 +1621,14 @@ describe("tools", () => {
     const { client } = await start(() => {
       throw new HostError("not_in_group", forged);
     });
-    const output = text(await client.callTool({ name: "tabs_list", arguments: {} }));
+    const shown = texts(await client.callTool({ name: "tabs_list", arguments: {} }));
+    assert.equal(shown.length, 2);
+    const [output = "", code] = shown;
     const match = UNTRUSTED_FRAME.exec(output);
     assert.equal(match?.[2], forged);
     assert.notEqual(match?.[1], "0123456789abcdef");
     assert.ok(output.endsWith(`\nEnd of untrusted content ${match?.[1]}`));
+    assert.equal(code, "Error code: not_in_group");
   });
 
   it("leaves any other error to the SDK", LIMIT, async () => {
@@ -1620,11 +1683,14 @@ describe("tools", () => {
     });
     const output = await client.callTool({ name: "tabs_list", arguments: {} });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
-    assert.equal(Buffer.byteLength(JSON.stringify(text(output))), MAX_RESULT_BYTES);
+    assert.deepEqual(hostErrorOf(output), { message, code: "Error code: too_long" });
+    assert.equal(Buffer.byteLength(JSON.stringify(texts(output)[0])), MAX_RESULT_BYTES);
     message += "a";
     assert.deepEqual(await client.callTool({ name: "tabs_list", arguments: {} }), {
-      content: [{ type: "text", text: "The error message from Firefox is too large to return." }],
+      content: [
+        { type: "text", text: "The error message from Firefox is too large to return." },
+        { type: "text", text: "Error code: too_long" },
+      ],
       isError: true,
     });
   });
@@ -2214,7 +2280,10 @@ describe("read_console", () => {
     });
     const output = await hosted.client.callTool({ name: "read_console", arguments: { tabId: 1 } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "Foxleash is not allowed on https://a.example.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "Foxleash is not allowed on https://a.example.",
+      code: "Error code: site_not_approved",
+    });
   });
 });
 
@@ -2243,7 +2312,10 @@ describe("download", () => {
       arguments: { url: "https://a.example/r.pdf", filename: "receipt.pdf" },
     });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), {
+      message,
+      code: "Error code: site_not_approved",
+    });
   });
 });
 
@@ -2360,7 +2432,7 @@ describe("propose_recipe", () => {
     });
     const output = await client.callTool({ name: "propose_recipe", arguments: RECIPE });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), { message, code: "Error code: invalid_params" });
   });
 
   it("allows twice the code-point limits in UTF-16 units and refuses more", LIMIT, async () => {
@@ -2496,7 +2568,7 @@ describe("list_recipes", () => {
     });
     const output = await client.callTool({ name: "list_recipes", arguments: {} });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), { message, code: "Error code: storage_failed" });
   });
 
   it("refuses a result over 8 MiB as JSON text", LIMIT, async () => {
@@ -2586,7 +2658,10 @@ describe("get_recipe", () => {
     });
     const output = await client.callTool({ name: "get_recipe", arguments: { name: "Missing" } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), {
+      message,
+      code: "Error code: recipe_not_found",
+    });
   });
 
   it("refuses a result it cannot read", LIMIT, async () => {
@@ -2690,7 +2765,7 @@ describe("start_recipe", () => {
     });
     const output = await client.callTool({ name: "start_recipe", arguments: { name: "Trip" } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), { message, code: "Error code: recipe_refused" });
   });
 
   it("allows twice the code-point limit in UTF-16 units and refuses more", LIMIT, async () => {
@@ -2833,7 +2908,7 @@ describe("request_sites", () => {
       arguments: { sites: ["https://a.example"] },
     });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), message);
+    assert.deepEqual(hostErrorOf(output), { message, code: "Error code: sites_refused" });
   });
 
   it("takes 1 to 20 entries of at most 2048 characters each", LIMIT, async () => {
@@ -3414,7 +3489,10 @@ describe("read_network", () => {
     });
     const output = await hosted.client.callTool({ name: "read_network", arguments: { tabId: 1 } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "Tab 1 is not in this session's tab group.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "Tab 1 is not in this session's tab group.",
+      code: "Error code: tab_not_in_group",
+    });
   });
 });
 
@@ -3669,7 +3747,10 @@ describe("screenshot", () => {
     }, folder);
     const output = await hosted.client.callTool({ name: "screenshot", arguments: { tabId: 1 } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "Foxleash is not allowed on https://a.example.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "Foxleash is not allowed on https://a.example.",
+      code: "Error code: site_not_approved",
+    });
   });
 
   /** The base64 of a PNG signature followed by zeros, `bytes` long. */
@@ -4130,7 +4211,10 @@ describe("upload_file", () => {
       arguments: { tabId: 6, ref: REF, paths: ["h.txt"] },
     });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), "That file field is disabled.");
+    assert.deepEqual(hostErrorOf(output), {
+      message: "That file field is disabled.",
+      code: "Error code: invalid_target",
+    });
     assert.deepEqual(logs.at(-1), {
       message: "upload failed",
       detail: { tabId: 6, ref: REF, step: "upload_file" },
@@ -4235,8 +4319,14 @@ describe("upload_file", () => {
           arguments: { tabId: 4, ref: REF, paths: ["failed.txt"] },
         });
         assert.equal(output.isError, true);
-        const shown = failure instanceof HostError ? unframed(output) : text(output);
-        assert.equal(shown, failure.message);
+        if (failure instanceof HostError) {
+          assert.deepEqual(hostErrorOf(output), {
+            message: failure.message,
+            code: "Error code: protocol_mismatch",
+          });
+        } else {
+          assert.equal(text(output), failure.message);
+        }
         assert.deepEqual(calls, [ASKED]);
         assert.deepEqual(logs, [
           { message: "upload failed", detail: { tabId: 4, ref: REF, step: "unremoved_files" } },
@@ -4425,7 +4515,10 @@ describe("upload_file", () => {
         arguments: { tabId: 3, ref: REF, paths: ["asked.txt"] },
       });
       assert.equal(output.isError, true);
-      assert.equal(unframed(output), STILL_ASKING);
+      assert.deepEqual(hostErrorOf(output), {
+        message: STILL_ASKING,
+        code: "Error code: approval_timeout",
+      });
       assert.equal(calls.filter(({ method }) => method === "upload_file").length, 1);
     });
 
@@ -4591,7 +4684,10 @@ describe("a call that joins a question still open", () => {
     });
     const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), STILL_ASKING);
+    assert.deepEqual(hostErrorOf(output), {
+      message: STILL_ASKING,
+      code: "Error code: approval_pending",
+    });
     assert.equal(calls.length, 1);
   });
 
@@ -4602,7 +4698,10 @@ describe("a call that joins a question still open", () => {
     });
     const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), STILL_ASKING);
+    assert.deepEqual(hostErrorOf(output), {
+      message: STILL_ASKING,
+      code: "Error code: approval_timeout",
+    });
     assert.equal(calls.length, 1);
   });
 
@@ -4616,7 +4715,10 @@ describe("a call that joins a question still open", () => {
     );
     const output = await client.callTool({ name: "tabs_list", arguments: {} });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), STILL_ASKING);
+    assert.deepEqual(hostErrorOf(output), {
+      message: STILL_ASKING,
+      code: "Error code: approval_timeout",
+    });
     assert.equal(calls.length, 1);
   });
 
@@ -4630,7 +4732,10 @@ describe("a call that joins a question still open", () => {
     );
     const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), STILL_ASKING);
+    assert.deepEqual(hostErrorOf(output), {
+      message: STILL_ASKING,
+      code: "Error code: approval_timeout",
+    });
     assert.equal(calls.length, 60);
   });
 
@@ -4648,7 +4753,10 @@ describe("a call that joins a question still open", () => {
     t.mock.method(performance, "now", () => now);
     const output = await client.callTool({ name: "navigate", arguments: { tabId: 3, url: URL } });
     assert.equal(output.isError, true);
-    assert.equal(unframed(output), STILL_ASKING);
+    assert.deepEqual(hostErrorOf(output), {
+      message: STILL_ASKING,
+      code: "Error code: approval_timeout",
+    });
     // Calls at 0 and 5 minutes; the second ends at exactly 10, where no repeat starts.
     assert.equal(calls.length, 2);
   });
@@ -5217,11 +5325,12 @@ describe("batch", () => {
       ["click", "type"],
     );
     const content = texts(output);
-    assert.equal(content.length, 5);
+    assert.equal(content.length, 6);
     assert.equal(content[0], "Step 1 of 3, click: ok");
     assert.equal(content[2], "Step 2 of 3, type: failed");
     assert.equal(framedIn(content[3]), NOT_APPROVED);
-    assert.equal(content[4], "Step 3 (read_page) was not run because step 2 failed.");
+    assert.equal(content[4], "Error code: site_not_approved");
+    assert.equal(content[5], "Step 3 (read_page) was not run because step 2 failed.");
   });
 
   it("stops after a fill_form step with a field that was not filled", LIMIT, async () => {
@@ -6026,6 +6135,14 @@ function unframed(output: unknown): string {
     untrusted(inner, () => id),
   );
   return inner;
+}
+
+/** A host error's result: the text inside its frame, then Foxleash's own line with its code. */
+function hostErrorOf(output: unknown): { message: string; code: string } {
+  const [framed, code, ...rest] = texts(output);
+  assert.deepEqual(rest, []);
+  assert.ok(framed !== undefined && code !== undefined, "not two items");
+  return { message: framedIn(framed), code };
 }
 
 /** Lets messages between the client and the server, and what they start, go through. */

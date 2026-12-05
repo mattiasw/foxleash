@@ -266,6 +266,7 @@ describe("tools on a read-only site in real Firefox", () => {
     assert.ok(failed > 0, texts.join("\n"));
     assert.equal(untrustedContent(texts[failed + 1] ?? ""), refusal("click"));
     assert.deepEqual(texts.slice(failed + 2), [
+      "Error code: site_read_only",
       "Step 3 (hover) was not run because step 2 failed.",
     ]);
     assert.deepEqual(await evaluate(act, "window.log"), []);
