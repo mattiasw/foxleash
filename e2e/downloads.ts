@@ -20,6 +20,8 @@ export interface ListedDownload {
   state: string;
   /** Firefox's error, such as USER_CANCELED; "" when none. */
   error: string;
+  /** When Firefox started the download, as an ISO string. */
+  startTime: string;
   /** Firefox's own `exists`, which can stay true after the file was removed. */
   exists: boolean | undefined;
   bytesReceived: number;
@@ -108,9 +110,9 @@ async function readDownloads(
     context,
     `browser.downloads.search({ startedAfter: ${JSON.stringify(iso)} })` +
       ".then((items) => JSON.stringify(items.map(" +
-      "({ id, url, state, error, exists, bytesReceived, totalBytes, filename }) =>" +
+      "({ id, url, state, error, startTime, exists, bytesReceived, totalBytes, filename }) =>" +
       ` ({ id, url: url.slice(0, ${URL_MAX + 1}), state, error: error ?? "",` +
-      " exists, bytesReceived, totalBytes, filename }))))",
+      " startTime, exists, bytesReceived, totalBytes, filename }))))",
   );
   const items: unknown = JSON.parse(String(json));
   if (!Array.isArray(items)) {
@@ -123,6 +125,7 @@ async function readDownloads(
       typeof item.url !== "string" ||
       typeof item.state !== "string" ||
       typeof item.error !== "string" ||
+      typeof item.startTime !== "string" ||
       !(typeof item.exists === "boolean" || item.exists === undefined) ||
       typeof item.bytesReceived !== "number" ||
       typeof item.totalBytes !== "number" ||
@@ -135,6 +138,7 @@ async function readDownloads(
       url: item.url,
       state: item.state,
       error: item.error,
+      startTime: item.startTime,
       exists: item.exists,
       bytesReceived: item.bytesReceived,
       totalBytes: item.totalBytes,
@@ -192,7 +196,7 @@ function describeDownload(download: ListedDownload): string {
   const url = download.url.length > URL_MAX ? `${download.url.slice(0, URL_MAX)}...` : download.url;
   const error = download.error === "" ? "" : ` (${download.error})`;
   return (
-    `#${download.id} ${url} ${download.state}${error}, ` +
+    `#${download.id} ${url} ${download.state}${error}, started ${download.startTime}, ` +
     `Firefox exists ${String(download.exists)}, ` +
     `${download.bytesReceived} of ${download.totalBytes} bytes received, ` +
     `${diskOf(download)} (${basename(download.filename)})`

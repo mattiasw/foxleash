@@ -4,13 +4,15 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { DEFAULT_BLOCKLIST } from "../apps/extension/src/default-blocklist.ts";
 import { Bridge } from "../apps/server/src/bridge.ts";
 import { resolveHostFilesDir } from "../apps/server/src/host-files.ts";
 import { osHomeOf } from "../apps/server/src/platform.ts";
 import { resolveSocketDir } from "../apps/server/src/socket-dir.ts";
 import { SERVER_VERSION } from "../apps/server/src/version.ts";
-import { type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
+import { DIAGNOSTIC_READ_MS, downloadsSince } from "./downloads.ts";
+import { describeOutput, type Firefox, isRecord, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
 import {
   type FixtureServer,
   FOREIGN_SECRET,
@@ -21,6 +23,7 @@ import {
   createHarness,
   EXTENSION_DIST,
   type Harness,
+  messageOf,
   type Session,
   stillPending,
 } from "./harness.ts";
@@ -234,7 +237,7 @@ describe("session end in real Firefox", () => {
     const shownUrl = `${other}/foreign/login?session-only`;
     const session = await harness.connect();
     const existing = await promptContexts();
-    // Its cookie lets the export below answer with the file.
+    // Its cookie lets /foreign/export.csv answer with the file.
     const opening = settled(harness.ok(session, "tab_open", { url: shownUrl }));
     const prompt = await harness.promptContext(existing);
     await harness.waitForArmed(prompt);
@@ -249,39 +252,46 @@ describe("session end in real Firefox", () => {
 
     // Each outcome is recorded, so a failure shows every step's.
     const outcomes: Record<string, string> = {};
+    // For a failure message: when each step ran, and which file it counted.
+    const records: string[] = [];
+    const since = Date.now();
     let own: string | undefined;
-    outcomes.own = await keptFile(async () => {
+    outcomes.own = await keptFile("own", async () => {
       own = await firefox.openContext(`${other}/foreign/built?own`);
       await builtAndSaved(own);
     });
     if (own !== undefined) await firefox.closeContext(own);
-    outcomes.leftOver = await keptFile(async () => {
+    outcomes.leftOver = await keptFile("leftOver", async () => {
       await firefox.navigate(leftOver, `${other}/foreign/built?left-over`);
       await builtAndSaved(leftOver);
     });
-    outcomes.loaded = await keptFile(loadExport);
+    // This step and the next save under different names, so a failure shows whose file a step
+    // counted.
+    outcomes.loaded = await keptFile("loaded", () => loadExport("/foreign/export.csv"));
     // The tab is still guarded: once on the blocklist, that site's file is stopped there.
     await harness.seedSettings({ blocklist: ["localhost"] });
     try {
-      outcomes.blocked = await keptFile(loadExport);
+      outcomes.blocked = await keptFile("blocked", () => loadExport("/foreign/public.csv"));
     } finally {
       await harness.seedSettings({ blocklist: [...DEFAULT_BLOCKLIST] });
     }
-    for (const name of saved) rmSync(join(harness.downloads, name), { force: true });
-    assert.deepEqual(outcomes, {
-      own: "kept",
-      leftOver: "kept",
-      loaded: "kept",
-      blocked: "not saved",
-    });
+    const expected = { own: "kept", leftOver: "kept", loaded: "kept", blocked: "not saved" };
+    // Before the files are removed: the report says what is on disk.
+    const report = isDeepStrictEqual(outcomes, expected) ? undefined : await failureReport();
+    try {
+      for (const name of saved) rmSync(join(harness.downloads, name), { force: true });
+    } finally {
+      // Also when a file cannot be removed, so that error does not hide the outcomes.
+      assert.deepEqual(outcomes, expected, report);
+    }
 
-    /** Loads the other site's export in the left-over tab, as a link there would. */
-    async function loadExport(): Promise<void> {
-      const hits = fixtures.hits("/foreign/export.csv");
-      const url = JSON.stringify(`${other}/foreign/export.csv`);
+    /** Loads the other site's export at `path` in the left-over tab, as a link there would. */
+    async function loadExport(path: string): Promise<void> {
+      const hits = fixtures.hits(path);
+      const url = JSON.stringify(`${other}${path}`);
       await firefox.evaluate(leftOver, `location.href = ${url}; true`);
       await pollUntil(
-        async () => (fixtures.hits("/foreign/export.csv") > hits ? true : undefined),
+        async () => (fixtures.hits(path) > hits ? true : undefined),
         PAGE_TIMEOUT_MS,
         "a request for the export",
       );
@@ -289,33 +299,104 @@ describe("session end in real Firefox", () => {
 
     /**
      * Runs `step` and waits for the new file it saves: "kept" when it is still in the download
-     * folder SAVE_WAIT_MS later, else what happened.
+     * folder SAVE_WAIT_MS later, else what happened. Records the step as `name`.
      */
-    async function keptFile(step: () => Promise<void>): Promise<string> {
+    async function keptFile(name: string, step: () => Promise<void>): Promise<string> {
+      const began = new Date().toISOString();
       const before = listed();
+      let counted = "counted no file";
       try {
-        await step();
-      } catch (error) {
-        return `failed: ${String(error)}`;
+        try {
+          await step();
+        } catch (error) {
+          return `failed: ${String(error)}`;
+        }
+        const file = await pollUntil(
+          async () => {
+            const names = listed();
+            // Firefox reserves the name with an empty file before it writes the .part one.
+            if (names.some((entry) => entry.endsWith(".part"))) return undefined;
+            return names.find(
+              (entry) =>
+                !before.includes(entry) &&
+                readFileSync(join(harness.downloads, entry), "utf8") === FOREIGN_SECRET,
+            );
+          },
+          PAGE_TIMEOUT_MS,
+          "the file in the download folder",
+        ).catch((error: unknown) => {
+          counted = `counted no file (${messageOf(error)})`;
+          return undefined;
+        });
+        if (file === undefined) return "not saved";
+        counted = `counted ${file}`;
+        saved.push(file);
+        await sleep(SAVE_WAIT_MS);
+        return listed().includes(file) ? "kept" : "removed";
+      } finally {
+        records.push(
+          `${name}: began ${began}, the download folder held ${namesText(before)}; ${counted}; ` +
+            `ended ${new Date().toISOString()}, the folder held ${folderText()}`,
+        );
       }
-      const name = await pollUntil(
-        async () => {
-          const names = listed();
-          // Firefox reserves the name with an empty file before it writes the .part one.
-          if (names.some((entry) => entry.endsWith(".part"))) return undefined;
-          return names.find(
-            (entry) =>
-              !before.includes(entry) &&
-              readFileSync(join(harness.downloads, entry), "utf8") === FOREIGN_SECRET,
+    }
+
+    /** What the download folder holds now. Never throws. */
+    function folderText(): string {
+      try {
+        return namesText(listed());
+      } catch (error: unknown) {
+        return `not listed: ${messageOf(error)}`;
+      }
+    }
+
+    function namesText(names: string[]): string {
+      return names.length === 0 ? "nothing" : names.join(", ");
+    }
+
+    /** What tells a late file of one step from a file saved although its site was blocked. */
+    async function failureReport(): Promise<string> {
+      const folder = `the download folder holds ${folderText()} at ${new Date().toISOString()}`;
+      // One after the other, the main evidence first: each opens and selects its own tab.
+      const downloads = await downloadsSince(firefox, since);
+      const background = await backgroundText();
+      return [
+        `the outcomes are ${JSON.stringify(outcomes)}, expected ${JSON.stringify(expected)}`,
+        ...records,
+        folder,
+        `the extension's background ${background}`,
+        `${downloads}${describeOutput(firefox.output())}`,
+      ].join("\n");
+    }
+
+    /** When the extension's background started. Answers within DIAGNOSTIC_READ_MS, never throws. */
+    async function backgroundText(): Promise<string> {
+      try {
+        return await pollUntil(readBackground, DIAGNOSTIC_READ_MS, "the background's start time");
+      } catch (error: unknown) {
+        return `not read: ${messageOf(error)}`;
+      }
+    }
+
+    async function readBackground(): Promise<string> {
+      try {
+        const page = await firefox.openContext(firefox.extensionUrl("options.html"));
+        try {
+          // This page's own message starts a stopped background, so a start after the steps, or
+          // none yet, does not show whether it restarted during them.
+          const text = await firefox.evaluate(
+            page,
+            "(() => { const background = browser.extension.getBackgroundPage();" +
+              ' return background === null ? "is not running" : "started at " +' +
+              " new Date(background.performance.timeOrigin).toISOString(); })()",
           );
-        },
-        PAGE_TIMEOUT_MS,
-        "the file in the download folder",
-      ).catch(() => undefined);
-      if (name === undefined) return "not saved";
-      saved.push(name);
-      await sleep(SAVE_WAIT_MS);
-      return listed().includes(name) ? "kept" : "removed";
+          return String(text);
+        } finally {
+          await firefox.closeContext(page).catch(() => undefined);
+        }
+      } catch (error: unknown) {
+        return `not read: ${messageOf(error)}`;
+      }
     }
   });
 
