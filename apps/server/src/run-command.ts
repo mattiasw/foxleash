@@ -9,9 +9,7 @@ export type RunResult =
 export type Run = typeof runCommand;
 
 export type LaunchResult =
-  | { status: "ok" }
-  | { status: "missing" }
-  | { status: "failed"; error: string };
+  { status: "ok" } | { status: "missing" } | { status: "failed"; error: string };
 
 export type Launch = typeof launchDetached;
 

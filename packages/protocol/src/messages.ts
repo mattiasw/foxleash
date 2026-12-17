@@ -70,11 +70,7 @@ export interface SessionEndMessage {
 }
 
 export type Message =
-  | HelloMessage
-  | WelcomeMessage
-  | RequestMessage
-  | ResponseMessage
-  | SessionEndMessage;
+  HelloMessage | WelcomeMessage | RequestMessage | ResponseMessage | SessionEndMessage;
 
 /**
  * The handshake on a transport that needs one (the Windows named pipe), before the hello: the MCP
@@ -102,8 +98,7 @@ export type AuthMessage = AuthNonceMessage | AuthHostMessage | AuthMcpMessage;
 export type AuthParseResult = { ok: true; message: AuthMessage } | { ok: false; error: string };
 
 export type ParseResult =
-  | { ok: true; message: Message }
-  | { ok: false; error: string; id?: string };
+  { ok: true; message: Message } | { ok: false; error: string; id?: string };
 
 type Fields = Record<string, unknown>;
 

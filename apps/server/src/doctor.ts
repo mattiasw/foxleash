@@ -147,8 +147,7 @@ interface LauncherRun {
 type LauncherChild = ChildProcessByStdio<Writable, Readable, null>;
 
 type Probe =
-  | { ok: true; welcome: WelcomeMessage }
-  | { ok: false; code: string | undefined; message: string };
+  { ok: true; welcome: WelcomeMessage } | { ok: false; code: string | undefined; message: string };
 
 /** A host to report on: what the lines name it, its pid, and how to reach it. */
 interface HostTarget {

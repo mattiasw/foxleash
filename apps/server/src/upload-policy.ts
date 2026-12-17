@@ -18,8 +18,7 @@ export interface UploadFolders {
 }
 
 export type ReadResult =
-  | { ok: true; path: string; name: string; bytes: Buffer }
-  | { ok: false; reason: string };
+  { ok: true; path: string; name: string; bytes: Buffer } | { ok: false; reason: string };
 
 /** What `readAllowedFile` needs of an open file; `FileHandle` is one. */
 export interface ReadHandle {

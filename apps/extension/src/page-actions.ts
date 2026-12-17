@@ -5,8 +5,7 @@ import { siteOf } from "./site.ts";
 
 /** An element by ref, or a point in the viewport in CSS pixels. */
 export type PointTarget =
-  | { ref: string; x?: never; y?: never }
-  | { x: number; y: number; ref?: never };
+  { ref: string; x?: never; y?: never } | { x: number; y: number; ref?: never };
 
 export type ClickOptions = PointTarget & { button: ClickButton; doubleClick: boolean };
 

@@ -17,9 +17,7 @@ export interface AuthSecret {
 }
 
 export type McpAuthStep =
-  | { kind: "more" }
-  | { kind: "fail"; reason: string }
-  | { kind: "ok"; reply: Buffer; rest: Buffer };
+  { kind: "more" } | { kind: "fail"; reason: string } | { kind: "ok"; reply: Buffer; rest: Buffer };
 
 export interface McpAuth {
   /** The `auth_nonce` frame, the only thing sent before the host has proved itself. */

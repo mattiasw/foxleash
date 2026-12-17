@@ -25,8 +25,7 @@ export type Registration =
   | { manifest: string; found: true; launcher: string | undefined };
 
 export type Decision =
-  | { go: true; replaces: boolean; manifest: string | undefined }
-  | { go: false; message: string };
+  { go: true; replaces: boolean; manifest: string | undefined } | { go: false; message: string };
 
 export interface DecisionInput {
   platform: string;
