@@ -3790,7 +3790,7 @@ describe("upload_file", () => {
   });
 
   it("sends the bytes in order in chunks under one id, then upload_file", LIMIT, async () => {
-    const big = randomBytes(1_500_000);
+    const big = keylessBytes(1_500_000);
     const small = Buffer.from("hello");
     await writeFile(join(folder, "big.txt"), big);
     await writeFile(join(folder, "small.PDF"), small);
@@ -3860,7 +3860,7 @@ describe("upload_file", () => {
   });
 
   it("keeps the largest chunk request within one native message", LIMIT, async () => {
-    await writeFile(join(folder, "full.bin"), randomBytes(CHUNK));
+    await writeFile(join(folder, "full.bin"), keylessBytes(CHUNK));
     const { client, calls } = await startUpload(() => ({ target: "input" }));
     await client.callTool({
       name: "upload_file",
@@ -4171,7 +4171,7 @@ describe("upload_file", () => {
   });
 
   it("stops at a chunk the bridge refuses", LIMIT, async () => {
-    await writeFile(join(folder, "three.bin"), randomBytes(2 * CHUNK + 1));
+    await writeFile(join(folder, "three.bin"), keylessBytes(2 * CHUNK + 1));
     let chunks = 0;
     const sentence = "The Foxleash native host did not answer in time.";
     const { client, calls, logs } = await startUpload((method) => {
@@ -4589,6 +4589,13 @@ describe("upload_file", () => {
       now: () => Date.now() + 2 * FRESH_FILE_MS,
     });
     return { ...harness, logs };
+  }
+
+  /** Random, so a chunk out of order shows, but never with the start of an OpenPGP secret key. */
+  function keylessBytes(length: number): Buffer {
+    const bytes = randomBytes(length);
+    bytes[0] = 0;
+    return bytes;
   }
 });
 

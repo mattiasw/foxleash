@@ -116,6 +116,7 @@ describe("upload_file in real Firefox", () => {
     leave: "",
   };
   const big = randomBytes(1_500_000);
+  big[0] = 0; // Random bytes can start like an OpenPGP secret key, which upload_file refuses.
 
   before(
     async () => {
