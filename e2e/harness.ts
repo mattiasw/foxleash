@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -19,7 +19,6 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { readHostFiles, resolveHostFilesDir } from "../apps/server/src/host-files.ts";
 import { asciiLower, localAppDataOf, osHomeOf } from "../apps/server/src/platform.ts";
 import { readRegistryDefault } from "../apps/server/src/registry.ts";
-import { systemToolPath } from "../apps/server/src/run-command.ts";
 import { UNTRUSTED_FRAME } from "../apps/server/src/tools.ts";
 import { NATIVE_HOST_KEY, windowsHostPaths } from "../apps/server/src/windows-setup.ts";
 import { ensureFirefox } from "../bin/install-firefox.ts";
@@ -32,6 +31,8 @@ import {
   launchFirefox,
   PAGE_TIMEOUT_MS,
   pollUntil,
+  REMAINS_QUERY_TIMEOUT_MS,
+  windowsProcesses,
 } from "./firefox.ts";
 
 export const CHECKOUT = join(import.meta.dirname, "..");
@@ -61,8 +62,6 @@ export const TEMP_ROOT_PREFIX = "fh-e2e-";
 const LONGEST_SOCKET_TAIL = join(`${TEMP_ROOT_PREFIX}XXXXXX`, "run", "foxleash", "2147483647.sock");
 // ps reads one process; a few seconds is ample.
 const PS_TIMEOUT_MS = 5_000;
-// PowerShell's first start on a fresh Windows machine can take seconds.
-const CIM_TIMEOUT_MS = 30_000;
 /**
  * The test's LOCALAPPDATA on Windows, under the temp root: setup then installs and Firefox starts
  * the host through a path with `&`, `^`, a space and a letter outside ASCII.
@@ -851,8 +850,13 @@ export function createHarness(): Harness {
       for (const firefox of firefoxes) await step(() => firefox.close());
       // Normally gone already, with Firefox's group or when its stdin ended.
       for (const pid of hostPids) {
+        // After a failure the default limit could outlast the hook, whose timeout would then be
+        // reported instead of the failure.
+        const queryTimeoutMs = errors.length === 0 ? undefined : REMAINS_QUERY_TIMEOUT_MS;
         await step(() =>
-          process.platform === "win32" ? killWindowsHostIfOurs(pid) : killHostIfOurs(pid, run),
+          process.platform === "win32"
+            ? killWindowsHostIfOurs(pid, queryTimeoutMs)
+            : killHostIfOurs(pid, run),
         );
       }
       await step(() => rmSync(root, { recursive: true, force: true, ...REMOVE_RETRIES }));
@@ -1106,88 +1110,13 @@ function isOurWindowsHost(commandLine: string | undefined): boolean {
 }
 
 /** Ends `pid`'s tree only while it still runs this checkout's host. */
-async function killWindowsHostIfOurs(pid: number): Promise<void> {
+async function killWindowsHostIfOurs(
+  pid: number,
+  queryTimeoutMs: number | undefined,
+): Promise<void> {
   // The host's job object ends with Firefox, so this is normally a no-op after the Firefox kill.
-  const [found] = await windowsProcesses(pid);
+  const [found] = await windowsProcesses(pid, queryTimeoutMs);
   if (found !== undefined && isOurWindowsHost(found.commandLine)) killTreeSync(pid);
-}
-
-export interface WindowsProcess {
-  pid: number;
-  parent: number;
-  workingSetBytes: number;
-  commandLine: string | undefined;
-}
-
-/**
- * Every process on Windows, or only `pid`, from one CIM Win32_Process query through
- * powershell.exe. A query that fails, times out or prints anything but the JSON throws.
- */
-export async function windowsProcesses(pid?: number): Promise<WindowsProcess[]> {
-  if (pid !== undefined && !(Number.isSafeInteger(pid) && pid > 0)) {
-    throw new Error(`not a process id: ${pid}`);
-  }
-  const query = `the CIM query for ${pid === undefined ? "every process" : `process ${pid}`}`;
-  const powershell = systemToolPath(process.env, "WindowsPowerShell\\v1.0\\powershell.exe");
-  if (powershell === undefined) {
-    throw new Error(`${query} cannot run: SystemRoot names no Windows folder for powershell.exe`);
-  }
-  // No double quote: Node quotes the argument with them.
-  const script =
-    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-    `Get-CimInstance Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId=${pid}'`}` +
-    " | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress";
-  const stdout = await new Promise<string>((resolve, reject) => {
-    execFile(
-      powershell,
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      {
-        encoding: "utf8",
-        timeout: CIM_TIMEOUT_MS,
-        windowsHide: true,
-        maxBuffer: 16 * 1024 * 1024,
-      },
-      (error, out, stderr) => {
-        if (error === null) {
-          resolve(out);
-          return;
-        }
-        reject(new Error(`${query} failed: ${error.message} ${stderr.trim()}`, { cause: error }));
-      },
-    );
-  });
-  return parseWindowsProcesses(stdout, query);
-}
-
-function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] {
-  // trim() also drops the byte order mark PowerShell's UTF-8 output can start with.
-  const text = stdout.trim();
-  if (text === "") return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error: unknown) {
-    throw new Error(`${query} printed no JSON: ${text.slice(0, 500)}`, { cause: error });
-  }
-  // Windows PowerShell does not wrap a single result in an array.
-  const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-  return items.map((item) => {
-    if (
-      !isRecord(item) ||
-      typeof item.ProcessId !== "number" ||
-      typeof item.ParentProcessId !== "number" ||
-      typeof item.WorkingSetSize !== "number" ||
-      !(item.CommandLine === null || typeof item.CommandLine === "string")
-    ) {
-      throw new Error(`${query} printed an unexpected process: ${JSON.stringify(item)}`);
-    }
-    return {
-      pid: item.ProcessId,
-      parent: item.ParentProcessId,
-      workingSetBytes: item.WorkingSetSize,
-      commandLine: item.CommandLine ?? undefined,
-    };
-  });
 }
 
 /**

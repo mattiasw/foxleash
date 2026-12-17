@@ -4,7 +4,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_NETWORK_BODY_FIELDS, type NetworkRequestRead, type TabInfo } from "@foxleash/protocol";
-import { type Firefox, isRecord, killTreeSync, PAGE_TIMEOUT_MS, pollUntil } from "./firefox.ts";
+import {
+  type Firefox,
+  isRecord,
+  killTreeSync,
+  PAGE_TIMEOUT_MS,
+  pollUntil,
+  type WindowsProcess,
+  windowsProcesses,
+} from "./firefox.ts";
 import { type FixtureServer, startFixtureServer, TITLES } from "./fixture-server.ts";
 import {
   createHarness,
@@ -14,8 +22,6 @@ import {
   type Session,
   tabOf,
   tabsOf,
-  type WindowsProcess,
-  windowsProcesses,
 } from "./harness.ts";
 
 const SINK = "/api/burst-sink";

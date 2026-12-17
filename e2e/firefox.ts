@@ -1,9 +1,10 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { connect as connectTcp } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EXTENSION_ID } from "@foxleash/protocol";
+import { asciiLower } from "../apps/server/src/platform.ts";
 import { systemToolPath } from "../apps/server/src/run-command.ts";
 
 /**
@@ -44,7 +45,17 @@ const LISTEN_TIMEOUT_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 const CLOSE_TIMEOUT_MS = 5_000;
+// Windows only. With the first wait, two queries of the processes left and one kill that hangs,
+// about 42 s: inside the 60 s of a teardown hook.
+const SECOND_CLOSE_TIMEOUT_MS = 10_000;
+export const REMAINS_QUERY_TIMEOUT_MS = 8_000;
 const TASKKILL_TIMEOUT_MS = 10_000;
+// PowerShell's first start on a fresh Windows machine can take seconds.
+const CIM_TIMEOUT_MS = 30_000;
+/** How much of a process's command line the teardown's messages show. */
+const COMMAND_LINE_CHARACTERS = 200;
+/** How much of a tool's or a query's own message they show. */
+const NOTE_CHARACTERS = 1_000;
 /** How long a page may take to load, or to show what a test waits for. */
 export const PAGE_TIMEOUT_MS = 15_000;
 /** WebDriver key values for the keys tests press with `keys`. */
@@ -509,6 +520,7 @@ export async function launchFirefox({
 
   let marionette: Marionette | undefined;
   let bidi: Bidi | undefined;
+  let browserPid: number | undefined;
   try {
     // Each line can be on either stream; a tail can roll past one line before the other comes.
     const streams = [stdoutTail.read, stderrTail.read];
@@ -521,6 +533,7 @@ export async function launchFirefox({
       webSocketUrl: true,
       ...(holdBeforeUnloadPrompts ? { unhandledPromptBehavior: { beforeUnload: "ignore" } } : {}),
     });
+    browserPid = browserPidOf(created);
     bidi = await connectBidi(webSocketUrlOf(created));
   } catch (error: unknown) {
     killGroupSync(child);
@@ -700,23 +713,21 @@ export async function launchFirefox({
   }
 
   async function quitAndTearDown(): Promise<void> {
-    let failure: unknown;
+    const failures: unknown[] = [];
     try {
       await withDeadline(quitGracefully(), HELPER_TIMEOUT_MS, "Firefox to quit");
     } catch (error: unknown) {
-      failure = error;
+      failures.push(error);
     }
     try {
       await tearDown();
     } catch (error: unknown) {
-      failure ??= error;
+      failures.push(error);
     }
-    if (failure !== undefined) {
+    if (failures.length > 0) {
       throw new Error(
-        `Firefox did not quit cleanly: ${messageOf(failure)}${describeOutput(output())}`,
-        {
-          cause: failure,
-        },
+        `Firefox did not quit cleanly: ${failures.map(messageOf).join("; then ")}${describeOutput(output())}`,
+        { cause: failures[0] },
       );
     }
   }
@@ -739,8 +750,14 @@ export async function launchFirefox({
   // Also after a quit: Firefox's content processes can outlive it, and the watchdog would.
   async function tearDown(): Promise<void> {
     try {
-      killGroupSync(child);
-      await withDeadline(closed, CLOSE_TIMEOUT_MS, "Firefox to exit after the group kill");
+      await endFirefox({
+        kill: () => killGroupSync(child),
+        closed,
+        hasExited: () => hasExited(child),
+        childPid: child.pid,
+        browserPid,
+        binary,
+      });
     } finally {
       untrack(child);
       session.close();
@@ -1218,33 +1235,252 @@ function removeHandlers(): void {
   process.off("SIGTERM", onSignal);
 }
 
+export interface EndFirefoxOptions {
+  /**
+   * Ends the process group, or on Windows the child's process tree while the child runs. Returns
+   * what the tool it used complained of, if anything.
+   */
+  kill: () => string | undefined;
+  /** Resolves once Firefox and every process holding its output have gone. */
+  closed: Promise<void>;
+  /** Whether the child's exit event has fired. */
+  hasExited: () => boolean;
+  childPid: number | undefined;
+  /** The browser process's own pid, when Firefox told it. */
+  browserPid: number | undefined;
+  binary: string;
+  platform?: string;
+  list?: () => Promise<WindowsProcess[]>;
+  killProcess?: (pid: number) => void;
+  warn?: (line: string) => void;
+  firstWaitMs?: number;
+  secondWaitMs?: number;
+}
+
 /**
- * Kills Firefox's whole process group: Firefox, its content processes and the watchdog. On
- * Windows it ends Firefox's process tree instead, while Firefox still runs.
+ * Kills Firefox and waits until it has gone. On Windows, what is left of it after the first wait
+ * is ended process by process and gets a second wait; what was found goes to `warn`, or into the
+ * error when Firefox still has not gone.
  */
-export function killGroupSync(child: ChildProcess): void {
-  // No pid: the spawn itself failed, so there is no group to kill.
-  if (child.pid === undefined) return;
-  if (process.platform === "win32") {
-    // An exited process's pid may already name another process, and taskkill /T finds the
-    // children only through a live parent.
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    killTreeSync(child.pid);
+export async function endFirefox({
+  kill,
+  closed,
+  hasExited,
+  childPid,
+  browserPid,
+  binary,
+  platform = process.platform,
+  list = () => windowsProcesses(undefined, REMAINS_QUERY_TIMEOUT_MS),
+  killProcess = killProcessSync,
+  warn = (line) => {
+    process.stderr.write(line);
+  },
+  firstWaitMs = CLOSE_TIMEOUT_MS,
+  secondWaitMs = SECOND_CLOSE_TIMEOUT_MS,
+}: EndFirefoxOptions): Promise<void> {
+  const firstWait = "Firefox to exit after the group kill";
+  if (platform !== "win32") {
+    kill();
+    await withDeadline(closed, firstWaitMs, firstWait);
     return;
   }
+
+  const notes: string[] = [];
+  /** Whether `end` ran. A failure is a note: the next step may still end Firefox. */
+  function attempt(what: string, end: () => string | undefined): boolean {
+    let complaint: string | undefined;
+    let ran = true;
+    try {
+      complaint = end();
+    } catch (error: unknown) {
+      complaint = messageOf(error);
+      ran = false;
+    }
+    if (complaint !== undefined) notes.push(`${what}: ${oneLine(complaint, NOTE_CHARACTERS)}`);
+    return ran;
+  }
+
+  async function look(): Promise<Finding> {
+    // Read before the query, which takes seconds.
+    const exited = hasExited();
+    const roots = [childPid, browserPid].filter((pid) => pid !== undefined);
+    try {
+      return { exited, remains: firefoxRemains(await list(), roots, binary) };
+    } catch (error: unknown) {
+      return { exited, queryFailure: messageOf(error) };
+    }
+  }
+
+  let hasClosed = false;
+  const gone = closed.then(() => {
+    hasClosed = true;
+  });
+  const killRan = attempt("the first kill", kill);
+  let timeout: unknown;
   try {
-    process.kill(-child.pid, "SIGKILL");
+    await withDeadline(gone, firstWaitMs, firstWait);
+    return;
+  } catch (error: unknown) {
+    timeout = error;
+  }
+
+  const first = await look();
+  // Once everything has gone, its pids can name other processes.
+  if (!hasClosed) {
+    const left = "remains" in first ? first.remains.left.map(({ pid }) => pid) : [];
+    // Neither tool could run. Until the child has exited, its pid can name no other process.
+    if ("queryFailure" in first && !killRan && childPid !== undefined && !hasExited()) {
+      left.push(childPid);
+      notes.push("without a process list, only the child was ended, by its pid");
+    }
+    // One by one and the browser process first, so that it cannot start another child meanwhile:
+    // taskkill /T ends the children before their parent.
+    let childEnded = false;
+    for (const pid of left) {
+      const ended = attempt(`ending pid ${pid}`, () => {
+        killProcess(pid);
+        return undefined;
+      });
+      if (ended && pid === childPid) childEnded = true;
+    }
+    if (killRan && !childEnded) attempt("the second kill", kill);
+  }
+  const pids = `child pid ${childPid ?? "not known"}, browser pid ${browserPid ?? "not known"}`;
+  const afterFirstKill = `after the first kill: ${describeFinding(first)}`;
+  const complaints = () => (notes.length === 0 ? "" : `; notes: ${notes.join("; ")}`);
+  try {
+    await withDeadline(gone, secondWaitMs, firstWait);
+  } catch {
+    const now = await look();
+    throw new Error(
+      `${messageOf(timeout)}; nor had it gone ${secondWaitMs} ms after ending what was found left of it; ` +
+        `${pids}; ${afterFirstKill}; now: ${describeFinding(now)}${complaints()}`,
+      { cause: timeout },
+    );
+  }
+  warn(
+    `Firefox had not gone ${firstWaitMs} ms after its kill and closed later; ` +
+      `${pids}; ${afterFirstKill}${complaints()}\n`,
+  );
+}
+
+/** What the teardown saw of a Firefox that had not gone in time. */
+type Finding = { exited: boolean } & ({ remains: FirefoxRemains } | { queryFailure: string });
+
+/** What a process list shows of a Firefox after its kill. */
+export interface FirefoxRemains {
+  /** Its processes, parents before children. */
+  left: WindowsProcess[];
+  /** Processes its ids lead to whose command line does not show they are its own: only reported. */
+  unverified: WindowsProcess[];
+}
+
+/**
+ * Follows the parent links down from `roots`, also from a root that has gone: Windows keeps the
+ * parent pid of a process whose parent is gone, and may give that pid to another process.
+ */
+export function firefoxRemains(
+  listed: readonly WindowsProcess[],
+  roots: readonly number[],
+  binary: string,
+): FirefoxRemains {
+  const processes = new Map(listed.map((found) => [found.pid, found]));
+  const children = new Map<number, number[]>();
+  for (const { pid, parent } of listed) {
+    children.set(parent, [...(children.get(parent) ?? []), pid]);
+  }
+  const remains: FirefoxRemains = { left: [], unverified: [] };
+  const seen = new Set<number>();
+  const reached = [...roots];
+  // Breadth-first: the loop also visits what it appends.
+  for (const pid of reached) {
+    // A reused pid could close a circle.
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    const found = processes.get(pid);
+    if (found !== undefined) {
+      const { commandLine } = found;
+      if (commandLine !== undefined && asciiLower(commandLine).includes(asciiLower(binary))) {
+        remains.left.push(found);
+      } else {
+        remains.unverified.push(found);
+        // A foreign process: the Firefox of another run could be below it. An exiting process can
+        // have an unreadable command line, so one of those does not end the walk.
+        if (commandLine !== undefined) continue;
+      }
+    }
+    reached.push(...(children.get(pid) ?? []));
+  }
+  return remains;
+}
+
+function describeFinding(finding: Finding): string {
+  const exit = `the child's exit event had ${finding.exited ? "" : "not "}fired`;
+  if ("queryFailure" in finding) {
+    return `${exit}, processes left not known: ${oneLine(finding.queryFailure, NOTE_CHARACTERS)}`;
+  }
+  const { left, unverified } = finding.remains;
+  const reported =
+    unverified.length === 0
+      ? ""
+      : `, not ended by pid since their command line does not name the binary: ${describeProcesses(unverified)}`;
+  return `${exit}, processes left: ${left.length === 0 ? "none" : describeProcesses(left)}${reported}`;
+}
+
+function describeProcesses(processes: readonly WindowsProcess[]): string {
+  return processes
+    .map(({ pid, parent, commandLine }) => {
+      const shown =
+        commandLine === undefined
+          ? "a command line it cannot read"
+          : oneLine(commandLine, COMMAND_LINE_CHARACTERS);
+      return `pid ${pid} (parent ${parent}): ${shown}`;
+    })
+    .join(", ");
+}
+
+/** Ends exactly that one process, not its children. */
+function killProcessSync(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
   } catch (error: unknown) {
     if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
   }
 }
 
 /**
- * Ends a Windows process and its descendants with taskkill. Its exit status is ignored: taskkill
- * /T also fails when a child exits while the tree is being ended, so whether the process ended is
- * the caller's to check. Throws only when taskkill cannot be run.
+ * Kills Firefox's whole process group: Firefox, its content processes and the watchdog. On
+ * Windows it ends Firefox's process tree instead, while Firefox still runs, and returns what
+ * taskkill complained of.
  */
-export function killTreeSync(pid: number): void {
+export function killGroupSync(child: ChildProcess): string | undefined {
+  // No pid: the spawn itself failed, so there is no group to kill.
+  if (child.pid === undefined) return undefined;
+  if (process.platform === "win32") {
+    // An exited process's pid may already name another process, and taskkill /T finds the
+    // children only through a live parent.
+    if (hasExited(child)) return undefined;
+    return killTreeSync(child.pid);
+  }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch (error: unknown) {
+    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+  }
+  return undefined;
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+/**
+ * Ends a Windows process and its descendants with taskkill. An exit status other than 0 is only
+ * returned, with what taskkill printed: taskkill /T also fails when a child exits while the tree is
+ * being ended, so whether the process ended is the caller's to check. Throws only when taskkill
+ * cannot be run.
+ */
+export function killTreeSync(pid: number): string | undefined {
   const taskkill = systemToolPath(process.env, "taskkill.exe");
   if (taskkill === undefined) {
     throw new Error(
@@ -1261,6 +1497,91 @@ export function killTreeSync(pid: number): void {
       cause: result.error,
     });
   }
+  if (result.status === 0) return undefined;
+  return oneLine(`taskkill ended with status ${result.status}: ${result.stderr}`, NOTE_CHARACTERS);
+}
+
+export interface WindowsProcess {
+  pid: number;
+  parent: number;
+  workingSetBytes: number;
+  commandLine: string | undefined;
+}
+
+/**
+ * Every process on Windows, or only `pid`, from one CIM Win32_Process query through
+ * powershell.exe. A query that fails, times out or prints anything but the JSON throws.
+ */
+export async function windowsProcesses(
+  pid?: number,
+  timeoutMs = CIM_TIMEOUT_MS,
+): Promise<WindowsProcess[]> {
+  if (pid !== undefined && !(Number.isSafeInteger(pid) && pid > 0)) {
+    throw new Error(`not a process id: ${pid}`);
+  }
+  const query = `the CIM query for ${pid === undefined ? "every process" : `process ${pid}`}`;
+  const powershell = systemToolPath(process.env, "WindowsPowerShell\\v1.0\\powershell.exe");
+  if (powershell === undefined) {
+    throw new Error(`${query} cannot run: SystemRoot names no Windows folder for powershell.exe`);
+  }
+  // No double quote: Node quotes the argument with them.
+  const script =
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+    `Get-CimInstance Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId=${pid}'`}` +
+    " | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress";
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(
+      powershell,
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, out, stderr) => {
+        if (error === null) {
+          resolve(out);
+          return;
+        }
+        // Node's own message does not say that its timeout ended the command.
+        const how = error.killed === true ? `timed out after ${timeoutMs} ms` : "failed";
+        reject(new Error(`${query} ${how}: ${error.message} ${stderr.trim()}`, { cause: error }));
+      },
+    );
+  });
+  return parseWindowsProcesses(stdout, query);
+}
+
+function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] {
+  // trim() also drops the byte order mark PowerShell's UTF-8 output can start with.
+  const text = stdout.trim();
+  if (text === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error: unknown) {
+    throw new Error(`${query} printed no JSON: ${text.slice(0, 500)}`, { cause: error });
+  }
+  // Windows PowerShell does not wrap a single result in an array.
+  const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+  return items.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.ProcessId !== "number" ||
+      typeof item.ParentProcessId !== "number" ||
+      typeof item.WorkingSetSize !== "number" ||
+      !(item.CommandLine === null || typeof item.CommandLine === "string")
+    ) {
+      throw new Error(`${query} printed an unexpected process: ${JSON.stringify(item)}`);
+    }
+    return {
+      pid: item.ProcessId,
+      parent: item.ParentProcessId,
+      workingSetBytes: item.WorkingSetSize,
+      commandLine: item.CommandLine ?? undefined,
+    };
+  });
 }
 
 interface Tail {
@@ -1379,6 +1700,16 @@ function webSocketUrlOf(created: unknown): string {
     throw new Error(`WebDriver:NewSession returned no webSocketUrl: ${JSON.stringify(created)}`);
   }
   return url;
+}
+
+/**
+ * The browser process's own pid from the same answer, or undefined. On Windows the spawned child
+ * can be a launcher, with the browser process as its child.
+ */
+function browserPidOf(created: unknown): number | undefined {
+  const capabilities = isRecord(created) ? created.capabilities : undefined;
+  const pid = isRecord(capabilities) ? capabilities["moz:processID"] : undefined;
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 }
 
 interface Bidi {
@@ -1667,6 +1998,12 @@ function isNoSuchFrame(error: unknown): boolean {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** `text` without its line breaks, cut to `limit` characters. */
+function oneLine(text: string, limit: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > limit ? `${line.slice(0, limit)}...` : line;
 }
 
 /** The output tails, for a failure message. */
