@@ -174,8 +174,9 @@ shows only for a run with a failed test.
 
 On Windows, when Firefox has not gone 5 seconds after the harness ended it, the harness ends what is
 left of it and waits 10 seconds more. If that works, it writes a line to stderr with what it found,
-which the report shows only for a run with a failed test. If not, the error says whether Firefox's
-`exit` event fired and lists the processes left, each with its parent.
+which the report shows only for a run with a failed test. If not, it fails with an error. Both say
+whether Firefox's `exit` event fired, list the processes left, each with its parent, creation time
+and thread count, and say what `taskkill` printed and whether each kill by pid was accepted.
 
 To refresh the durations, run the suite with the durations reporter:
 `FOXLEASH_TEST_REPORTER=./bin/e2e-durations-reporter.ts npm run e2e`.

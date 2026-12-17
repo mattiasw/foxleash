@@ -7,6 +7,8 @@ import {
   endFirefox,
   firefoxRemains,
   killGroupSync,
+  killTreeSync,
+  parseWindowsProcesses,
   type WindowsProcess,
   windowsProcesses,
 } from "./firefox.ts";
@@ -16,6 +18,11 @@ const FIREFOX = `"${BINARY}" -contentproc`;
 const FOREIGN = "C:\\Windows\\System32\\conhost.exe 0x4";
 const CHILD = 10;
 const BROWSER = 11;
+const CREATED = "2026-12-17T17:30:01.1234560+00:00";
+const THREADS = 24;
+/** How a message shows the two values `listed` fills in. */
+const KNOWN = `creation time ${CREATED}, thread count ${THREADS}`;
+const NOT_KNOWN = "creation time not known, thread count not known";
 
 describe("firefoxRemains", () => {
   test("finds a child of a process that has gone", () => {
@@ -63,7 +70,7 @@ describe("endFirefox on Windows", () => {
     const teardown = fakeTeardown({
       kill: () => {
         teardown.close();
-        return undefined;
+        return "status 0";
       },
     });
     await endFirefox(teardown.options);
@@ -77,6 +84,7 @@ describe("endFirefox on Windows", () => {
       list: async () => [listed(12, CHILD)],
       killProcess: () => {
         teardown.close();
+        return true;
       },
     });
     await endFirefox(teardown.options);
@@ -84,7 +92,7 @@ describe("endFirefox on Windows", () => {
     assert.deepEqual(teardown.lines, [
       "Firefox had not gone 30 ms after its kill and closed later; child pid 10, browser pid 11; " +
         "after the first kill: the child's exit event had fired, processes left: " +
-        `pid 12 (parent 10): ${FIREFOX}\n`,
+        `pid 12 (parent 10, ${KNOWN}): ${FIREFOX}; notes: ending pid 12: accepted\n`,
     ]);
   });
 
@@ -106,7 +114,11 @@ describe("endFirefox on Windows", () => {
   test("fails with both findings when Firefox does not go", async () => {
     let exited = false;
     const listings = [
-      [listed(CHILD, 1), listed(12, CHILD), listed(13, CHILD, FOREIGN)],
+      [
+        listed(CHILD, 1),
+        listed(12, CHILD),
+        { ...listed(13, CHILD, FOREIGN), created: undefined, threads: undefined },
+      ],
       [listed(14, 12), listed(12, CHILD, undefined)],
     ];
     const teardown = fakeTeardown({
@@ -125,13 +137,14 @@ describe("endFirefox on Windows", () => {
       `${firstWait}; nor had it gone 50 ms after ending what was found left of it; ` +
         "child pid 10, browser pid not known; " +
         "after the first kill: the child's exit event had not fired, processes left: " +
-        `pid 10 (parent 1): ${FIREFOX}, pid 12 (parent 10): ${FIREFOX}, ` +
+        `pid 10 (parent 1, ${KNOWN}): ${FIREFOX}, pid 12 (parent 10, ${KNOWN}): ${FIREFOX}, ` +
         "not ended by pid since their command line does not name the binary: " +
-        `pid 13 (parent 10): ${FOREIGN}; ` +
+        `pid 13 (parent 10, ${NOT_KNOWN}): ${FOREIGN}; ` +
         "now: the child's exit event had fired, processes left: " +
-        `pid 14 (parent 12): ${FIREFOX}, ` +
+        `pid 14 (parent 12, ${KNOWN}): ${FIREFOX}, ` +
         "not ended by pid since their command line does not name the binary: " +
-        "pid 12 (parent 10): a command line it cannot read",
+        `pid 12 (parent 10, ${KNOWN}): a command line it cannot read; ` +
+        "notes: ending pid 10: accepted; ending pid 12: accepted",
     );
     assert.ok(error.cause instanceof Error);
     assert.equal(error.cause.message, firstWait);
@@ -171,6 +184,55 @@ describe("endFirefox on Windows", () => {
     });
     await failureOf(refused.options);
     assert.deepEqual(refused.calls, ["kill", "list", "end 10", "kill", "list"]);
+
+    const notFound = fakeTeardown({
+      list: async () => [listed(CHILD, 1)],
+      killProcess: () => false,
+    });
+    const { message } = await failureOf(notFound.options);
+    assert.deepEqual(notFound.calls, ["kill", "list", "end 10", "list"]);
+    assert.match(message, /; notes: ending pid 10: ESRCH$/);
+  });
+
+  test("says which kills by pid were accepted", async () => {
+    const list = async () => [listed(12, CHILD), listed(13, CHILD)];
+    const failing = fakeTeardown({ list, killProcess: (pid) => pid !== 12 });
+    const { message } = await failureOf(failing.options);
+    assert.match(message, /; notes: ending pid 12: ESRCH; ending pid 13: accepted$/);
+
+    const closing = fakeTeardown({
+      list,
+      killProcess: (pid) => {
+        if (pid === 13) closing.close();
+        return pid !== 12;
+      },
+    });
+    await endFirefox(closing.options);
+    assert.match(
+      closing.lines.join(""),
+      /; notes: ending pid 12: ESRCH; ending pid 13: accepted\n$/,
+    );
+  });
+
+  test("kills by pid with SIGKILL and says what came of it", async (t) => {
+    const outcomes: { kill: () => true; note: string }[] = [
+      { kill: () => true, note: "accepted" },
+      { kill: () => throwWithCode("ESRCH"), note: "ESRCH" },
+      { kill: () => throwWithCode("EPERM"), note: "kill EPERM" },
+    ];
+    for (const { kill, note } of outcomes) {
+      const teardown = fakeTeardown({ list: async () => [listed(12, CHILD)] });
+      const { killProcess: _fake, ...options } = teardown.options;
+      // Without the fake, endFirefox ends 12 with process.kill, so that is the fake here.
+      const mocked = t.mock.method(process, "kill", kill);
+      const { message } = await failureOf(options);
+      mocked.mock.restore();
+      assert.deepEqual(
+        mocked.mock.calls.map((call) => call.arguments),
+        [[12, "SIGKILL"]],
+      );
+      assert.ok(message.endsWith(`; notes: ending pid 12: ${note}`), message);
+    }
   });
 
   test("goes on when the process query fails", async () => {
@@ -194,11 +256,12 @@ describe("endFirefox on Windows", () => {
       list: async () => [listed(12, CHILD), listed(13, CHILD)],
       killProcess: (pid) => {
         if (pid === 12) throw new Error("kill EPERM");
+        return true;
       },
     });
     const error = await failureOf(teardown.options);
     assert.deepEqual(teardown.calls, ["kill", "list", "end 12", "end 13", "kill", "list"]);
-    assert.match(error.message, /; notes: ending pid 12: kill EPERM$/);
+    assert.match(error.message, /; notes: ending pid 12: kill EPERM; ending pid 13: accepted$/);
   });
 
   test("goes on without a second tree kill when the first cannot run", async () => {
@@ -228,7 +291,10 @@ describe("endFirefox on Windows", () => {
     const running = fakeTeardown(failing);
     const { message } = await failureOf(running.options);
     assert.deepEqual(running.calls, ["kill", "list", "end 10", "list"]);
-    assert.match(message, /; without a process list, only the child was ended, by its pid$/);
+    assert.match(
+      message,
+      /; without a process list, only the child was ended, by its pid; ending pid 10: accepted$/,
+    );
 
     // Its pid can name another process by now.
     const gone = fakeTeardown({ ...failing, hasExited: () => true });
@@ -236,9 +302,9 @@ describe("endFirefox on Windows", () => {
     assert.deepEqual(gone.calls, ["kill", "list", "list"]);
   });
 
-  test("passes on what each kill complained of", async () => {
-    const complaints = ["status 128", "status 1"];
-    const failing = fakeTeardown({ kill: () => complaints.shift() });
+  test("passes on what each tree kill returned", async () => {
+    const returned = ["status 128", "status 1"];
+    const failing = fakeTeardown({ kill: () => returned.shift() });
     const error = await failureOf(failing.options);
     assert.match(error.message, /; notes: the first kill: status 128; the second kill: status 1$/);
 
@@ -253,6 +319,18 @@ describe("endFirefox on Windows", () => {
     assert.match(closing.lines.join(""), /; notes: the first kill: status 128\n$/);
   });
 
+  test("shows all that taskkill printed for a large process tree on one line", async () => {
+    const printed = Array.from(
+      { length: 40 },
+      (_, index) =>
+        `SUCCESS: The process with PID ${500 + index} (child process of PID 10) has been terminated.`,
+    );
+    const teardown = fakeTeardown({ kill: () => `${printed.join("\r\n")}\r\n` });
+    const { message } = await failureOf(teardown.options);
+    assert.ok(message.includes(`the first kill: ${printed.join(" ")};`), message);
+    assert.doesNotMatch(message, /[\r\n]/);
+  });
+
   test("ends nothing once Firefox has gone during the query", async () => {
     const teardown = fakeTeardown({
       list: async () => {
@@ -262,7 +340,10 @@ describe("endFirefox on Windows", () => {
     });
     await endFirefox(teardown.options);
     assert.deepEqual(teardown.calls, ["kill", "list"]);
-    assert.match(teardown.lines.join(""), /processes left: pid 12 \(parent 10\): /);
+    assert.ok(
+      teardown.lines[0]?.includes(`processes left: pid 12 (parent 10, ${KNOWN}): `),
+      teardown.lines[0],
+    );
   });
 
   test("never ends a process it could not verify", async () => {
@@ -271,8 +352,25 @@ describe("endFirefox on Windows", () => {
     });
     const error = await failureOf(teardown.options);
     assert.deepEqual(teardown.calls, ["kill", "list", "kill", "list"]);
-    assert.ok(error.message.includes(`pid 12 (parent 10): ${FOREIGN}`));
-    assert.match(error.message, /pid 13 \(parent 10\): a command line it cannot read/);
+    assert.ok(error.message.includes(`pid 12 (parent 10, ${KNOWN}): ${FOREIGN}`));
+    assert.ok(
+      error.message.includes(`pid 13 (parent 10, ${KNOWN}): a command line it cannot read`),
+    );
+  });
+
+  test("shows a process whose creation time or thread count is not known", async () => {
+    const teardown = fakeTeardown({
+      list: async () => [
+        { ...listed(12, CHILD), created: undefined, threads: undefined },
+        { ...listed(13, CHILD), threads: 0 },
+      ],
+    });
+    const { message } = await failureOf(teardown.options);
+    assert.ok(message.includes(`pid 12 (parent 10, ${NOT_KNOWN}): ${FIREFOX}`), message);
+    assert.ok(
+      message.includes(`pid 13 (parent 10, creation time ${CREATED}, thread count 0): ${FIREFOX}`),
+      message,
+    );
   });
 
   test("shows a command line on one line and cuts a long one", async () => {
@@ -281,7 +379,7 @@ describe("endFirefox on Windows", () => {
     });
     const { message } = await failureOf(teardown.options);
     const shown = `${BINARY} ${"x".repeat(300)}`.slice(0, 200);
-    assert.ok(message.includes(`pid 12 (parent 10): ${shown}...;`), message);
+    assert.ok(message.includes(`pid 12 (parent 10, ${KNOWN}): ${shown}...;`), message);
     assert.doesNotMatch(message, /[\r\n]/);
   });
 });
@@ -309,6 +407,80 @@ describe("endFirefox on Linux and macOS", () => {
     });
     assert.equal((await failureOf(teardown.options)).message, "kill EPERM");
   });
+});
+
+describe("parseWindowsProcesses", () => {
+  const printed = {
+    ProcessId: 12,
+    ParentProcessId: CHILD,
+    WorkingSetSize: 0,
+    CommandLine: FIREFOX,
+    ThreadCount: THREADS,
+    CreationDate: CREATED,
+  };
+  const parse = (fields: object) => parseWindowsProcesses(JSON.stringify(fields), "the query");
+
+  test("reads a single process, which PowerShell prints without an array", () => {
+    assert.deepEqual(parse(printed), [listed(12, CHILD)]);
+  });
+
+  test("takes an unexpected creation time for one that is not known", () => {
+    for (const created of ["", null, undefined, { value: "/Date(1)/" }, "/Date(1)/"]) {
+      assert.deepEqual(parse({ ...printed, CreationDate: created }), [
+        { ...listed(12, CHILD), created: undefined },
+      ]);
+    }
+  });
+
+  test("takes an unexpected thread count for one that is not known, but not 0", () => {
+    for (const threads of [null, undefined, "24"]) {
+      assert.deepEqual(parse({ ...printed, ThreadCount: threads }), [
+        { ...listed(12, CHILD), threads: undefined },
+      ]);
+    }
+    assert.deepEqual(parse({ ...printed, ThreadCount: 0 }), [{ ...listed(12, CHILD), threads: 0 }]);
+  });
+
+  test("refuses a process without a pid", () => {
+    assert.throws(
+      () => parse({ ...printed, ProcessId: undefined }),
+      /^Error: the query printed an unexpected process: /,
+    );
+  });
+});
+
+test("killTreeSync returns what taskkill printed about a real process", {
+  skip: process.platform !== "win32" && "taskkill runs only on Windows",
+}, async (t) => {
+  // Detached, so that it has no console: its tree is one process, with no console host that could
+  // end during the kill.
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 55000)"], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  t.after(() => {
+    child.kill("SIGKILL");
+  });
+  await once(child, "spawn");
+  assert.ok(child.pid !== undefined);
+  const exited = once(child, "exit");
+  const returned = killTreeSync(child.pid);
+  assert.match(returned, new RegExp(`stdout: [\\s\\S]*\\bPID ${child.pid}\\b`), returned);
+  await exited;
+});
+
+test("windowsProcesses reads a real process's creation time and thread count", {
+  skip: process.platform !== "win32" && "the CIM query runs only on Windows",
+}, async () => {
+  const found = await windowsProcesses(process.pid);
+  assert.deepEqual(
+    found.map(({ pid }) => pid),
+    [process.pid],
+  );
+  const { created, threads } = found[0] ?? {};
+  assert.ok(!Number.isNaN(Date.parse(created ?? "")), `creation time: ${created}`);
+  assert.ok(threads !== undefined && threads >= 1, `thread count: ${threads}`);
 });
 
 test("endFirefox ends a real process that outlived its parent", {
@@ -362,7 +534,15 @@ test("endFirefox ends a real process that outlived its parent", {
   });
   gone = true;
   assert.equal(lines.length, 1);
-  assert.ok(lines[0]?.includes(`pid ${survivor} (parent ${parent.pid}): `), lines[0]);
+  const line = lines[0] ?? "";
+  assert.match(
+    line,
+    new RegExp(
+      `pid ${survivor} \\(parent ${parent.pid}, creation time \\d\\S*, thread count [1-9]\\d*\\): `,
+    ),
+    line,
+  );
+  assert.ok(line.includes(`ending pid ${survivor}: accepted`), line);
 });
 
 function listed(
@@ -376,7 +556,14 @@ function listed(
     parent,
     workingSetBytes: 0,
     commandLine: commandLine.length === 0 ? FIREFOX : commandLine[0],
+    created: CREATED,
+    threads: THREADS,
   };
+}
+
+/** Fails the way process.kill does. */
+function throwWithCode(code: string): never {
+  throw Object.assign(new Error(`kill ${code}`), { code });
 }
 
 function assertRemains(
@@ -408,7 +595,7 @@ interface FakeTeardown {
 function fakeTeardown({
   kill = () => undefined,
   list = async () => [],
-  killProcess = () => {},
+  killProcess = () => true,
   ...given
 }: Partial<Omit<EndFirefoxOptions, "closed" | "warn">>): FakeTeardown {
   const calls: string[] = [];
@@ -438,7 +625,7 @@ function fakeTeardown({
       },
       killProcess: (pid) => {
         calls.push(`end ${pid}`);
-        killProcess(pid);
+        return killProcess(pid);
       },
       warn: (line) => {
         lines.push(line);

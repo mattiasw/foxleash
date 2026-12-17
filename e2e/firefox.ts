@@ -54,8 +54,11 @@ const TASKKILL_TIMEOUT_MS = 10_000;
 const CIM_TIMEOUT_MS = 30_000;
 /** How much of a process's command line the teardown's messages show. */
 const COMMAND_LINE_CHARACTERS = 200;
-/** How much of a tool's or a query's own message they show. */
-const NOTE_CHARACTERS = 1_000;
+/**
+ * How much of a tool's or a query's own message they show. taskkill writes about 90 characters for
+ * each process, and the tree's root last.
+ */
+const NOTE_CHARACTERS = 4_000;
 /** How long a page may take to load, or to show what a test waits for. */
 export const PAGE_TIMEOUT_MS = 15_000;
 /** WebDriver key values for the keys tests press with `keys`. */
@@ -1238,7 +1241,7 @@ function removeHandlers(): void {
 export interface EndFirefoxOptions {
   /**
    * Ends the process group, or on Windows the child's process tree while the child runs. Returns
-   * what the tool it used complained of, if anything.
+   * what the tool it used said, if it used one.
    */
   kill: () => string | undefined;
   /** Resolves once Firefox and every process holding its output have gone. */
@@ -1251,7 +1254,8 @@ export interface EndFirefoxOptions {
   binary: string;
   platform?: string;
   list?: () => Promise<WindowsProcess[]>;
-  killProcess?: (pid: number) => void;
+  /** Whether the kill was accepted: false for ESRCH. */
+  killProcess?: (pid: number) => boolean;
   warn?: (line: string) => void;
   firstWaitMs?: number;
   secondWaitMs?: number;
@@ -1286,17 +1290,20 @@ export async function endFirefox({
   }
 
   const notes: string[] = [];
-  /** Whether `end` ran. A failure is a note: the next step may still end Firefox. */
+  /**
+   * Whether `end` ran. What it returns or throws becomes a note; a failure does not stop the
+   * teardown, since the next step may still end Firefox.
+   */
   function attempt(what: string, end: () => string | undefined): boolean {
-    let complaint: string | undefined;
+    let outcome: string | undefined;
     let ran = true;
     try {
-      complaint = end();
+      outcome = end();
     } catch (error: unknown) {
-      complaint = messageOf(error);
+      outcome = messageOf(error);
       ran = false;
     }
-    if (complaint !== undefined) notes.push(`${what}: ${oneLine(complaint, NOTE_CHARACTERS)}`);
+    if (outcome !== undefined) notes.push(`${what}: ${oneLine(outcome, NOTE_CHARACTERS)}`);
     return ran;
   }
 
@@ -1337,30 +1344,27 @@ export async function endFirefox({
     // taskkill /T ends the children before their parent.
     let childEnded = false;
     for (const pid of left) {
-      const ended = attempt(`ending pid ${pid}`, () => {
-        killProcess(pid);
-        return undefined;
-      });
+      const ended = attempt(`ending pid ${pid}`, () => (killProcess(pid) ? "accepted" : "ESRCH"));
       if (ended && pid === childPid) childEnded = true;
     }
     if (killRan && !childEnded) attempt("the second kill", kill);
   }
   const pids = `child pid ${childPid ?? "not known"}, browser pid ${browserPid ?? "not known"}`;
   const afterFirstKill = `after the first kill: ${describeFinding(first)}`;
-  const complaints = () => (notes.length === 0 ? "" : `; notes: ${notes.join("; ")}`);
+  const allNotes = () => (notes.length === 0 ? "" : `; notes: ${notes.join("; ")}`);
   try {
     await withDeadline(gone, secondWaitMs, firstWait);
   } catch {
     const now = await look();
     throw new Error(
       `${messageOf(timeout)}; nor had it gone ${secondWaitMs} ms after ending what was found left of it; ` +
-        `${pids}; ${afterFirstKill}; now: ${describeFinding(now)}${complaints()}`,
+        `${pids}; ${afterFirstKill}; now: ${describeFinding(now)}${allNotes()}`,
       { cause: timeout },
     );
   }
   warn(
     `Firefox had not gone ${firstWaitMs} ms after its kill and closed later; ` +
-      `${pids}; ${afterFirstKill}${complaints()}\n`,
+      `${pids}; ${afterFirstKill}${allNotes()}\n`,
   );
 }
 
@@ -1429,29 +1433,34 @@ function describeFinding(finding: Finding): string {
 
 function describeProcesses(processes: readonly WindowsProcess[]): string {
   return processes
-    .map(({ pid, parent, commandLine }) => {
+    .map(({ pid, parent, created, threads, commandLine }) => {
       const shown =
         commandLine === undefined
           ? "a command line it cannot read"
           : oneLine(commandLine, COMMAND_LINE_CHARACTERS);
-      return `pid ${pid} (parent ${parent}): ${shown}`;
+      const facts =
+        `parent ${parent}, creation time ${created ?? "not known"}, ` +
+        `thread count ${threads ?? "not known"}`;
+      return `pid ${pid} (${facts}): ${shown}`;
     })
     .join(", ");
 }
 
-/** Ends exactly that one process, not its children. */
-function killProcessSync(pid: number): void {
+/** Ends exactly that one process, not its children. Returns false for ESRCH. */
+function killProcessSync(pid: number): boolean {
   try {
     process.kill(pid, "SIGKILL");
+    return true;
   } catch (error: unknown) {
     if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+    return false;
   }
 }
 
 /**
  * Kills Firefox's whole process group: Firefox, its content processes and the watchdog. On
  * Windows it ends Firefox's process tree instead, while Firefox still runs, and returns what
- * taskkill complained of.
+ * taskkill said.
  */
 export function killGroupSync(child: ChildProcess): string | undefined {
   // No pid: the spawn itself failed, so there is no group to kill.
@@ -1475,12 +1484,12 @@ function hasExited(child: ChildProcess): boolean {
 }
 
 /**
- * Ends a Windows process and its descendants with taskkill. An exit status other than 0 is only
- * returned, with what taskkill printed: taskkill /T also fails when a child exits while the tree is
- * being ended, so whether the process ended is the caller's to check. Throws only when taskkill
- * cannot be run.
+ * Ends a Windows process and its descendants with taskkill. Returns taskkill's exit status and what
+ * it printed, also for a status other than 0: taskkill /T also fails when a child exits while the
+ * tree is being ended, so whether the process ended is the caller's to check. Throws only when
+ * taskkill cannot be run or times out.
  */
-export function killTreeSync(pid: number): string | undefined {
+export function killTreeSync(pid: number): string {
   const taskkill = systemToolPath(process.env, "taskkill.exe");
   if (taskkill === undefined) {
     throw new Error(
@@ -1492,13 +1501,13 @@ export function killTreeSync(pid: number): string | undefined {
     timeout: TASKKILL_TIMEOUT_MS,
     windowsHide: true,
   });
+  const printed = `stderr: ${result.stderr || "(empty)"}, stdout: ${result.stdout || "(empty)"}`;
   if (result.error !== undefined) {
-    throw new Error(`${taskkill} /pid ${pid} /T /F failed: ${result.error.message}`, {
+    throw new Error(`${taskkill} /pid ${pid} /T /F failed: ${result.error.message}, ${printed}`, {
       cause: result.error,
     });
   }
-  if (result.status === 0) return undefined;
-  return oneLine(`taskkill ended with status ${result.status}: ${result.stderr}`, NOTE_CHARACTERS);
+  return `taskkill ended with status ${result.status}, ${printed}`;
 }
 
 export interface WindowsProcess {
@@ -1506,6 +1515,10 @@ export interface WindowsProcess {
   parent: number;
   workingSetBytes: number;
   commandLine: string | undefined;
+  /** ISO 8601, as the query wrote it; undefined when not known. */
+  created: string | undefined;
+  /** Undefined when not known. */
+  threads: number | undefined;
 }
 
 /**
@@ -1524,11 +1537,14 @@ export async function windowsProcesses(
   if (powershell === undefined) {
     throw new Error(`${query} cannot run: SystemRoot names no Windows folder for powershell.exe`);
   }
-  // No double quote: Node quotes the argument with them.
+  // No double quote: Node quotes the argument with them. The query formats the date, since Windows
+  // PowerShell's ConvertTo-Json writes one as "/Date(ms)/" or as an object.
   const script =
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
     `Get-CimInstance Win32_Process${pid === undefined ? "" : ` -Filter 'ProcessId=${pid}'`}` +
-    " | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine | ConvertTo-Json -Compress";
+    " | Select-Object ProcessId,ParentProcessId,WorkingSetSize,CommandLine,ThreadCount," +
+    "@{Name='CreationDate';Expression={'{0:o}' -f $_.CreationDate}}" +
+    " | ConvertTo-Json -Compress";
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
       powershell,
@@ -1553,7 +1569,11 @@ export async function windowsProcesses(
   return parseWindowsProcesses(stdout, query);
 }
 
-function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] {
+/**
+ * Throws on anything but processes. Only the creation time and the thread count may be missing or
+ * unreadable: they are there for messages alone.
+ */
+export function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] {
   // trim() also drops the byte order mark PowerShell's UTF-8 output can start with.
   const text = stdout.trim();
   if (text === "") return [];
@@ -1575,11 +1595,15 @@ function parseWindowsProcesses(stdout: string, query: string): WindowsProcess[] 
     ) {
       throw new Error(`${query} printed an unexpected process: ${JSON.stringify(item)}`);
     }
+    const { CreationDate: created, ThreadCount: threads } = item;
     return {
       pid: item.ProcessId,
       parent: item.ParentProcessId,
       workingSetBytes: item.WorkingSetSize,
       commandLine: item.CommandLine ?? undefined,
+      created:
+        typeof created === "string" && !Number.isNaN(Date.parse(created)) ? created : undefined,
+      threads: typeof threads === "number" ? threads : undefined,
     };
   });
 }
