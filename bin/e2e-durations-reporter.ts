@@ -65,7 +65,7 @@ export async function* reportDurations(
   // The run's verdict, not a `test:fail` event: a failing test marked todo sends one in a green
   // run.
   if (!summary.success) {
-    yield `e2e durations: not written; tests failed: ${failedCount(summary.counts) + summary.counts.cancelled}\n`;
+    yield `e2e durations: not written; tests failed: ${summary.counts.failed + summary.counts.cancelled}\n`;
     return;
   }
   const listed = new Set(files);
@@ -88,10 +88,4 @@ export async function* reportDurations(
   for (const value of measured.values()) seconds += value;
   const dropped = stale === 0 ? "" : `, stale entries dropped: ${stale}`;
   yield `e2e durations: wrote ${DURATIONS_FILE}; files measured: ${measured.size}, seconds: ${Math.round(seconds * 10) / 10}${dropped}\n`;
-}
-
-// @types/node leaves `failed` out of the summary's counts; Node 24 sends it.
-function failedCount(counts: object): number {
-  const failed: unknown = Reflect.get(counts, "failed");
-  return typeof failed === "number" ? failed : 0;
 }

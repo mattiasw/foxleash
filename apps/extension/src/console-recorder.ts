@@ -15,12 +15,7 @@ export interface RecorderOptions {
 
 /** What `recordConsole` did in the document it ran in. */
 export type RecorderStatus =
-  | "started"
-  | "present"
-  | "cleared"
-  | "uncleared"
-  | "elsewhere"
-  | "refused";
+  "started" | "present" | "cleared" | "uncleared" | "elsewhere" | "refused";
 
 /** What the recorder reads from the page's global. */
 export interface RecorderPage {

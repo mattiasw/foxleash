@@ -16,7 +16,7 @@ const DURATIONS_PATH = join(ROOT, "bin/e2e-durations.json");
 const FILES = ["e2e/a.test.ts", "e2e/b.test.ts", "e2e/c.test.ts"];
 
 type Step = [time: number, event: TestEvent];
-type Counts = { failed?: number; cancelled: number };
+type Counts = { failed: number; cancelled: number };
 
 describe("reportDurations", () => {
   test("times each file from the previous file's last event to its own", async () => {
@@ -124,14 +124,6 @@ describe("reportDurations", () => {
     ]);
     assert.deepEqual(run.writes, []);
     assert.deepEqual(run.lines, ["e2e durations: not written; tests failed: 3\n"]);
-  });
-
-  test("counts cancelled tests alone when the summary has no failed count", async () => {
-    const run = await measure([
-      [1500, complete("a")],
-      [1700, summary({ success: false, counts: { cancelled: 2 } })],
-    ]);
-    assert.deepEqual(run.lines, ["e2e durations: not written; tests failed: 2\n"]);
   });
 
   test("writes when a failing todo test sent test:fail in a green run", async () => {
@@ -329,8 +321,7 @@ function summary({
   counts?: Counts;
   file?: string;
 }): TestEvent {
-  // Node 24 sends a `failed` count, which @types/node leaves out of the type. A number literal as
-  // the `todo` value reads as a test marker to bin/check-test-markers.ts.
+  // A number literal as the `todo` value reads as a test marker to bin/check-test-markers.ts.
   const none = 0;
   const all = {
     tests: 1,

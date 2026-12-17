@@ -7,8 +7,7 @@ export interface ProbeReport {
 }
 
 export type PageReport =
-  | { url: string; checks: ProbeCheck[] }
-  | { url: string; error: { code: string; message: string } };
+  { url: string; checks: ProbeCheck[] } | { url: string; error: { code: string; message: string } };
 
 // Markdown syntax that could break a table cell or turn page text into markup.
 const MARKDOWN = /[\\`*_[\]<>|&~]/g;

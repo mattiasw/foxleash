@@ -17,9 +17,7 @@ export interface RegistryContext {
 export type RegistryWrite = { ok: true } | { ok: false; reason: string };
 
 export type RegistryDelete =
-  | { status: "deleted" }
-  | { status: "absent" }
-  | { status: "failed"; reason: string };
+  { status: "deleted" } | { status: "absent" } | { status: "failed"; reason: string };
 
 type RegRun = { ok: true; result: RunResult } | { ok: false; reason: string };
 

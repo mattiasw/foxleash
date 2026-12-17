@@ -340,10 +340,7 @@ describe("watchWebsiteAccess", { timeout: 10000 }, () => {
 });
 
 type Event =
-  | ["beforeChange", boolean]
-  | ["hidden", boolean]
-  | ["announce", string]
-  | ["request", boolean];
+  ["beforeChange", boolean] | ["hidden", boolean] | ["announce", string] | ["request", boolean];
 
 function setup(
   t: TestContext,

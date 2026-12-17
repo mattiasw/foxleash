@@ -27,8 +27,7 @@ export interface SystemProcess {
 
 /** Windows has no uid: the folder ACLs, read by SID, stand in for owner checks there. */
 export type SupportedSystem =
-  | { system: PosixSystem; uid: number }
-  | { system: WindowsSystem; uid?: undefined };
+  { system: PosixSystem; uid: number } | { system: WindowsSystem; uid?: undefined };
 
 /** The system, and the uid on Linux and macOS, when `proc` runs on one of them; else undefined. */
 export function supportedSystem(
