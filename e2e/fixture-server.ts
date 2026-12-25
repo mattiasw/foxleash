@@ -128,12 +128,13 @@ const VIEW_LARGE_ROWS = 3000;
 
 /** The text the settle page adds once its slow request answers. */
 export const SETTLE_SLOW_TEXT = "The slow answer arrived";
-/** How long the server holds the settle page's slow request, and each of its ticker's. */
+/** How long the server holds the settle page's slow request. */
 export const SETTLE_SLOW_MS = 400;
 /** The text the settle page adds SETTLE_LATER_MS after its Later request answers. */
 export const SETTLE_LATER_TEXT = "The later answer showed";
 /** How long the settle page's own timer waits after its Later request answers. */
 export const SETTLE_LATER_MS = 300;
+/** How long after the settle page's next tick arrives the server answers the one it holds. */
 const SETTLE_TICK_MS = 30;
 
 /** The text only the navigation target page shows. */
@@ -635,6 +636,7 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   const heldImages = new Set<ServerResponse>();
   let holdingImages = false;
   const heldBodies = new Set<ServerResponse>();
+  let heldTick: ServerResponse | undefined;
 
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -861,17 +863,19 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       sendHtml(response, SETTLE_PAGE);
     } else if (path === "/settle-next") {
       sendPage(response, TITLES.settleNext);
-    } else if (path === "/settle/slow" || path === "/settle/tick") {
+    } else if (path === "/settle/slow") {
       // Delays come from the server: a hidden tab runs the page's own timers about once a second.
-      const timer = setTimeout(
-        () => {
-          timers.delete(timer);
-          response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-          response.end("ok");
-        },
-        path === "/settle/slow" ? SETTLE_SLOW_MS : SETTLE_TICK_MS,
-      );
-      timers.add(timer);
+      sendSettleAnswer(response, SETTLE_SLOW_MS);
+    } else if (path === "/settle/tick") {
+      // A tick is answered only once the page's next one has arrived, so from its first tick on
+      // the page always has a request open, however late Firefox runs the page or reports a
+      // request.
+      const earlier = heldTick;
+      heldTick = response;
+      response.on("close", () => {
+        if (heldTick === response) heldTick = undefined;
+      });
+      if (earlier !== undefined) sendSettleAnswer(earlier, SETTLE_TICK_MS);
     } else if (path === "/settle/later") {
       response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
       response.end("ok");
@@ -1141,6 +1145,16 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       await closed.promise;
     },
   };
+
+  /** Answers a request of the settle page after `ms`. */
+  function sendSettleAnswer(response: ServerResponse, ms: number): void {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+      response.end("ok");
+    }, ms);
+    timers.add(timer);
+  }
 
   /** Answers an /api/body/ request, from either site; every answer may be read by another site. */
   function sendBody(path: string, response: ServerResponse, port: number): void {
@@ -3765,7 +3779,9 @@ document.getElementById("stopping").addEventListener("drop", (event) => {
 // own timer SETTLE_LATER_MS after its request answers, as a shop page that shows the cart count
 // 300 ms after its fetch answers, and records in window.laterMs how late that timer ran (unlike
 // the other buttons it uses a page timer on purpose: a hidden tab runs it only after about a
-// second); Ticker starts a chain of requests that never ends, each changing the count.
+// second); Ticker keeps two requests going without end, each answer changing the count and
+// starting the next request, to an address of its own: Firefox sends a request only once an earlier
+// one to the same address has answered.
 const SETTLE_PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>${TITLES.settle}</title></head>
 <body>
@@ -3794,10 +3810,17 @@ document.getElementById("later").addEventListener("click", async () => {
     document.getElementById("out").append(answer);
   }, ${SETTLE_LATER_MS});
 });
-document.getElementById("ticker").addEventListener("click", async () => {
-  for (let ticks = 1; ; ticks += 1) {
-    await (await fetch("/settle/tick")).text();
+document.getElementById("ticker").addEventListener("click", () => {
+  let sent = 0;
+  let ticks = 0;
+  tick();
+  tick();
+  async function tick() {
+    sent += 1;
+    await (await fetch("/settle/tick?" + sent)).text();
+    ticks += 1;
     document.getElementById("count").textContent = String(ticks);
+    tick();
   }
 });
 </script>

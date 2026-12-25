@@ -178,6 +178,8 @@ describe("acts wait for the page to settle in real Firefox", () => {
         t.diagnostic(`click on a never-quiet page ${where}: ${ms} ms`);
         const settled = afterOf(value);
         assert.equal(settled.page, "unsettled", JSON.stringify(settled));
+        // The click itself starts two requests, so a third shows that the page kept ticking.
+        assert.ok(Number(settled.requests) > 2, JSON.stringify(settled));
         assert.ok(ms >= ACT_SETTLE_CAP_MS, `${ms} ms`);
         assert.ok(ms < ACT_SETTLE_CAP_MS + CAP_SLACK_MS, `${ms} ms`);
       } finally {
