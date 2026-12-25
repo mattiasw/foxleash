@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -135,7 +135,9 @@ const roles = {
   async wait([tag]) {
     fs.writeFileSync(path.join(run, tag + ".ready"), JSON.stringify({ pid: process.pid }));
     await untilStop(tag);
-    return { pid: process.pid };
+    const result = { pid: process.pid };
+    fs.writeFileSync(path.join(run, tag + ".json"), JSON.stringify(result));
+    return result;
   },
   async "kill-probe"([pid]) {
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
@@ -417,33 +419,22 @@ describe("Windows: what another account and a low-integrity process reach", {
   async function startRole(account: Account, args: string[], tag: string): Promise<Observed> {
     stops.push(tag);
     const { err, result } = await startAs(account, args, false);
-    const ready = path.join(run, `${tag}.ready`);
-    for (let waited = 0; !existsSync(ready); waited += 100) {
-      assert.ok(
-        waited < STEP_MS,
-        `${tag} never got ready: ${JSON.stringify({ powershell: result, stderr: readText(err) })}`,
-      );
-      await sleep(100);
-    }
-    await sleep(100);
-    const value: unknown = JSON.parse(readFileSync(ready, "utf8"));
-    assert.ok(isRecord(value));
-    return value;
+    const file = path.join(run, `${tag}.ready`);
+    const ready = await readWritten(file);
+    assert.ok(
+      ready !== undefined,
+      `${tag} never got ready: ${JSON.stringify({ powershell: result, stderr: readText(err), ready: readText(file) })}`,
+    );
+    return ready;
   }
 
+  /** Tells a role to stop and returns the result it wrote. */
   async function stopRole(tag: string): Promise<Observed> {
     writeFileSync(path.join(run, `${tag}.stop`), "");
-    const result = path.join(run, `${tag}.json`);
-    for (let waited = 0; !existsSync(result); waited += 100) {
-      if (waited >= STEP_MS) {
-        return { error: `${tag} wrote no result` };
-      }
-      await sleep(100);
-    }
-    await sleep(100);
-    const value: unknown = JSON.parse(readFileSync(result, "utf8"));
-    assert.ok(isRecord(value));
-    return value;
+    const file = path.join(run, `${tag}.json`);
+    const result = await readWritten(file);
+    assert.ok(result !== undefined, `${tag} wrote no result: ${JSON.stringify(readText(file))}`);
+    return result;
   }
 
   async function startAs(
@@ -486,6 +477,25 @@ function exec(command: string, args: string[], extra: Record<string, string> = {
       },
     );
   });
+}
+
+/**
+ * The object a role writes to `file`, or undefined after STEP_MS. The file exists before its text
+ * does, so text that does not parse yet is read again.
+ */
+async function readWritten(file: string): Promise<Observed | undefined> {
+  for (let waited = 0; waited < STEP_MS; waited += 100) {
+    try {
+      const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (isRecord(value)) {
+        return value;
+      }
+    } catch {
+      // Not there yet, or not whole yet: the caller reports what the file holds at the end.
+    }
+    await sleep(100);
+  }
+  return undefined;
 }
 
 function readText(file: string): string {
