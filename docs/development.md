@@ -251,7 +251,9 @@ user's input, such as `firefox.click`. `e2e/site-access-withheld.test.ts` starts
 A test that reloads the extension, as `browser.runtime.reload()` does, calls
 `harness.reloadExtension()`. It evaluates the reload in the settings page, waits until Firefox
 has closed that page with the old add-on, then until a settings page it opens shows the reloaded
-add-on's title, and closes it. A reload opens no page, unlike an install.
+add-on's title, and closes it. An attempt that does not show that title within 4 seconds, 3 of them
+for the page to load, is closed and tried again until 15 seconds have passed. A failed reload says
+what the last attempt's tab showed. A reload opens no page, unlike an install.
 
 The approval prompt's buttons answer only a second after its page is both visible and
 focused, so `harness.waitForArmed` first brings the prompt's tab to the front with

@@ -23,6 +23,7 @@ import { UNTRUSTED_FRAME } from "../apps/server/src/tools.ts";
 import { NATIVE_HOST_KEY, windowsHostPaths } from "../apps/server/src/windows-setup.ts";
 import { ensureFirefox } from "../bin/install-firefox.ts";
 import {
+  type BrowsingContext,
   describeOutput,
   type Firefox,
   isRecord,
@@ -33,6 +34,7 @@ import {
   pollUntil,
   REMAINS_QUERY_TIMEOUT_MS,
   windowsProcesses,
+  withDeadline,
 } from "./firefox.ts";
 
 export const CHECKOUT = join(import.meta.dirname, "..");
@@ -74,6 +76,9 @@ const READY_POLL_MS = 250;
 const HOST_TIMEOUT_MS = 30_000;
 const READY_TIMEOUT_MS = 30_000;
 const INSTALL_TIMEOUT_MS = 30_000;
+// How long one attempt at the reloaded settings page may take: short enough that a stuck one is
+// tried again within PAGE_TIMEOUT_MS.
+const RELOAD_ATTEMPT_MS = 4_000;
 // Above the extension's 30 s load wait and below the 60 s per-test timeout, so a call that hangs
 // fails here, with the diagnostics, rather than as a bare test timeout.
 const CALL_TIMEOUT_MS = 45_000;
@@ -593,18 +598,12 @@ export function createHarness(): Harness {
         PAGE_TIMEOUT_MS,
         "the reload to close the settings page",
       );
-      const reloaded = await pollUntil(
-        async () => {
-          const attempt = await firefox.openContext(firefox.extensionUrl(SETTINGS_PAGE));
-          const title = await firefox.evaluate(attempt, "document.title").catch(() => undefined);
-          if (title === SETTINGS_TITLE) return attempt;
-          await firefox.closeContext(attempt);
-          return undefined;
-        },
-        PAGE_TIMEOUT_MS,
-        "the reloaded add-on to serve its settings page",
-      );
-      await firefox.closeContext(reloaded);
+      const reloaded = await openReloadedPage(firefox, {
+        url: firefox.extensionUrl(SETTINGS_PAGE),
+        title: SETTINGS_TITLE,
+      });
+      // An attempt given up earlier can still take this tab for its own and close it.
+      await firefox.closeContextIfOpen(reloaded);
     },
 
     async seedSettings(entries) {
@@ -863,6 +862,144 @@ export function createHarness(): Harness {
       if (errors.length > 0) throw errors[0];
     },
   };
+}
+
+export type PageOpener = Pick<
+  Firefox,
+  "openContext" | "evaluate" | "contexts" | "closeContextIfOpen"
+>;
+
+/**
+ * Opens `url` until its page has the title `title`, and returns that tab's context. An attempt that
+ * has not shown it within `attemptMs`, three quarters of that for the load, is given up, whatever
+ * step it stuck in, its tab closed, and tried again until `budgetMs` have passed.
+ */
+export async function openReloadedPage(
+  firefox: PageOpener,
+  { url, title }: { url: string; title: string },
+  {
+    budgetMs = PAGE_TIMEOUT_MS,
+    attemptMs = RELOAD_ATTEMPT_MS,
+  }: { budgetMs?: number; attemptMs?: number } = {},
+): Promise<string> {
+  const what = "the reloaded add-on to serve its settings page";
+  const stepMs = attemptMs / 4;
+  const newTabs = newTabsLister(firefox, stepMs);
+  // Kept outside the poll, which knows only its own timeout when it cuts an attempt short.
+  let failure: string | undefined;
+  let shown: string;
+  try {
+    shown = await pollUntil(attempt, budgetMs, what);
+  } catch (error: unknown) {
+    if (failure === undefined) throw error;
+    throw new Error(`timed out after ${budgetMs} ms waiting for ${what}: ${failure}`, {
+      cause: error,
+    });
+  }
+  // A given-up attempt's tab can appear, or outlive its close, after that attempt's last look.
+  if (failure !== undefined) {
+    const leftovers = attemptTabs((await newTabs.list()) ?? []);
+    await closeAll(leftovers.filter((context) => context !== shown));
+  }
+  return shown;
+
+  async function attempt(): Promise<string | undefined> {
+    await newTabs.start();
+    let givenUp = false;
+    let opened: string | undefined;
+    let seen: BrowsingContext[] | undefined;
+    const deadline = Date.now() + attemptMs;
+    const opening = firefox.openContext(url, 3 * stepMs).then((context) => {
+      opened = context;
+      if (givenUp) void closeAll([context]);
+      return context;
+    });
+    // openContext closes its tab when the load fails, so a look after the failure is too late.
+    const earlyLook = setTimeout(async () => {
+      seen = await newTabs.list();
+    }, 2 * stepMs);
+    try {
+      const context = await withDeadline(opening, attemptMs, `${url} to open`);
+      const pageTitle = await withDeadline(
+        firefox.evaluate(context, "document.title"),
+        Math.max(deadline - Date.now(), 0),
+        `the title of ${url}`,
+      );
+      if (pageTitle === title) return context;
+      throw new Error(`the page is titled ${JSON.stringify(pageTitle)}`);
+    } catch (error: unknown) {
+      givenUp = true;
+      const listed = await newTabs.list();
+      const tabs = mergeTabs(seen, listed);
+      failure = `${messageOf(error)}; ${describeNewTabs(tabs)}`;
+      const own = opened === undefined ? [] : [opened];
+      await closeAll([...new Set([...own, ...attemptTabs(tabs ?? [])])]);
+      return undefined;
+    } finally {
+      clearTimeout(earlyLook);
+    }
+  }
+
+  /** The tabs an attempt can have opened; one on any other page is not theirs. */
+  function attemptTabs(tabs: readonly BrowsingContext[]): string[] {
+    return tabs
+      .filter((tab) => tab.url === "about:blank" || tab.url === url)
+      .map(({ context }) => context);
+  }
+
+  /** Never rejects, and gives up on a close that is not answered. */
+  async function closeAll(tabs: readonly string[]): Promise<void> {
+    await Promise.all(
+      tabs.map((context) =>
+        withDeadline(firefox.closeContextIfOpen(context), stepMs, `${context} to close`).catch(
+          () => undefined,
+        ),
+      ),
+    );
+  }
+}
+
+interface NewTabsLister {
+  /** Notes the tabs open now, unless an earlier call did. */
+  start(): Promise<void>;
+  /** The tabs that were not open at `start`, or undefined when that is not known. */
+  list(): Promise<BrowsingContext[] | undefined>;
+}
+
+/** Reads of the tab list that never reject and take at most `limitMs` each. */
+function newTabsLister(firefox: PageOpener, limitMs: number): NewTabsLister {
+  let before: Set<string> | undefined;
+  return {
+    async start() {
+      if (before !== undefined) return;
+      const tabs = await listTabs();
+      if (tabs !== undefined) before = new Set(tabs.map(({ context }) => context));
+    },
+    async list() {
+      const known = before;
+      if (known === undefined) return undefined;
+      return (await listTabs())?.filter(({ context }) => !known.has(context));
+    },
+  };
+
+  function listTabs(): Promise<BrowsingContext[] | undefined> {
+    return withDeadline(firefox.contexts(), limitMs, "the tab list").catch(() => undefined);
+  }
+}
+
+/** The tabs of both looks, each with the URL of the later one that has it. */
+function mergeTabs(
+  earlier: BrowsingContext[] | undefined,
+  later: BrowsingContext[] | undefined,
+): BrowsingContext[] | undefined {
+  if (earlier === undefined || later === undefined) return later ?? earlier;
+  return [...new Map([...earlier, ...later].map((tab) => [tab.context, tab])).values()];
+}
+
+function describeNewTabs(tabs: readonly BrowsingContext[] | undefined): string {
+  if (tabs === undefined) return "the tab list gave no answer";
+  if (tabs.length === 0) return "no new tab was listed";
+  return `the new tabs show ${JSON.stringify(tabs.map(({ url }) => url))}`;
 }
 
 /**

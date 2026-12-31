@@ -283,8 +283,12 @@ export interface Firefox {
   contexts(): Promise<BrowsingContext[]>;
   /** The browsing contexts of a tab's frames, the direct children of its document. */
   frames(context: string): Promise<BrowsingContext[]>;
-  /** Opens `url` in a new tab, as a user would, and returns the tab's context once it loaded. */
-  openContext(url: string): Promise<string>;
+  /**
+   * Opens `url` in a new tab, as a user would, and returns the tab's context once it loaded. The
+   * page gets `timeoutMs` to finish loading, PAGE_TIMEOUT_MS unless given, within the helper's own
+   * limit.
+   */
+  openContext(url: string, timeoutMs?: number): Promise<string>;
   /** Opens a window in the background, without loading a page, and returns its tab's context. */
   openWindow(): Promise<string>;
   /** Loads `url` in a tab, as a user would, and returns once it has loaded. */
@@ -562,7 +566,7 @@ export async function launchFirefox({
 
   // Never `wait: "complete"`: Firefox sends no navigation events for extension pages. Right after
   // `wait: "none"` the old document can still answer, so the URL must match too.
-  async function load(context: string, url: string): Promise<void> {
+  async function load(context: string, url: string, timeoutMs = PAGE_TIMEOUT_MS): Promise<void> {
     await session.send("browsingContext.navigate", { context, url, wait: "none" });
     const expected = `complete ${new URL(url).href}`;
     await pollUntil(
@@ -571,7 +575,7 @@ export async function launchFirefox({
         if (state === expected) return true;
         throw new Error(`the tab is at ${JSON.stringify(state)}`);
       },
-      PAGE_TIMEOUT_MS,
+      timeoutMs,
       `${url} to load`,
     );
   }
@@ -791,12 +795,12 @@ export async function launchFirefox({
     extensionUrl: (path) => `moz-extension://${EXTENSION_UUID}/${path}`,
     contexts,
     frames,
-    openContext(url) {
+    openContext(url, timeoutMs = PAGE_TIMEOUT_MS) {
       return withDeadline(
         (async () => {
           const context = await createSelectedTab();
           try {
-            await load(context, url);
+            await load(context, url, timeoutMs);
           } catch (error: unknown) {
             await session.send("browsingContext.close", { context }).catch(() => {});
             throw error;
@@ -2003,7 +2007,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+/** Settles as `promise` does, or rejects after `ms`; the promise itself goes on. */
+export async function withDeadline<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms waiting for ${what}`)), ms);
